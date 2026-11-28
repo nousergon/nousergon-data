@@ -56,10 +56,9 @@ import json
 import logging
 import sys
 from collections.abc import Iterable, Mapping
-from typing import Literal, Protocol, TypedDict, cast
+from typing import Literal, Protocol, TypeAlias, TypedDict, cast
 
-# boto3 does not publish a py.typed marker for its generated clients.
-import boto3  # pyright: ignore[reportMissingTypeStubs]
+import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 ships no inline types
 
 logger = logging.getLogger(__name__)
 
@@ -79,66 +78,70 @@ class _Paginator(Protocol):
 
 
 class _S3Client(Protocol):
-    def get_paginator(self, operation_name: str) -> _Paginator: ...
+    def get_paginator(self, name: str) -> _Paginator: ...
+
     def get_object(self, **kwargs: object) -> Mapping[str, object]: ...
 
 
-class _PhaseMarker(TypedDict, total=False):
-    phase: str
-    status: str
-    error: str | None
+class _Boto3(Protocol):
+    def client(self, service_name: str) -> object: ...
+
+
+class _ParsedPhaseMarker(TypedDict, total=False):
+    phase: object
+    status: object
+    error: object
+
+
+class PhaseMarker(_ParsedPhaseMarker):
     _s3_key: str
 
 
-class _MalformedMarker(TypedDict):
+class MalformedMarker(TypedDict):
     s3_key: str
     reason: str
 
 
-class _ErrorPhase(TypedDict):
-    phase: str
-    error: str | None
+class ErrorPhase(TypedDict):
+    phase: object
+    error: object
     s3_key: str
 
 
-class _SweepError(TypedDict):
-    status: Literal["error"]
-    error: str
-    stage: Literal["s3_list"]
-
-
-class _SweepFindings(TypedDict):
+class SweepFindings(TypedDict):
     status: Literal["ok", "phase_errors_detected", "malformed_markers_detected"]
     run_date: str
     checked_count: int
-    error_phases: list[_ErrorPhase]
-    malformed_markers: list[_MalformedMarker]
+    error_phases: list[ErrorPhase]
+    malformed_markers: list[MalformedMarker]
 
 
-class _DeliveryStatus(Protocol):
-    ok: bool
+class SweepFailure(TypedDict):
+    status: Literal["error"]
+    error: str
+    stage: str
+
+
+SweepResult: TypeAlias = SweepFindings | SweepFailure
+
+
+class _PublishTarget(Protocol):
+    ok: object
 
 
 class _PublishResult(Protocol):
-    sns: _DeliveryStatus
-    telegram: _DeliveryStatus
-    any_ok: bool
+    sns: _PublishTarget
+    telegram: _PublishTarget
+    any_ok: object
 
 
 class _Alerts(Protocol):
     def publish(self, message: str, **kwargs: object) -> _PublishResult: ...
 
 
-class _Args(argparse.Namespace):
-    run_date: str
-    bucket: str
-    no_alert: bool
-    alert_severity: str
-
-
 def _list_phase_markers(
     bucket: str, run_date: str,
-) -> tuple[list[_PhaseMarker], list[_MalformedMarker]]:
+) -> tuple[list[PhaseMarker], list[MalformedMarker]]:
     """Parse the phase markers directly under backtest/{run_date}/.phases/.
 
     Returns ``(markers, malformed)`` — the well-formed markers, and one
@@ -166,46 +169,45 @@ def _list_phase_markers(
     sweep cannot read is exactly the condition it exists to surface, and a
     skip would make it indistinguishable from a healthy phase.
     """
-    # boto3 generates service clients dynamically and does not expose their type here.
-    s3 = cast(_S3Client, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
+    s3 = cast(_S3Client, cast(_Boto3, boto3).client("s3"))
     prefix = _PHASE_PREFIX_TEMPLATE.format(run_date=run_date)
-    markers: list[_PhaseMarker] = []
-    malformed: list[_MalformedMarker] = []
+    markers: list[PhaseMarker] = []
+    malformed: list[MalformedMarker] = []
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix, Delimiter="/"):
-        raw_contents = page.get("Contents", [])
-        if not isinstance(raw_contents, list):
+        contents = page.get("Contents")
+        if not isinstance(contents, list):
             continue
-        contents = cast(list[object], raw_contents)
-        for raw_obj in contents:
-            if not isinstance(raw_obj, Mapping):
+        for obj in cast(list[object], contents):
+            if not isinstance(obj, dict):
                 continue
-            obj = cast(Mapping[str, object], raw_obj)
-            key = obj.get("Key")
-            if not isinstance(key, str):
+            typed_obj = cast(Mapping[str, object], obj)
+            key_obj = typed_obj.get("Key")
+            if not isinstance(key_obj, str):
                 continue
+            key = key_obj
             if not key.endswith(".json"):
                 continue
             response = s3.get_object(Bucket=bucket, Key=key)
             body = cast(_StreamingBody, response["Body"]).read()
             try:
-                parsed: object = json.loads(body)
+                marker_obj = cast(object, json.loads(body))
             except (json.JSONDecodeError, ValueError) as exc:
                 logger.error("Unparseable phase marker %s: %s", key, exc)
                 malformed.append({"s3_key": key, "reason": f"unparseable: {exc}"})
                 continue
-            if not isinstance(parsed, dict):
+            if not isinstance(marker_obj, dict):
                 logger.error(
                     "Phase marker %s parsed to %s, not an object — cannot be "
-                    "read as a marker", key, type(parsed).__name__,
+                    "read as a marker", key, type(marker_obj).__name__,
                 )
                 malformed.append({
                     "s3_key": key,
-                    "reason": f"parsed to {type(parsed).__name__}, expected object",
+                    "reason": f"parsed to {type(marker_obj).__name__}, expected object",
                 })
                 continue
-            marker = cast(_PhaseMarker, parsed)
-            marker["_s3_key"] = key
+            marker_obj["_s3_key"] = key
+            marker = cast(PhaseMarker, marker_obj)
             markers.append(marker)
     return markers, malformed
 
@@ -216,7 +218,7 @@ def sweep(
     bucket: str = "alpha-engine-research",
     alert: bool = True,
     alert_severity: str = "error",
-) -> _SweepFindings | _SweepError:
+) -> SweepResult:
     """Sweep backtest/{run_date}/.phases/*.json for status=error markers.
 
     Args:
@@ -241,15 +243,14 @@ def sweep(
         logger.exception("Phase marker list/read failed")
         return {"status": "error", "error": str(exc), "stage": "s3_list"}
 
-    error_phases: list[_ErrorPhase] = [
-        {
+    error_phases: list[ErrorPhase] = []
+    for m in markers:
+        if m.get("status") == "error":
+            error_phases.append({
             "phase": m.get("phase", "?"),
             "error": m.get("error"),
-            "s3_key": m.get("_s3_key", "?"),
-        }
-        for m in markers
-        if m.get("status") == "error"
-    ]
+            "s3_key": m["_s3_key"],
+            })
 
     logger.info(
         "Phase marker sweep run_date=%s: checked=%d error=%d malformed=%d",
@@ -257,9 +258,7 @@ def sweep(
     )
 
     if error_phases:
-        status: Literal["ok", "phase_errors_detected", "malformed_markers_detected"] = (
-            "phase_errors_detected"
-        )
+        status = "phase_errors_detected"
     elif malformed_markers:
         # A marker that cannot be read is a finding with a name, not a pass
         # and not a harness fault (alpha-engine-config-I9262).
@@ -267,7 +266,7 @@ def sweep(
     else:
         status = "ok"
 
-    result: _SweepFindings = {
+    result: SweepFindings = {
         "status": status,
         "run_date": run_date,
         "checked_count": len(markers),
@@ -293,7 +292,7 @@ def sweep(
             )
             return result
         alerts = cast(_Alerts, untyped_alerts)
-        names = sorted(p["phase"] for p in error_phases)
+        names = sorted(str(p["phase"]) for p in error_phases)
         preview = "; ".join(
             f"{p['phase']} ({p['error']})" for p in error_phases[:_ALERT_PREVIEW_LIMIT]
         )
@@ -352,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         "--alert-severity", default="error",
         choices=["info", "warn", "warning", "error", "critical"],
     )
-    args = parser.parse_args(argv, namespace=_Args())
+    args = parser.parse_args(argv)
 
     logging.basicConfig(
         level=logging.INFO,
