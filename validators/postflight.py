@@ -33,55 +33,52 @@ HandleFailure → CloudWatch alarm.
 from __future__ import annotations
 
 import json
+import importlib
 import logging
 import os
 import random
-from datetime import date, datetime, timezone
-from typing import Protocol, TypeAlias, cast
+from datetime import date
+from collections.abc import Callable
+from typing import Protocol, cast
 
-import pandas as pd  # pyright: ignore[reportMissingTypeStubs]  # pandas does not ship type information
+import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas has no bundled typing marker
 
 log = logging.getLogger(__name__)
-
-JsonValue: TypeAlias = None | bool | int | float | str | list[object] | dict[str, object]
-JsonObject: TypeAlias = dict[str, JsonValue]
-
-
-class _StreamingBody(Protocol):
-    def read(self) -> bytes: ...
-
-
-class _S3Client(Protocol):
-    def get_object(self, *, Bucket: str, Key: str) -> dict[str, _StreamingBody]: ...
-
-    def head_object(self, *, Bucket: str, Key: str) -> object: ...
-
-
-class _ArcticReadResult(Protocol):
-    data: pd.DataFrame | None
-
-
-class _ArcticLibrary(Protocol):
-    def read(self, symbol: str, *, columns: list[str]) -> _ArcticReadResult: ...
-
-    def list_symbols(self) -> list[str]: ...
-
-
-class _FreshnessCheck(Protocol):
-    def __call__(self, value: date, run_date: str, *, max_stale: int) -> bool: ...
-
-
-class _TradingDaysStale(Protocol):
-    def __call__(self, value: date, reference: str | date) -> int: ...
-
-
-class _ExpectedLastClose(Protocol):
-    def __call__(self, run_date: str) -> date: ...
 
 
 class PostflightError(RuntimeError):
     """Raised when a DataPhase1 output fails a consumer contract check."""
     pass
+
+
+class _Body(Protocol):
+    def read(self) -> bytes: ...
+
+
+class _S3Client(Protocol):
+    def get_object(self, *, Bucket: str, Key: str) -> dict[str, object]: ...
+
+    def head_object(self, *, Bucket: str, Key: str) -> object: ...
+
+
+class _ReadResult(Protocol):
+    data: pd.DataFrame | None
+
+
+class _ArcticLibrary(Protocol):
+    def read(self, symbol: str, *, columns: list[str]) -> _ReadResult: ...
+
+    def list_symbols(self) -> list[str]: ...
+
+
+class _Dates(Protocol):
+    def is_fresh_in_trading_days(
+        self, last_date: date, run_date: str, *, max_stale: int
+    ) -> bool: ...
+
+    def trading_days_stale(self, last_date: date, run_date: date | str) -> int: ...
+
+    def expected_last_close(self, run_date: str) -> date: ...
 
 
 # Universe sample size for freshness checks. 20 tickers balances confidence
@@ -148,10 +145,10 @@ class DataPostflight:
 
     def _s3_client(self) -> _S3Client:
         if self._s3 is None:
-            import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 has no bundled stubs
+            boto3 = importlib.import_module("boto3")
+            client_factory = cast(Callable[..., object], getattr(boto3, "client"))
             self._s3 = cast(
-                _S3Client,
-                boto3.client("s3", region_name=self.region),  # pyright: ignore[reportUnknownMemberType]  # boto3 is untyped
+                _S3Client, client_factory("s3", region_name=self.region)
             )
         return self._s3
 
@@ -162,13 +159,15 @@ class DataPostflight:
                 open_universe_lib,
             )
             try:
+                universe_factory = cast(Callable[..., object], open_universe_lib)
+                macro_factory = cast(Callable[..., object], open_macro_lib)
                 self._universe_lib = cast(
                     _ArcticLibrary,
-                    open_universe_lib(self.bucket, region=self.region),
+                    universe_factory(self.bucket, region=self.region),
                 )
                 self._macro_lib = cast(
                     _ArcticLibrary,
-                    open_macro_lib(self.bucket, region=self.region),
+                    macro_factory(self.bucket, region=self.region),
                 )
             except Exception as exc:
                 raise PostflightError(str(exc)) from exc
@@ -187,14 +186,7 @@ class DataPostflight:
         calendar-day formulation (``(run_date - last_date).days > 1``) broke
         every post-Saturday redrive (2026-05-24 incident).
         """
-        from nousergon_lib.dates import (
-            is_fresh_in_trading_days,  # pyright: ignore[reportAttributeAccessIssue, reportUnknownVariableType]  # external package is untyped
-            trading_days_stale,  # pyright: ignore[reportAttributeAccessIssue, reportUnknownVariableType]  # external package is untyped
-            expected_last_close,  # pyright: ignore[reportAttributeAccessIssue, reportUnknownVariableType]  # external package is untyped
-        )
-        is_fresh = cast(_FreshnessCheck, is_fresh_in_trading_days)
-        days_stale = cast(_TradingDaysStale, trading_days_stale)
-        last_close = cast(_ExpectedLastClose, expected_last_close)
+        dates = cast(_Dates, importlib.import_module("nousergon_lib.dates"))
 
         _, macro_lib = self._open_arctic_libs()
         try:
@@ -210,20 +202,17 @@ class DataPostflight:
                 "ArcticDB macro.SPY has zero rows — daily_append has never written."
             )
 
-        last_ts = cast(
-            datetime,
-            pd.Timestamp(cast(datetime | str, df.index[-1])).to_pydatetime(),
-        )
+        last_ts = cast(pd.Timestamp, pd.Timestamp(cast(str, df.index[-1])))
         if last_ts.tzinfo is not None:
-            last_ts = last_ts.astimezone(timezone.utc).replace(tzinfo=None)
-        last_date = last_ts.date()
+            last_ts = last_ts.tz_convert("UTC").tz_localize(None)
+        last_date = last_ts.normalize().date()
 
-        if not is_fresh(
+        if not dates.is_fresh_in_trading_days(
             last_date, self.run_date,
             max_stale=_MACRO_SPY_MAX_STALE_TRADING_DAYS,
         ):
-            stale = days_stale(last_date, self.run_date)
-            expected = last_close(self.run_date)
+            stale = dates.trading_days_stale(last_date, self.run_date)
+            expected = dates.expected_last_close(self.run_date)
             raise PostflightError(
                 f"ArcticDB macro.SPY last_date={last_date} is {stale} "
                 f"trading-day(s) behind the expected last close {expected} "
@@ -247,8 +236,7 @@ class DataPostflight:
         per-ticker error rate in research's ``PriceFetchError`` check at
         Lambda runtime.
         """
-        from nousergon_lib.dates import trading_days_stale  # pyright: ignore[reportAttributeAccessIssue, reportUnknownVariableType]  # external package is untyped
-        days_stale = cast(_TradingDaysStale, trading_days_stale)
+        dates = cast(_Dates, importlib.import_module("nousergon_lib.dates"))
 
         universe_lib, macro_lib = self._open_arctic_libs()
 
@@ -257,12 +245,11 @@ class DataPostflight:
             pd.DataFrame, macro_lib.read("SPY", columns=["Close"]).data
         )
         spy_last = cast(
-            datetime,
-            pd.Timestamp(cast(datetime | str, spy_data.index[-1])).to_pydatetime(),
+            pd.Timestamp, pd.Timestamp(cast(str, spy_data.index[-1]))
         )
         if spy_last.tzinfo is not None:
-            spy_last = spy_last.astimezone(timezone.utc).replace(tzinfo=None)
-        spy_last_date = spy_last.date()
+            spy_last = spy_last.tz_convert("UTC").tz_localize(None)
+        spy_last_date = spy_last.normalize().date()
 
         symbols = list(universe_lib.list_symbols())
         # Filter sector ETFs + macro symbols out of the stock sample.
@@ -295,18 +282,16 @@ class DataPostflight:
             if df is None or df.empty:
                 stale_tickers.append((sym, 9999))
                 continue
-            last_ts = cast(
-                datetime,
-                pd.Timestamp(cast(datetime | str, df.index[-1])).to_pydatetime(),
-            )
+            last_ts = cast(pd.Timestamp, pd.Timestamp(cast(str, df.index[-1])))
             if last_ts.tzinfo is not None:
-                last_ts = last_ts.astimezone(timezone.utc).replace(tzinfo=None)
+                last_ts = last_ts.tz_convert("UTC").tz_localize(None)
             # Trading-day staleness vs SPY's last_date — calendar arithmetic
             # would over-fail on partial writes that landed late in the
             # session window (e.g. Friday write where one ticker landed
             # Thursday — calendar 1d, trading 1d). Both fine here, but the
             # primitive aligns with the system-wide convention.
-            stale = days_stale(last_ts.date(), spy_last_date)
+            last_date = last_ts.normalize().date()
+            stale = dates.trading_days_stale(last_date, spy_last_date)
             if stale > _UNIVERSE_MAX_STALE_VS_SPY_TRADING_DAYS:
                 stale_tickers.append((sym, stale))
 
@@ -399,7 +384,7 @@ class DataPostflight:
         """
         key = f"{self.market_prefix}weekly/{self.run_date}/constituents.json"
         data = self._fetch_json(key, name="constituents.json")
-        tickers = cast(list[JsonValue], data.get("tickers", []))
+        tickers = cast(list[object], data.get("tickers", []))
         if not tickers or len(tickers) < _MIN_CONSTITUENTS:
             raise PostflightError(
                 f"s3://{self.bucket}/{key} has {len(tickers)} tickers "
@@ -413,7 +398,7 @@ class DataPostflight:
             )
         log.info(
             "postflight: constituents.json OK (%d tickers, %d sector_map entries)",
-            len(tickers), len(cast(JsonObject, data["sector_map"])),
+            len(tickers), len(cast(dict[object, object], data["sector_map"])),
         )
 
     def _check_latest_weekly_pointer(self) -> None:
@@ -457,7 +442,7 @@ class DataPostflight:
 
     # ── Helpers ──────────────────────────────────────────────────────────────
 
-    def _fetch_json(self, key: str, name: str) -> JsonObject:
+    def _fetch_json(self, key: str, name: str) -> dict[str, object]:
         s3 = self._s3_client()
         try:
             obj = s3.get_object(Bucket=self.bucket, Key=key)
@@ -467,7 +452,9 @@ class DataPostflight:
                 f"{name} did not write or pointer is broken."
             ) from exc
         try:
-            return cast(JsonObject, json.loads(obj["Body"].read()))
+            body = cast(_Body, obj["Body"])
+            payload = cast(object, json.loads(body.read()))
+            return cast(dict[str, object], payload)
         except Exception as exc:
             raise PostflightError(
                 f"s3://{self.bucket}/{key} is not valid JSON: {exc}"
