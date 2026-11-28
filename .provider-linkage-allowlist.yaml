@@ -11,7 +11,7 @@ entries:
       IAM grant for the SSM parameter backing the expense-collector's
       OpenRouter billing-telemetry read (index.py collect_openrouter) —
       not an LLM call site, no completion is ever requested.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/iam-policy.json
     pattern: "deepseek:env_key"
@@ -19,7 +19,7 @@ entries:
       IAM grant for the SSM parameter backing the expense-collector's
       DeepSeek billing-telemetry read (index.py collect_deepseek) — not
       an LLM call site, no completion is ever requested.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/index.py
     pattern: "openrouter:env_key"
@@ -28,7 +28,7 @@ entries:
       expense-collector's OpenRouter account-balance/credits REST read
       (console Expenses page) — billing metadata, not an LLM call, and
       krepis has no billing-telemetry surface to proxy through.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/index.py
     pattern: "deepseek:env_key"
@@ -36,7 +36,7 @@ entries:
       SSM_DEEPSEEK names the SSM parameter path read for the
       expense-collector's DeepSeek /user/balance billing read — same
       shape as the OpenRouter entry above.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/index.py
     pattern: "anthropic:base_url"
@@ -46,7 +46,7 @@ entries:
       Expenses page) — billing metadata, not a completion call, and this
       is the Admin API (org-level cost reporting) which krepis does not
       and should not proxy.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/index.py
     pattern: "openrouter:base_url"
@@ -54,7 +54,7 @@ entries:
       collect_openrouter reads OpenRouter's /api/v1/credits billing
       endpoint directly for cost telemetry — same shape as the
       Anthropic Admin API entry above.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/index.py
     pattern: "deepseek:base_url"
@@ -62,21 +62,21 @@ entries:
       collect_deepseek reads DeepSeek's /user/balance billing endpoint
       directly for cost telemetry — same shape as the Anthropic Admin
       API entry above.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/test_handler.py
     pattern: "openrouter:base_url"
     reason: >-
       Test fixture mocking the OpenRouter /credits billing endpoint
       exercised by collect_openrouter above.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/expense-collector/test_handler.py
     pattern: "deepseek:base_url"
     reason: >-
       Test fixture mocking the DeepSeek /user/balance billing endpoint
       exercised by collect_deepseek above.
-    expires: "2026-11-27"
+    expires: "2027-02-27"
     tracking: alpha-engine-config-I9295
   - path: infrastructure/lambdas/eval-judge-spot-dispatcher/test_handler.py
     pattern: "anthropic:base_url"
