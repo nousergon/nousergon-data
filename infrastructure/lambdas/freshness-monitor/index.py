@@ -5157,7 +5157,7 @@ def _with_unregistered_envelope_sweep(
 # ── Main handler ────────────────────────────────────────────────────────────
 
 
-def handler(event: dict, context: Any) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """EventBridge cron handler — daily walk of the full registry, emit
     heartbeat + check_results, alert on misses past SLA.
 
