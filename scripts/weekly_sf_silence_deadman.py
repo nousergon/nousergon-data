@@ -90,7 +90,38 @@ import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Protocol, TypedDict, cast
+from typing import Callable, NotRequired, Protocol, TypedDict, cast
+
+
+class AwsClient(Protocol):
+    """Minimal common surface used from the dynamically-created AWS clients."""
+
+    def get_parameter(self, **kwargs: object) -> object: ...
+    def list_executions(self, **kwargs: object) -> object: ...
+    def describe_execution(self, **kwargs: object) -> object: ...
+    def publish(self, **kwargs: object) -> object: ...
+
+
+class Boto3Module(Protocol):
+    def client(self, service_name: str, *, region_name: str) -> AwsClient: ...
+
+
+class ExecutionSummary(TypedDict):
+    executionArn: str
+    name: str
+    status: str
+    startDate: datetime
+    stopDate: NotRequired[datetime]
+
+
+JsonObject = dict[str, object]
+
+
+def _object_dict(value: object) -> JsonObject:
+    """Narrow a decoded JSON or SDK response to the mapping shape we use."""
+    if not isinstance(value, dict):
+        raise TypeError(f"expected an object, got {type(value).__name__}")
+    return cast(JsonObject, value)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO_ROOT / "infrastructure" / "weekly_cadence.json"
@@ -104,7 +135,7 @@ ALLOWED_CADENCE = {"daily", "weekly-only", "off"}
 DEFAULT_WINDOW_DAYS = 5
 
 
-def _is_weekly_gate_out(output_json: dict[str, object]) -> bool:
+def _is_weekly_gate_out(output_json: JsonObject) -> bool:
     """True iff a SUCCEEDED weekly-role execution's own OUTPUT proves it did
     no work (alpha-engine-config-I8057, mirrors
     ``gate_sf_run_sweep.py::_is_weekly_gate_out`` from
@@ -114,13 +145,15 @@ def _is_weekly_gate_out(output_json: dict[str, object]) -> bool:
     False``, never on the key's absence — a real run does not carry it at
     all.
     """
-    gate = output_json.get("weekly_run_day_gate")
-    if not isinstance(gate, dict):
+    gate_raw = output_json.get("weekly_run_day_gate")
+    if not isinstance(gate_raw, dict):
         return False
-    inner = _object_dict(cast(object, gate)).get("Payload")
-    if not isinstance(inner, dict):
+    gate = cast(JsonObject, gate_raw)
+    inner_raw = gate.get("Payload")
+    if not isinstance(inner_raw, dict):
         return False
-    return _object_dict(cast(object, inner)).get("is_weekly_run_day") is False
+    inner = cast(JsonObject, inner_raw)
+    return inner.get("is_weekly_run_day") is False
 
 
 # ---------------------------------------------------------------------------
@@ -150,8 +183,11 @@ def _parse_cadence_history(raw: object, source: str) -> list[CadenceEntry]:
             f"{{value, effective_from}} entries, got {raw!r}"
         )
     entries: list[CadenceEntry] = []
-    for raw_item in cast(list[object], raw):
-        item = _object_dict(raw_item)
+    raw_items = cast(list[object], raw)
+    for item_raw in raw_items:
+        if not isinstance(item_raw, dict):
+            raise ValueError(f"{source} exercise_cadence entry malformed (needs value + effective_from): {item_raw!r}")
+        item = cast(JsonObject, item_raw)
         if "value" not in item or "effective_from" not in item:
             raise ValueError(f"{source} exercise_cadence entry malformed (needs value + effective_from): {item!r}")
         value = _validate_cadence(item["value"], source)
@@ -166,9 +202,8 @@ def _parse_cadence_history(raw: object, source: str) -> list[CadenceEntry]:
             raise ValueError(
                 f"{source} exercise_cadence entry has an invalid effective_from: {effective_from_raw!r}"
             ) from exc
-        why = item.get("_why", "")
-        if not isinstance(why, str):
-            raise ValueError(f"{source} exercise_cadence entry has an invalid _why: {why!r}")
+        why_raw = item.get("_why", "")
+        why = why_raw if isinstance(why_raw, str) else ""
         entries.append(CadenceEntry(value=value, effective_from=effective_from, why=why))
     entries.sort(key=lambda e: e.effective_from)
     return entries
@@ -189,7 +224,8 @@ def cadence_for_date(history: list[CadenceEntry], d: date) -> str | None:
 
 
 def load_cadence_history(path: Path = MANIFEST_PATH) -> list[CadenceEntry]:
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    decoded: object = json.loads(path.read_text(encoding="utf-8"))
+    manifest = _object_dict(decoded)
     return _parse_cadence_history(manifest.get("exercise_cadence"), str(path))
 
 
@@ -207,16 +243,10 @@ def load_cadence_from_manifest(path: Path = MANIFEST_PATH) -> str:
     return value
 
 
-class SsmClient(Protocol):
-    def get_parameter(self, *, Name: str) -> dict[str, object]: ...
-
-
-def load_cadence_from_ssm(ssm_client: SsmClient) -> str:
-    resp = ssm_client.get_parameter(Name=SSM_PARAM_NAME)
-    parameter = resp.get("Parameter")
-    if not isinstance(parameter, dict):
-        raise ValueError(f"{SSM_PARAM_NAME}: response has no Parameter object")
-    return _validate_cadence(_object_dict(cast(object, parameter)).get("Value"), SSM_PARAM_NAME)
+def load_cadence_from_ssm(ssm_client: AwsClient) -> str:
+    resp = _object_dict(ssm_client.get_parameter(Name=SSM_PARAM_NAME))
+    parameter = _object_dict(resp["Parameter"])
+    return _validate_cadence(parameter["Value"], SSM_PARAM_NAME)
 
 
 # ---------------------------------------------------------------------------
@@ -492,50 +522,44 @@ def evaluate(slots: list[ExpectedSlot], executions: list[ExecutionRecord]) -> li
 # AWS plumbing (thin, injectable — mirrors weekly_sf_rerun.py's shape)
 # ---------------------------------------------------------------------------
 
-class ExecutionSummary(TypedDict):
-    executionArn: str
-    name: str
-    status: str
-    startDate: datetime
-    stopDate: datetime
+def _execution_summary(value: object) -> ExecutionSummary:
+    raw = _object_dict(value)
+    execution_arn = raw.get("executionArn")
+    name = raw.get("name")
+    status = raw.get("status")
+    start = raw.get("startDate")
+    stop = raw.get("stopDate")
+    if not isinstance(execution_arn, str) or not isinstance(name, str) or not isinstance(status, str):
+        raise TypeError("execution summary has invalid string fields")
+    if not isinstance(start, datetime) or (stop is not None and not isinstance(stop, datetime)):
+        raise TypeError("execution summary has invalid timestamp fields")
+    result = ExecutionSummary(executionArn=execution_arn, name=name, status=status, startDate=start)
+    if stop is not None:
+        result["stopDate"] = stop
+    return result
 
 
-class SfClient(Protocol):
-    def list_executions(self, **kwargs: object) -> dict[str, object]: ...
-    def describe_execution(self, *, executionArn: str) -> dict[str, object]: ...
-
-
-class SnsClient(Protocol):
-    def publish(self, *, TopicArn: str, Subject: str, Message: str) -> object: ...
-
-
-def _object_dict(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        return {}
-    mapping = cast(dict[object, object], value)
-    return {key: item for key, item in mapping.items() if isinstance(key, str)}
-
-
-def _list_all_executions(sf_client: SfClient, sm_arn: str, cap: int = 500) -> list[ExecutionSummary]:
+def _list_all_executions(sf_client: AwsClient, sm_arn: str, cap: int = 500) -> list[ExecutionSummary]:
     out: list[ExecutionSummary] = []
     token: str | None = None
     while len(out) < cap:
         kwargs = {"stateMachineArn": sm_arn, "maxResults": 200}
         if token:
             kwargs["nextToken"] = token
-        resp = sf_client.list_executions(**kwargs)
-        executions = resp.get("executions")
-        if isinstance(executions, list):
-            out.extend(cast(list[ExecutionSummary], executions))
-        next_token = resp.get("nextToken")
-        token = next_token if isinstance(next_token, str) else None
+        resp = _object_dict(sf_client.list_executions(**kwargs))
+        executions = resp["executions"]
+        if not isinstance(executions, list):
+            raise TypeError("list_executions response has invalid executions")
+        out.extend(_execution_summary(item) for item in cast(list[object], executions))
+        token_raw = resp.get("nextToken")
+        token = token_raw if isinstance(token_raw, str) else None
         if not token:
             break
     return out[:cap]
 
 
 def fetch_execution_records(
-    sf_client: SfClient, window_days: int, today: date | None = None
+    sf_client: AwsClient, window_days: int, today: date | None = None
 ) -> list[ExecutionRecord]:
     """Live AWS fetch: list recent executions, then describe each one for its
     pipeline_role (never present on the list-executions summary itself —
@@ -566,18 +590,18 @@ def fetch_execution_records(
         run_date = None
         is_gate_out = False
         try:
-            desc = sf_client.describe_execution(executionArn=ex["executionArn"])
-            inp_raw = desc.get("input")
-            inp = _object_dict(cast(object, json.loads(inp_raw if isinstance(inp_raw, str) else "{}")))
+            desc = _object_dict(sf_client.describe_execution(executionArn=ex["executionArn"]))
+            input_raw = desc.get("input")
+            decoded_input: object = json.loads(input_raw if isinstance(input_raw, str) else "{}")
+            inp = _object_dict(decoded_input)
             role = normalize_role(inp.get("pipeline_role"))
             run_date = _parse_run_date(inp.get("run_date"))
             if role == "weekly" and ex["status"] == "SUCCEEDED":
                 # Same describe_execution call already made above — no extra
                 # AWS call. Never duration-based (alpha-engine-config-I8057).
                 output_raw = desc.get("output")
-                output_json = _object_dict(
-                    cast(object, json.loads(output_raw if isinstance(output_raw, str) else "{}"))
-                )
+                decoded_output: object = json.loads(output_raw if isinstance(output_raw, str) else "{}")
+                output_json = _object_dict(decoded_output)
                 is_gate_out = _is_weekly_gate_out(output_json)
         except Exception as exc:  # noqa: BLE001 — best-effort per-execution; unrecognized role is a safe fallback, not a hidden failure (surfaced below)
             print(f"WARN: could not read input of {ex['executionArn']}: {exc}", file=sys.stderr)
@@ -634,13 +658,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 has no bundled typing; clients are narrowed to local protocols
+    import boto3  # pyright: ignore[reportMissingTypeStubs] -- boto3 ships no inline types and this repo does not install boto3-stubs
     from nousergon_lib import trading_calendar
 
-    sf = cast(SfClient, boto3.client("stepfunctions", region_name=REGION))  # pyright: ignore[reportUnknownMemberType]  # untyped boto3 factory is narrowed to SfClient
+    is_trading_day = cast(
+        Callable[[date], bool],
+        trading_calendar.is_trading_day,  # pyright: ignore[reportAttributeAccessIssue] -- re-exported dynamically by the third-party calendar module
+    )
+    next_trading_day = cast(
+        Callable[[date], date],
+        trading_calendar.next_trading_day,  # pyright: ignore[reportAttributeAccessIssue] -- re-exported dynamically by the third-party calendar module
+    )
+    boto = cast(Boto3Module, boto3)
+
+    sf = boto.client("stepfunctions", region_name=REGION)
 
     if args.live:
-        ssm = cast(SsmClient, boto3.client("ssm", region_name=REGION))  # pyright: ignore[reportUnknownMemberType]  # untyped boto3 factory is narrowed to SsmClient
+        ssm = boto.client("ssm", region_name=REGION)
         cadence = load_cadence_from_ssm(ssm)
     else:
         cadence = load_cadence_from_manifest()
@@ -659,11 +693,7 @@ def main(argv: list[str] | None = None) -> int:
     through = today if args.through == "today" else last_due_day(today)
     executions = fetch_execution_records(sf, args.window_days, today=today)
     slots = compute_expected_slots(
-        through,
-        cadence,
-        args.window_days,
-        cast(Callable[[date], bool], trading_calendar.is_trading_day),  # pyright: ignore[reportAttributeAccessIssue]  # runtime re-export is absent from the package stub
-        cast(Callable[[date], date], trading_calendar.next_trading_day),  # pyright: ignore[reportAttributeAccessIssue]  # runtime re-export is absent from the package stub
+        through, cadence, args.window_days, is_trading_day, next_trading_day,
         cadence_history=cadence_history,
     )
     results = evaluate(slots, executions)
@@ -698,7 +728,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if critical and not args.no_notify:
         try:
-            sns = cast(SnsClient, boto3.client("sns", region_name=REGION))  # pyright: ignore[reportUnknownMemberType]  # untyped boto3 factory is narrowed to SnsClient
+            sns = boto.client("sns", region_name=REGION)
             detail = "\n".join(f"- {r.slot.day.isoformat()} {r.slot.role}: {r.detail}" for r in critical)
             sns.publish(
                 TopicArn=SNS_TOPIC_ARN,
