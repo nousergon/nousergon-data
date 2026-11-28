@@ -117,8 +117,8 @@ SHELL_LOGIC = re.compile(
 )
 
 Counts = dict[str, dict[str, int]]
-JSONValue: TypeAlias = None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]
-JSONObject: TypeAlias = dict[str, JSONValue]
+JsonValue: TypeAlias = str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+JsonObject: TypeAlias = dict[str, JsonValue]
 
 
 class Finding(TypedDict):
@@ -135,18 +135,12 @@ class Comparison(TypedDict):
     current: int
 
 
-def _object(value: JSONValue) -> JSONObject:
-    """Return a JSON object, or an empty object for another JSON value."""
-    return value if isinstance(value, dict) else {}
-
-
-def _array(value: JSONValue) -> list[JSONValue]:
-    """Return a JSON array, or an empty array for another JSON value."""
-    return value if isinstance(value, list) else []
-
-
-def _read_json(path: Path) -> JSONValue:
-    return cast(JSONValue, json.loads(path.read_text(encoding="utf-8")))
+def _json_object(text: str) -> JsonObject:
+    """Parse a JSON object while containing ``json.loads``' untyped result."""
+    value = cast(object, json.loads(text))
+    if not isinstance(value, dict):
+        raise TypeError("expected a JSON object")
+    return cast(JsonObject, value)
 
 
 # --------------------------------------------------------------------------
@@ -161,19 +155,26 @@ def definition_files(repo: Path) -> list[Path]:
     return sorted(out)
 
 
-def walk_states(states: JSONObject, prefix: str = "") -> Iterator[tuple[str, JSONObject]]:
+def walk_states(states: JsonObject, prefix: str = "") -> Iterator[tuple[str, JsonObject]]:
     """Every state, depth first, named by its path through Parallel/Map."""
-    for name, state_value in states.items():
-        state = _object(state_value)
+    for name, raw_state in states.items():
+        if not isinstance(raw_state, dict):
+            continue
+        state = raw_state
         path = f"{prefix}{name}"
         yield path, state
         if state.get("Type") == "Parallel":
-            for i, branch_value in enumerate(_array(state.get("Branches"))):
-                branch = _object(branch_value)
-                yield from walk_states(_object(branch.get("States")), f"{path}[{i}]/")
+            branches = state.get("Branches")
+            if isinstance(branches, list):
+                for i, branch in enumerate(branches):
+                    if isinstance(branch, dict):
+                        nested = branch.get("States")
+                        yield from walk_states(nested if isinstance(nested, dict) else {}, f"{path}[{i}]/")
         elif state.get("Type") == "Map":
-            inner = _object(state.get("ItemProcessor") or state.get("Iterator"))
-            yield from walk_states(_object(inner.get("States")), f"{path}/")
+            inner = state.get("ItemProcessor") or state.get("Iterator") or {}
+            if isinstance(inner, dict):
+                nested = inner.get("States")
+                yield from walk_states(nested if isinstance(nested, dict) else {}, f"{path}/")
 
 
 def lambda_name(value: str) -> str:
@@ -187,23 +188,30 @@ def state_machine_name(value: str) -> str:
     return value.rsplit(":stateMachine:", 1)[-1] if ":stateMachine:" in value else value
 
 
-def _rule_leaves(rule: JSONObject) -> Iterator[tuple[str | None, list[str]]]:
+def _rule_leaves(rule: JsonObject) -> Iterator[tuple[str | None, list[str]]]:
     for key in ("And", "Or"):
         if key in rule:
-            for sub in _array(rule[key]):
-                yield from _rule_leaves(_object(sub))
+            subs = rule[key]
+            if isinstance(subs, list):
+                for sub in subs:
+                    if isinstance(sub, dict):
+                        yield from _rule_leaves(sub)
             return
     if "Not" in rule:
-        yield from _rule_leaves(_object(rule["Not"]))
+        sub = rule["Not"]
+        if isinstance(sub, dict):
+            yield from _rule_leaves(sub)
         return
     ops = [k for k in rule if k not in ("Variable", "Next", "Comment", "Assign", "Output")]
     variable = rule.get("Variable")
     yield variable if isinstance(variable, str) else None, ops
 
 
-def choice_is_outcome_only(state: JSONObject) -> bool:
-    for rule_value in _array(state.get("Choices")):
-        rule = _object(rule_value)
+def choice_is_outcome_only(state: JsonObject) -> bool:
+    choices = state.get("Choices")
+    for rule in choices if isinstance(choices, list) else []:
+        if not isinstance(rule, dict):
+            return False
         if "Condition" in rule:
             return False
         for variable, ops in _rule_leaves(rule):
@@ -213,10 +221,12 @@ def choice_is_outcome_only(state: JSONObject) -> bool:
     return True
 
 
-def classify_task(state: JSONObject, declared: dict[str, set[str]]) -> tuple[str, str] | None:
+def classify_task(state: JsonObject, declared: dict[str, set[str]]) -> tuple[str, str] | None:
     """``(rule, detail)`` for a Task that breaks a rule, else ``None``."""
     resource = str(state.get("Resource") or "")
-    params = _object(state.get("Parameters") or state.get("Arguments"))
+    params = state.get("Parameters") or state.get("Arguments") or {}
+    if not isinstance(params, dict):
+        params = {}
     if resource.startswith(LAMBDA_PREFIX):
         if "FunctionName" not in params:
             return "task-undeclared-entrypoint", "lambda <dynamic FunctionName>"
@@ -245,8 +255,9 @@ def findings(repo: Path, declared: dict[str, set[str]]) -> list[Finding]:
     out: list[Finding] = []
     for path in definition_files(repo):
         rel = path.relative_to(repo).as_posix()
-        doc = _object(_read_json(path))
-        for state_path, state in walk_states(_object(doc.get("States"))):
+        doc = _json_object(path.read_text(encoding="utf-8"))
+        states = doc.get("States")
+        for state_path, state in walk_states(states if isinstance(states, dict) else {}):
             kind = state.get("Type")
             hit: tuple[str, str] | None = None
             if kind == "Task":
@@ -267,7 +278,7 @@ def counts_of(rows: list[Finding]) -> Counts:
 
 
 def load_declared(path: Path) -> dict[str, set[str]]:
-    doc = _object(_read_json(path))
+    doc = _json_object(path.read_text(encoding="utf-8"))
     out: dict[str, set[str]] = {}
     for key in ("lambda_functions", "state_machines"):
         entries = doc.get(key)
@@ -294,22 +305,19 @@ def totals(counts: Counts) -> dict[str, int]:
 def load_baseline(path: Path) -> Counts:
     if not path.exists():
         return {}
-    doc = _object(_read_json(path))
+    doc = _json_object(path.read_text(encoding="utf-8"))
     if doc.get("schema_version") != SCHEMA_VERSION or doc.get("guard") != GUARD:
         raise SystemExit(f"{path}: not a {GUARD} baseline (schema_version {SCHEMA_VERSION})")
     files = doc.get("files")
     if not isinstance(files, dict):
         raise SystemExit(f"{path}: 'files' must be an object")
     out: Counts = {}
-    for rel, per_value in files.items():
-        if not isinstance(per_value, dict):
-            raise SystemExit(f"{path}: bad entry for {rel!r}: {per_value!r}")
-        per = per_value
-        if any(
+    for rel, per in files.items():
+        if not isinstance(per, dict) or any(
             r not in RULES or not isinstance(n, int) or n < 1 for r, n in per.items()
         ):
             raise SystemExit(f"{path}: bad entry for {rel!r}: {per!r}")
-        out[rel] = {rule: n for rule, n in per.items() if isinstance(n, int)}
+        out[rel] = {rule: count for rule, count in per.items() if isinstance(count, int)}
     return out
 
 
@@ -434,8 +442,7 @@ def write_summary(lines: list[str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    description = (__doc__ or "").split("\n\n")[0]
-    ap = argparse.ArgumentParser(description=description)
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--repo", default=str(REPO_ROOT), help="repo root")
     ap.add_argument("--declared", help="declared entrypoints JSON")
     ap.add_argument("--baseline", help="baseline JSON")
