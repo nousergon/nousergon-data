@@ -1252,6 +1252,18 @@ artifacts:
     created_at: "2025-01-01"
     calendar_aware: false
     run_calendar: all_days
+  - artifact_id: codex_deliver_ring_stamp
+    s3_key_template: "ops/checks/codex_draft/ring/latest.json"
+    cadence: continuous
+    interval_minutes: 30
+    sla_minutes_after_cron: 45
+    severity: critical
+    remediation: operator
+    owner_repo: nous-ergon-ops
+    created_at: "2025-01-01"
+    calendar_aware: false
+    run_calendar: all_days
+    grace_period_cycles: 2
   - artifact_id: probe_missing
     s3_key_template: "path/{date}/missing.json"
     cadence: saturday_sf
@@ -1280,8 +1292,9 @@ def test_handle_intraday_scopes_to_intraday_artifact_ids_only(
     result = index.handler({"mode": "intraday"}, None)
 
     assert result["mode"] == "intraday"
-    # open_orders_latest + heartbeat + the Claude plan meter; never probe_missing
-    assert result["n_entries_checked"] == 3
+    # open_orders_latest + heartbeat + the Claude plan meter + the Codex ring
+    # stamp; never probe_missing
+    assert result["n_entries_checked"] == 4
 
 
 def test_intraday_pass_pages_a_blind_claude_plan_meter_overnight_on_a_weekend(
@@ -1317,6 +1330,42 @@ def test_intraday_pass_pages_a_blind_claude_plan_meter_overnight_on_a_weekend(
     assert result["alerted"] == 1  # the meter only: heartbeat fresh, open_orders idle
     body = publish.call_args.args[0]
     assert "claude_plan_usage_latest" in body
+    assert publish.call_args.kwargs["severity"] == "critical"
+
+
+def test_intraday_pass_pages_a_stale_codex_ring_stamp(
+    monkeypatch, intraday_registry_body, fake_s3
+):
+    """alpha-engine-config-I14724. The Codex deliver ring stamp is rewritten
+    every 30 minutes; 30 + 45 = the 75-minute limit the GitHub Actions step
+    enforced hourly. Stamped 07:00Z, probed 08:30Z: 90 minutes old, so the
+    intraday pass pages it, critical, without waiting for the daily sweep."""
+    monkeypatch.setenv("FRESHNESS_MONITOR_ENABLED", "true")
+    fake_s3._registry_body = intraday_registry_body
+    now = datetime(2026, 11, 28, 8, 30, tzinfo=timezone.utc)
+    fake_s3._head_returns["ops/checks/codex_draft/ring/latest.json"] = {
+        "LastModified": datetime(2026, 11, 28, 7, 0, tzinfo=timezone.utc),
+    }
+    fake_s3._head_returns["claude_code_usage/plan/last_measured.json"] = {
+        "LastModified": datetime(2026, 11, 28, 8, 25, tzinfo=timezone.utc),
+    }
+    fake_s3._head_returns["_freshness_monitor/heartbeat.json"] = {
+        "LastModified": datetime(2026, 11, 28, 4, 0, tzinfo=timezone.utc),
+    }
+
+    import importlib
+    import index
+    importlib.reload(index)
+    _patch_now(monkeypatch, now)
+    monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
+    publish = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
+    monkeypatch.setattr(index, "publish", publish)
+
+    result = index.handler({"mode": "intraday"}, None)
+
+    assert result["alerted"] == 1
+    body = publish.call_args.args[0]
+    assert "codex_deliver_ring_stamp" in body
     assert publish.call_args.kwargs["severity"] == "critical"
 
 
@@ -2071,94 +2120,106 @@ def test_dynamic_severity_no_listed_rows_skips_pointer_read(fake_s3):
     assert calls == []
 
 
-def test_champion_floor_ids_include_matching_already_critical_row(
-    fake_s3: object,
-) -> None:
-    """Floor policy depends on the declaration, not a severity transition."""
+def test_dynamic_severity_marks_already_critical_champion_for_floor(fake_s3):
+    """The floor match is independent of whether severity needs changing."""
     import index
-    _keyed_get_object(fake_s3, {
-        index.CHAMPION_POINTER_KEY:
-            b'{"schema_version": 1, "champion": "scanner_predictor_direct"}',
-    })
-    arms = {
-        "already_critical": ["scanner_predictor_direct"],
-        "other_arm": ["think_tank"],
-    }
-    assert index._champion_freshness_floor_ids(fake_s3, arms) == {
-        "already_critical"
-    }
-
-
-def test_champion_floor_ids_fail_loud_for_unreadable_pointer(
-    fake_s3: object,
-) -> None:
-    import index
-    _keyed_get_object(fake_s3, {index.CHAMPION_POINTER_KEY: None})
-    arms = {
-        "champion_feed": ["scanner_predictor_direct"],
-        "other_arm": ["think_tank"],
-    }
-    assert index._champion_freshness_floor_ids(fake_s3, arms) == set(arms)
-
-
-@pytest.mark.parametrize(
-    ("now", "last_modified", "expected_state"),
-    [
-        # A Friday or Saturday write remains valid through Monday's pre-open
-        # check, then fails Wednesday once Tuesday is the last closed session.
-        ("2026-08-17T12:00:00+00:00", "2026-08-14T11:31:00+00:00", "fresh"),
-        ("2026-08-19T12:00:00+00:00", "2026-08-14T11:31:00+00:00", "stale"),
-        ("2026-08-19T12:00:00+00:00", "2026-08-15T11:31:00+00:00", "stale"),
-        # Labor Day is not treated as a closed session; the first post-holiday
-        # close advances the floor on Wednesday's pre-open check.
-        ("2026-09-08T12:00:00+00:00", "2026-09-05T11:31:00+00:00", "fresh"),
-        ("2026-09-09T12:00:00+00:00", "2026-09-05T11:31:00+00:00", "stale"),
-    ],
-)
-def test_champion_floor_is_one_closed_trading_day(
-    now: str, last_modified: str, expected_state: str
-) -> None:
-    import index
-    from nousergon_lib.artifact_freshness import CheckResult
-    result = CheckResult(
-        state="fresh",
-        last_modified=datetime.fromisoformat(last_modified),
-        reason="shared cadence floor says fresh",
-    )
-    graded = index._apply_champion_freshness_floor(
-        result, datetime.fromisoformat(now)
-    )
-    assert graded.state == expected_state
-    if expected_state == "stale":
-        assert graded.sla_violated_by_minutes > 0
-        assert "monitor-side one-trading-day freshness floor" in graded.reason
-
-
-def test_champion_floor_stale_result_enters_critical_page_path(monkeypatch) -> None:
-    import index
-    from nousergon_lib.artifact_freshness import ArtifactSpec, CheckResult
-    monkeypatch.setattr(index, "ALERTS_ENABLED", True)
-    spec = ArtifactSpec(
-        artifact_id="research_free_backfill",
+    spec = index.ArtifactSpec(
+        artifact_id="champion_feed",
         s3_bucket="alpha-engine-research",
         s3_key_template="predictor/research_free_backfill/feed.parquet",
         cadence="eod_sf",
         sla_minutes_after_cron=360,
         severity="critical",
-        owner_repo="nousergon-data",
-        created_at="2026-01-01",
+        owner_repo="alpha-engine-test",
+        created_at=date(2025, 1, 1),
     )
-    result = index._apply_champion_freshness_floor(
-        CheckResult(
-            state="fresh",
-            last_modified=datetime.fromisoformat("2026-08-15T11:31:00+00:00"),
-            reason="shared cadence floor says fresh",
+    _keyed_get_object(fake_s3, {
+        index.CHAMPION_POINTER_KEY:
+            b'{"schema_version": 1, "champion": "scanner_predictor_direct"}',
+    })
+
+    specs, matched_ids = index.apply_dynamic_severity(
+        fake_s3, [spec], {"champion_feed": ["scanner_predictor_direct"]}
+    )
+
+    assert specs == [spec]
+    assert matched_ids == {"champion_feed"}
+
+
+@pytest.mark.parametrize(
+    ("now", "last_write", "expected_state", "expected_floor"),
+    [
+        # Monday observes Friday as the last closed session: a Saturday write
+        # is still inside the one-trading-day window.
+        ("2026-08-10T12:00:00+00:00", "2026-08-08T11:31:01+00:00",
+         "fresh", None),
+        # Tuesday's floor advances to Monday, so the same missed live-feed
+        # write is stale rather than waiting for the shared eod_sf floor.
+        ("2026-08-11T12:00:00+00:00", "2026-08-08T11:31:01+00:00",
+         "stale", "2026-08-10T00:00:00+00:00"),
+        # 2026-09-07 is Labor Day: Tuesday still uses Friday's close.
+        ("2026-09-08T12:00:00+00:00", "2026-09-05T11:31:01+00:00",
+         "fresh", None),
+        # Wednesday advances past the holiday to Tuesday and pages the miss.
+        ("2026-09-09T12:00:00+00:00", "2026-09-05T11:31:01+00:00",
+         "stale", "2026-09-08T00:00:00+00:00"),
+    ],
+)
+def test_champion_freshness_floor_is_one_closed_trading_day(
+    now, last_write, expected_state, expected_floor,
+):
+    """Champion dependencies detect a missed write within one trading day."""
+    import index
+    result = index.CheckResult(
+        state="fresh",
+        last_modified=datetime.fromisoformat(last_write),
+        reason="fresh under shared eod_sf floor",
+        canonical_key="predictor/research_free_backfill/feed.parquet",
+    )
+
+    graded = index._apply_champion_freshness_floor(
+        result, datetime.fromisoformat(now)
+    )
+
+    assert graded.state == expected_state
+    if expected_floor is not None:
+        assert expected_floor in graded.reason
+        assert graded.sla_violated_by_minutes > 0
+
+
+def test_research_free_backfill_saturday_miss_enters_critical_page_path(
+    monkeypatch,
+):
+    """The incident row pages on Tuesday instead of waiting until Wednesday."""
+    import index
+    monkeypatch.setattr(index, "ALERTS_ENABLED", True)
+    spec = index.ArtifactSpec(
+        artifact_id="research_free_backfill",
+        s3_bucket="alpha-engine-research",
+        s3_key_template=(
+            "predictor/research_free_backfill/"
+            "predictor_outcomes_research_free.parquet"
         ),
-        datetime.fromisoformat("2026-08-19T12:00:00+00:00"),
+        cadence="eod_sf",
+        sla_minutes_after_cron=360,
+        severity="critical",
+        owner_repo="nousergon-data",
+        created_at=date(2025, 1, 1),
     )
-    decision = index._alert_decision(spec, result, datetime.fromisoformat(
-        "2026-08-19T12:00:00+00:00"
-    ))
+    now = datetime.fromisoformat("2026-08-11T12:00:00+00:00")
+    shared_verdict = index.CheckResult(
+        state="fresh",
+        last_modified=datetime.fromisoformat("2026-08-08T11:31:01+00:00"),
+        reason="fresh under shared eod_sf floor",
+        canonical_key=spec.s3_key_template,
+    )
+
+    champion_verdict = index._apply_champion_freshness_floor(
+        shared_verdict, now
+    )
+    decision = index._alert_decision(spec, champion_verdict, now)
+
+    assert champion_verdict.state == "stale"
     assert decision is not None
     assert decision["severity"] == "critical"
 

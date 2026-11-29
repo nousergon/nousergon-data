@@ -157,10 +157,14 @@ EXECUTION_LOOP_KEY = "_freshness_monitor/execution_loop.json"
 # `auth_expired` page runs inside the failing process on the box; this probe is
 # the off-box detector. `open_orders_latest` is unaffected by the wider window:
 # its market_hours run_calendar returns "absence is correct" off-session.
+# alpha-engine-config-I14724 adds `codex_deliver_ring_stamp` (the box's Codex
+# deliver ring stamp, a 75-minute critical SLA). It replaces an hourly GitHub
+# Actions check, so it must be probed within the hour, not by the daily sweep.
 INTRADAY_ARTIFACT_IDS = frozenset({
     "open_orders_latest",
     "freshness_monitor_heartbeat",
     "claude_plan_usage_latest",
+    "codex_deliver_ring_stamp",
 })
 
 # config#1240 — auto-remediation dispatch. The confirmed-miss path reads the
@@ -262,7 +266,7 @@ ALERTS_ENABLED = (
     os.environ.get("FRESHNESS_MONITOR_ENABLED", "false").lower() == "true"
 )
 
-# config-I3086 — dynamic severity + warning escalation. Two post-detection
+# config-I3086 / aec#7226 — dynamic severity, freshness floor, and warning escalation.
 # gaps surfaced by the 2026-07-20 stale-champion-feed incident (config-I3053):
 # a row's declared severity is static while "hard-blocks downstream" is a
 # dynamic property of the promoted champion arm, and a severity=warning miss
@@ -275,6 +279,10 @@ ALERTS_ENABLED = (
 #    load_champion_pointer reads) names a listed arm. A
 #    pointer read failure coerces listed rows to critical too: fail toward
 #    paging, never toward silence.
+#    The same match also tightens the monitor-side freshness floor to the
+#    start of the last closed trading day. The shared library remains
+#    unchanged: its wider ``eod_sf`` floor is appropriate for observational
+#    rows, but is too slow once a row feeds the live champion.
 # 2. A severity=warning row confirmed-missing for WARNING_ESCALATION_RUNS
 #    consecutive evaluated sweeps escalates to the critical page path. The
 #    counter is carried in check_results.json (`consecutive_miss_runs`), so
@@ -591,53 +599,32 @@ def apply_dynamic_severity(
     coerced: set[str] = set()
     for spec in specs:
         arms = critical_arms_by_id.get(spec.artifact_id)
-        if arms and spec.severity != "critical" and (read_failed or arm in arms):
-            logger.info(
-                "dynamic severity (config-I3086): %s %s→critical "
-                "(champion_arm=%s%s)",
-                spec.artifact_id, spec.severity, arm,
-                "; pointer unreadable — fail-loud coercion" if read_failed else "",
-            )
-            out.append(dc_replace(spec, severity="critical"))
+        if arms and (read_failed or arm in arms):
             coerced.add(spec.artifact_id)
+            if spec.severity != "critical":
+                logger.info(
+                    "dynamic severity (config-I3086): %s %s→critical "
+                    "(champion_arm=%s%s)",
+                    spec.artifact_id, spec.severity, arm,
+                    "; pointer unreadable — fail-loud coercion" if read_failed else "",
+                )
+                out.append(dc_replace(spec, severity="critical"))
+            else:
+                out.append(spec)
         else:
             out.append(spec)
     return out, coerced
 
 
-def _champion_freshness_floor_ids(
-    s3_client: object,
-    critical_arms_by_id: dict[str, list[str]],
-) -> set[str]:
-    """Return rows whose champion dependency needs the one-day floor.
-
-    This is deliberately a monitor-side policy: the shared cadence floor is
-    still appropriate for observational ``eod_sf`` rows. As with dynamic
-    severity, an unreadable champion pointer fails toward paging by applying
-    the stricter floor to every row that declares a champion dependency.
-    """
-    if not critical_arms_by_id:
-        return set()
-    arm, read_failed = _load_champion_arm(s3_client)
-    if read_failed:
-        return set(critical_arms_by_id)
-    return {
-        artifact_id
-        for artifact_id, arms in critical_arms_by_id.items()
-        if arm in arms
-    }
-
-
 def _apply_champion_freshness_floor(
-    result: CheckResult,
-    now: datetime,
+    result: CheckResult, now: datetime,
 ) -> CheckResult:
-    """Re-grade a champion dependency against the last closed trading day.
+    """Tighten a champion dependency to a one-trading-day detection SLA.
 
-    ``nousergon-lib`` intentionally keeps its more permissive shared
-    ``eod_sf`` floor. A champion dependency feeds live order selection, so
-    its detection SLA is one trading day: an object older than the start of
-    the last closed trading day is stale.
+    ``check_freshness`` has already applied the shared cadence floor. This
+    monitor-side re-grade only changes a nominally-fresh object whose write is
+    older than the start of the last closed trading day. Missing and already
+    stale results retain the library's richer diagnostics.
     """
     if result.state != "fresh" or result.last_modified is None:
         return result
@@ -645,16 +632,16 @@ def _apply_champion_freshness_floor(
     floor = datetime.combine(floor_day, datetime.min.time(), tzinfo=timezone.utc)
     if result.last_modified >= floor:
         return result
-    violated_by = max(1, int((floor - result.last_modified).total_seconds() // 60))
+    late_minutes = int((floor - result.last_modified).total_seconds() // 60)
     return dc_replace(
         result,
         state="stale",
-        sla_violated_by_minutes=violated_by,
+        sla_violated_by_minutes=max(0, late_minutes),
         reason=(
             f"{result.reason}; champion dependency last_modified="
             f"{result.last_modified.isoformat()} older than monitor-side "
-            f"one-trading-day freshness floor {floor.isoformat()}"
-        ).lstrip("; "),
+            f"freshness floor {floor.isoformat()}"
+        ),
     )
 
 
@@ -4717,9 +4704,8 @@ def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
      run_evidence_prefix_by_id) = (
         load_registry_with_recovery(s3_client, REGISTRY_BUCKET, REGISTRY_KEY)
     )
-    specs, _coerced = apply_dynamic_severity(s3_client, specs, critical_arms_by_id)
-    champion_floor_ids = _champion_freshness_floor_ids(
-        s3_client, critical_arms_by_id
+    specs, champion_floor_ids = apply_dynamic_severity(
+        s3_client, specs, critical_arms_by_id
     )
     intraday_specs = [s for s in specs if s.artifact_id in INTRADAY_ARTIFACT_IDS]
     missing_ids = INTRADAY_ARTIFACT_IDS - {s.artifact_id for s in intraday_specs}
@@ -5213,9 +5199,7 @@ def _with_unregistered_envelope_sweep(
 # ── Main handler ────────────────────────────────────────────────────────────
 
 
-def handler(
-    event: dict[str, object], context: object
-) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """EventBridge cron handler — daily walk of the full registry, emit
     heartbeat + check_results, alert on misses past SLA.
 
@@ -5235,12 +5219,8 @@ def handler(
     s3 = boto3.client("s3")
 
     if event and event.get("mode") == "historical":
-        return cast(
-            dict[str, object],
-            _handle_historical(
-                s3, now, started_at,
-                cast(dict[str, int] | None, event.get("lookback")),
-            ),
+        return _handle_historical(
+            s3, now, started_at, event.get("lookback"),
         )
 
     if event and event.get("mode") == "intraday":
@@ -5276,9 +5256,6 @@ def handler(
 
     # config-I3086: dynamic severity + warning-escalation counters.
     specs, coerced_ids = apply_dynamic_severity(s3, specs, critical_arms_by_id)
-    champion_floor_ids = _champion_freshness_floor_ids(
-        cast(object, s3), critical_arms_by_id
-    )
     prev_miss_counts = _load_prev_miss_counts(s3)
     # config-I6570: which producers are deliberately switched off right now.
     suppression_by_id = apply_producer_suppression(s3, producer_trigger_by_id, now)
@@ -5365,7 +5342,7 @@ def handler(
         # config-I6831 — lifts a suppression where the producer RAN.
         run_evidence_prefix_by_id=run_evidence_prefix_by_id,
         precomputed_results=precomputed_results,
-        champion_floor_ids=champion_floor_ids,
+        champion_floor_ids=coerced_ids,
     )
     t_spec_loop_done = time.time()
     owning_by_id = pass_telemetry["owning_by_id"]
