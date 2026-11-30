@@ -108,6 +108,11 @@ def build_flow_doctor_config(
     if notifier_overrides:
         notify = [{**spec, **notifier_overrides} for spec in notify]
 
+    # dedup_cooldown_minutes: one chat message per alert key per 24 hours
+    # (Brian, 2026-11-30: "cut all alerts to max 1 every 24 hours"). Was 1
+    # minute, which let a standing condition re-send on every invocation. Same
+    # rule as krepis.alerts' chat cooldown; a suppressed repeat is still on the
+    # bus and /page/incidents for the nightly sweep.
     return {
         "flow_name": flow_name,
         "repo": repo,
@@ -122,7 +127,7 @@ def build_flow_doctor_config(
         # infrastructure/iam/alpha-engine-data-role.json and each fleet
         # Lambda's own iam-policy.json FlowDoctorDedupStore statement.
         "store": {"type": "dynamodb", "table_name": "flow-doctor-store", "region": "us-east-1"},
-        "dedup_cooldown_minutes": 1,
+        "dedup_cooldown_minutes": 1440,
         # `max_alerts_per_day` is counted by flow-doctor's RateLimiter as
         # `store.count_actions_today("telegram_alert")` — against the SHARED
         # DynamoDB store above, so the 100/day budget is a FLEET-WIDE counter,
