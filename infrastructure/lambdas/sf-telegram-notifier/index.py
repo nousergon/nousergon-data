@@ -132,7 +132,7 @@ _SKIPPED_EMOJI = "⏭️"
 # being important: this Lambda mirrors the lifecycle of a fixed set of state
 # machines, so its event count per day is bounded by SF transitions and it
 # cannot storm. Repeats of one signature are still suppressed by signature
-# dedup + `dedup_cooldown_minutes: 1`. See the ruling note in `handler`.
+# dedup + `dedup_cooldown_minutes: 1440`. See the ruling note in `handler`.
 _RATE_LIMIT_EXEMPT_SEVERITIES: tuple[str, ...] = ("critical", "error", "warning", "info")
 
 _CAUSE_MAX_CHARS = 280
