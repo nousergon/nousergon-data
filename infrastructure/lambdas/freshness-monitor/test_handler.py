@@ -1252,6 +1252,18 @@ artifacts:
     created_at: "2025-01-01"
     calendar_aware: false
     run_calendar: all_days
+  - artifact_id: codex_deliver_ring_stamp
+    s3_key_template: "ops/checks/codex_draft/ring/latest.json"
+    cadence: continuous
+    interval_minutes: 30
+    sla_minutes_after_cron: 45
+    severity: critical
+    remediation: operator
+    owner_repo: nous-ergon-ops
+    created_at: "2025-01-01"
+    calendar_aware: false
+    run_calendar: all_days
+    grace_period_cycles: 2
   - artifact_id: probe_missing
     s3_key_template: "path/{date}/missing.json"
     cadence: saturday_sf
@@ -1280,8 +1292,9 @@ def test_handle_intraday_scopes_to_intraday_artifact_ids_only(
     result = index.handler({"mode": "intraday"}, None)
 
     assert result["mode"] == "intraday"
-    # open_orders_latest + heartbeat + the Claude plan meter; never probe_missing
-    assert result["n_entries_checked"] == 3
+    # open_orders_latest + heartbeat + the Claude plan meter + the Codex ring
+    # stamp; never probe_missing
+    assert result["n_entries_checked"] == 4
 
 
 def test_intraday_pass_pages_a_blind_claude_plan_meter_overnight_on_a_weekend(
@@ -1317,6 +1330,42 @@ def test_intraday_pass_pages_a_blind_claude_plan_meter_overnight_on_a_weekend(
     assert result["alerted"] == 1  # the meter only: heartbeat fresh, open_orders idle
     body = publish.call_args.args[0]
     assert "claude_plan_usage_latest" in body
+    assert publish.call_args.kwargs["severity"] == "critical"
+
+
+def test_intraday_pass_pages_a_stale_codex_ring_stamp(
+    monkeypatch, intraday_registry_body, fake_s3
+):
+    """alpha-engine-config-I14724. The Codex deliver ring stamp is rewritten
+    every 30 minutes; 30 + 45 = the 75-minute limit the GitHub Actions step
+    enforced hourly. Stamped 07:00Z, probed 08:30Z: 90 minutes old, so the
+    intraday pass pages it, critical, without waiting for the daily sweep."""
+    monkeypatch.setenv("FRESHNESS_MONITOR_ENABLED", "true")
+    fake_s3._registry_body = intraday_registry_body
+    now = datetime(2026, 11, 28, 8, 30, tzinfo=timezone.utc)
+    fake_s3._head_returns["ops/checks/codex_draft/ring/latest.json"] = {
+        "LastModified": datetime(2026, 11, 28, 7, 0, tzinfo=timezone.utc),
+    }
+    fake_s3._head_returns["claude_code_usage/plan/last_measured.json"] = {
+        "LastModified": datetime(2026, 11, 28, 8, 25, tzinfo=timezone.utc),
+    }
+    fake_s3._head_returns["_freshness_monitor/heartbeat.json"] = {
+        "LastModified": datetime(2026, 11, 28, 4, 0, tzinfo=timezone.utc),
+    }
+
+    import importlib
+    import index
+    importlib.reload(index)
+    _patch_now(monkeypatch, now)
+    monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
+    publish = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
+    monkeypatch.setattr(index, "publish", publish)
+
+    result = index.handler({"mode": "intraday"}, None)
+
+    assert result["alerted"] == 1
+    body = publish.call_args.args[0]
+    assert "codex_deliver_ring_stamp" in body
     assert publish.call_args.kwargs["severity"] == "critical"
 
 

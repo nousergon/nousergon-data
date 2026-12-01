@@ -157,10 +157,14 @@ EXECUTION_LOOP_KEY = "_freshness_monitor/execution_loop.json"
 # `auth_expired` page runs inside the failing process on the box; this probe is
 # the off-box detector. `open_orders_latest` is unaffected by the wider window:
 # its market_hours run_calendar returns "absence is correct" off-session.
+# alpha-engine-config-I14724 adds `codex_deliver_ring_stamp` (the box's Codex
+# deliver ring stamp, a 75-minute critical SLA). It replaces an hourly GitHub
+# Actions check, so it must be probed within the hour, not by the daily sweep.
 INTRADAY_ARTIFACT_IDS = frozenset({
     "open_orders_latest",
     "freshness_monitor_heartbeat",
     "claude_plan_usage_latest",
+    "codex_deliver_ring_stamp",
 })
 
 # config#1240 — auto-remediation dispatch. The confirmed-miss path reads the
@@ -5153,7 +5157,7 @@ def _with_unregistered_envelope_sweep(
 # ── Main handler ────────────────────────────────────────────────────────────
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """EventBridge cron handler — daily walk of the full registry, emit
     heartbeat + check_results, alert on misses past SLA.
 
