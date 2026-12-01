@@ -55,9 +55,10 @@ import argparse
 import json
 import logging
 import sys
-from typing import Optional
+from collections.abc import Iterable, Mapping
+from typing import Literal, Protocol, TypeAlias, TypedDict, cast
 
-import boto3
+import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 ships no inline types
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,79 @@ _PHASE_PREFIX_TEMPLATE = "backtest/{run_date}/.phases/"
 _ALERT_PREVIEW_LIMIT = 10
 
 
-def _list_phase_markers(bucket: str, run_date: str) -> tuple[list[dict], list[dict]]:
+class _StreamingBody(Protocol):
+    def read(self) -> bytes: ...
+
+
+class _Paginator(Protocol):
+    def paginate(self, **kwargs: object) -> Iterable[Mapping[str, object]]: ...
+
+
+class _S3Client(Protocol):
+    def get_paginator(self, name: str) -> _Paginator: ...
+
+    def get_object(self, **kwargs: object) -> Mapping[str, object]: ...
+
+
+class _Boto3(Protocol):
+    def client(self, service_name: str) -> object: ...
+
+
+class _ParsedPhaseMarker(TypedDict, total=False):
+    phase: object
+    status: object
+    error: object
+
+
+class PhaseMarker(_ParsedPhaseMarker):
+    _s3_key: str
+
+
+class MalformedMarker(TypedDict):
+    s3_key: str
+    reason: str
+
+
+class ErrorPhase(TypedDict):
+    phase: object
+    error: object
+    s3_key: str
+
+
+class SweepFindings(TypedDict):
+    status: Literal["ok", "phase_errors_detected", "malformed_markers_detected"]
+    run_date: str
+    checked_count: int
+    error_phases: list[ErrorPhase]
+    malformed_markers: list[MalformedMarker]
+
+
+class SweepFailure(TypedDict):
+    status: Literal["error"]
+    error: str
+    stage: str
+
+
+SweepResult: TypeAlias = SweepFindings | SweepFailure
+
+
+class _PublishTarget(Protocol):
+    ok: object
+
+
+class _PublishResult(Protocol):
+    sns: _PublishTarget
+    telegram: _PublishTarget
+    any_ok: object
+
+
+class _Alerts(Protocol):
+    def publish(self, message: str, **kwargs: object) -> _PublishResult: ...
+
+
+def _list_phase_markers(
+    bucket: str, run_date: str,
+) -> tuple[list[PhaseMarker], list[MalformedMarker]]:
     """Parse the phase markers directly under backtest/{run_date}/.phases/.
 
     Returns ``(markers, malformed)`` — the well-formed markers, and one
@@ -96,34 +169,45 @@ def _list_phase_markers(bucket: str, run_date: str) -> tuple[list[dict], list[di
     sweep cannot read is exactly the condition it exists to surface, and a
     skip would make it indistinguishable from a healthy phase.
     """
-    s3 = boto3.client("s3")
+    s3 = cast(_S3Client, cast(_Boto3, boto3).client("s3"))
     prefix = _PHASE_PREFIX_TEMPLATE.format(run_date=run_date)
-    markers: list[dict] = []
-    malformed: list[dict] = []
+    markers: list[PhaseMarker] = []
+    malformed: list[MalformedMarker] = []
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix, Delimiter="/"):
-        for obj in page.get("Contents", []) or []:
-            key = obj["Key"]
+        contents = page.get("Contents")
+        if not isinstance(contents, list):
+            continue
+        for obj in cast(list[object], contents):
+            if not isinstance(obj, dict):
+                continue
+            typed_obj = cast(Mapping[str, object], obj)
+            key_obj = typed_obj.get("Key")
+            if not isinstance(key_obj, str):
+                continue
+            key = key_obj
             if not key.endswith(".json"):
                 continue
-            body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+            response = s3.get_object(Bucket=bucket, Key=key)
+            body = cast(_StreamingBody, response["Body"]).read()
             try:
-                marker = json.loads(body)
+                marker_obj = cast(object, json.loads(body))
             except (json.JSONDecodeError, ValueError) as exc:
                 logger.error("Unparseable phase marker %s: %s", key, exc)
                 malformed.append({"s3_key": key, "reason": f"unparseable: {exc}"})
                 continue
-            if not isinstance(marker, dict):
+            if not isinstance(marker_obj, dict):
                 logger.error(
                     "Phase marker %s parsed to %s, not an object — cannot be "
-                    "read as a marker", key, type(marker).__name__,
+                    "read as a marker", key, type(marker_obj).__name__,
                 )
                 malformed.append({
                     "s3_key": key,
-                    "reason": f"parsed to {type(marker).__name__}, expected object",
+                    "reason": f"parsed to {type(marker_obj).__name__}, expected object",
                 })
                 continue
-            marker["_s3_key"] = key
+            marker_obj["_s3_key"] = key
+            marker = cast(PhaseMarker, marker_obj)
             markers.append(marker)
     return markers, malformed
 
@@ -134,7 +218,7 @@ def sweep(
     bucket: str = "alpha-engine-research",
     alert: bool = True,
     alert_severity: str = "error",
-) -> dict:
+) -> SweepResult:
     """Sweep backtest/{run_date}/.phases/*.json for status=error markers.
 
     Args:
@@ -159,15 +243,14 @@ def sweep(
         logger.exception("Phase marker list/read failed")
         return {"status": "error", "error": str(exc), "stage": "s3_list"}
 
-    error_phases = [
-        {
+    error_phases: list[ErrorPhase] = []
+    for m in markers:
+        if m.get("status") == "error":
+            error_phases.append({
             "phase": m.get("phase", "?"),
             "error": m.get("error"),
             "s3_key": m["_s3_key"],
-        }
-        for m in markers
-        if m.get("status") == "error"
-    ]
+            })
 
     logger.info(
         "Phase marker sweep run_date=%s: checked=%d error=%d malformed=%d",
@@ -183,7 +266,7 @@ def sweep(
     else:
         status = "ok"
 
-    result = {
+    result: SweepFindings = {
         "status": status,
         "run_date": run_date,
         "checked_count": len(markers),
@@ -201,14 +284,15 @@ def sweep(
 
     if error_phases and alert:
         try:
-            from nousergon_lib import alerts  # noqa: PLC0415
+            from nousergon_lib import alerts as untyped_alerts  # noqa: PLC0415
         except ImportError as exc:
             logger.warning(
                 "alerts publish skipped — nousergon_lib.alerts unavailable: %s",
                 exc,
             )
             return result
-        names = sorted(p["phase"] for p in error_phases)
+        alerts = cast(_Alerts, untyped_alerts)
+        names = sorted(str(p["phase"]) for p in error_phases)
         preview = "; ".join(
             f"{p['phase']} ({p['error']})" for p in error_phases[:_ALERT_PREVIEW_LIMIT]
         )
@@ -244,7 +328,7 @@ def sweep(
     return result
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     # allow_abbrev=False (config-I7415): argparse's default accepts any
     # unambiguous prefix of a long option. A caller passing `--alert` —
     # believing it was turning alerting ON, which is already the default —
