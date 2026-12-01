@@ -124,6 +124,7 @@ from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any, Callable, Mapping, TypeVar
 
 import boto3
 import numpy as np
@@ -139,6 +140,8 @@ from store.arctic_store import (
 )
 
 log = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 AUDIT_PREFIX = "builders/migrate_universe_crsp_basis_audit/"
 #: The pass receipt for one scratch library (alpha-engine-config-I12684). Written
@@ -421,11 +424,11 @@ def _yfinance_splits(frame: pd.DataFrame) -> list[tuple[pd.Timestamp, float]]:
 def _polygon_raw_bars(
     ticker: str,
     *,
-    client,
+    client: Any,  # pyright: ignore[reportExplicitAny]  # injected polygon SDK client
     start: str,
     end: str,
     attempts: int,
-    sleep,
+    sleep: Callable[[float], None],
 ) -> pd.DataFrame:
     """polygon daily aggregates with ``adjusted=false`` — genuinely raw.
 
@@ -460,11 +463,11 @@ def fetch_raw_prices(
     ticker: str,
     *,
     period: str = "max",
-    client=None,
+    client: Any = None,  # pyright: ignore[reportExplicitAny]  # injected polygon SDK client
     today: str | None = None,
     polygon_lookback_days: int | None = None,
     attempts: int = CA_FETCH_ATTEMPTS,
-    sleep=None,
+    sleep: Callable[[float], None] | None = None,
     retickers: list[dict] | None = None,
 ) -> pd.DataFrame:
     """RAW (unadjusted) daily OHLCV for one ticker, so polygon's splits are
@@ -672,12 +675,12 @@ def _describe_fetch_error(exc: BaseException) -> str:
 def _strict_call(
     ticker: str,
     kind: str,
-    fn,
+    fn: Callable[[], _T],
     *,
     attempts: int,
-    sleep,
+    sleep: Callable[[float], None],
     abort: threading.Event | None,
-):
+) -> _T:
     """Call ``fn()`` STRICTLY: retry a retryable failure (429 the client could
     not clear, 5xx, network) up to ``attempts`` times with exponential backoff,
     and raise :class:`CorporateActionFetchError` when that is exhausted, on a
@@ -723,26 +726,29 @@ class _PolygonSymbolClient:
     class 3). Every event is still keyed back to the STORE ticker by the
     caller."""
 
-    def __init__(self, client):
+    def __init__(self, client: Any) -> None:  # pyright: ignore[reportExplicitAny]  # SDK adapter
         self._client = client
 
-    def get_splits(self, ticker: str):
+    def get_splits(self, ticker: str) -> Any:  # pyright: ignore[reportExplicitAny]  # SDK response
         from collectors.daily_closes import _polygon_symbol
 
         return self._client.get_splits(_polygon_symbol(ticker))
 
-    def get_dividends(self, ticker: str):
+    def get_dividends(self, ticker: str) -> Any:  # pyright: ignore[reportExplicitAny]  # SDK response
         from collectors.daily_closes import _polygon_symbol
 
         return self._client.get_dividends(_polygon_symbol(ticker))
 
-    def get_ticker_events(self, ticker: str):
+    def get_ticker_events(self, ticker: str) -> Any:  # pyright: ignore[reportExplicitAny]  # SDK response
         from collectors.daily_closes import _polygon_symbol
 
         return self._client.get_ticker_events(_polygon_symbol(ticker))
 
 
-def _strict_client(ticker: str, client):
+def _strict_client(
+    ticker: str,
+    client: Any,  # pyright: ignore[reportExplicitAny]  # injected polygon SDK client
+) -> Any:  # pyright: ignore[reportExplicitAny]  # polygon SDK has no stable protocol
     """The polygon client to fetch with, built lazily; a client that cannot be
     built fails the name (strict), never yields an empty history."""
     if client is not None:
@@ -762,9 +768,9 @@ def _strict_client(ticker: str, client):
 def fetch_corporate_actions(
     ticker: str,
     *,
-    client=None,
+    client: Any = None,  # pyright: ignore[reportExplicitAny]  # injected polygon SDK client
     attempts: int = CA_FETCH_ATTEMPTS,
-    sleep=None,
+    sleep: Callable[[float], None] | None = None,
     abort: threading.Event | None = None,
 ) -> tuple[list, list]:
     """Fetch ``(split_actions, dividend_actions)`` for one ticker, STRICTLY.
@@ -786,7 +792,8 @@ def fetch_corporate_actions(
     for kind, fn in (("splits", ca.get_splits), ("dividends", ca.get_dividends)):
         results.append(_strict_call(
             ticker, kind,
-            lambda fn=fn: fn(ticker, client=query, strict=True),
+            # corporate_actions' injectable client parameter is intentionally dynamic.
+            lambda fn=fn: fn(ticker, client=query, strict=True),  # pyright: ignore[reportUnknownArgumentType]
             attempts=attempts, sleep=sleep, abort=abort,
         ))
     return results[0], results[1]
@@ -923,11 +930,11 @@ def fetch_prior_ticker_dividends(
     ticker: str,
     dividend_actions: list,
     *,
-    client=None,
+    client: Any = None,  # pyright: ignore[reportExplicitAny]  # injected polygon SDK client
     window_start: pd.Timestamp | None = None,
     retickers: list[dict] | None = None,
     attempts: int = CA_FETCH_ATTEMPTS,
-    sleep=None,
+    sleep: Callable[[float], None] | None = None,
     abort: threading.Event | None = None,
 ) -> tuple[list, list[dict]]:
     """Fold in the dividends ``ticker``'s entity paid under its PRIOR symbols.
@@ -1459,7 +1466,7 @@ class DeclaredDivergence:
     evidence: str
     expires: str  # YYYY-MM-DD: re-read on or after this date
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.divergence_class not in DIVERGENCE_CLASSES:
             raise ValueError(f"{self.ticker}: unknown class {self.divergence_class!r}")
         if not 0.0 < self.max_rel_dev_bound < 1.0:
@@ -1751,7 +1758,10 @@ def explain_close_by_declared(
 # ── orchestration ─────────────────────────────────────────────────────────────
 
 
-def _read_old_close(universe_lib, ticker: str) -> pd.Series | None:
+def _read_old_close(
+    universe_lib: Any,  # pyright: ignore[reportExplicitAny]  # ArcticDB library proxy
+    ticker: str,
+) -> pd.Series | None:
     """Read the retiring yfinance total-return Close for ``ticker`` from the
     LIVE universe library (READ ONLY — the live lib is never written here)."""
     try:
@@ -1765,7 +1775,12 @@ def _read_old_close(universe_lib, ticker: str) -> pd.Series | None:
     return s
 
 
-def _put_json(s3, bucket: str, key: str, payload: dict) -> None:
+def _put_json(
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # boto3 client is dynamically typed
+    bucket: str,
+    key: str,
+    payload: Mapping[str, object],
+) -> None:
     """The build's one S3 PUT site: the audit and the pass receipt, both under
     ``AUDIT_PREFIX`` (alpha-engine-config-I12684)."""
     s3.put_object(
@@ -1776,7 +1791,11 @@ def _put_json(s3, bucket: str, key: str, payload: dict) -> None:
     )
 
 
-def _write_audit(s3, bucket: str, summary: dict) -> str:
+def _write_audit(
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # boto3 client is dynamically typed
+    bucket: str,
+    summary: Mapping[str, object],
+) -> str:
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     key = f"{AUDIT_PREFIX}{ts}.json"
     _put_json(s3, bucket, key, summary)
@@ -1784,7 +1803,12 @@ def _write_audit(s3, bucket: str, summary: dict) -> str:
     return key
 
 
-def _write_receipt(s3, bucket: str, scratch_lib: str, receipt: dict) -> None:
+def _write_receipt(
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # boto3 client is dynamically typed
+    bucket: str,
+    scratch_lib: str,
+    receipt: Mapping[str, object],
+) -> None:
     key = verified_receipt_key(scratch_lib)
     _put_json(s3, bucket, key, receipt)
     log.info("Wrote %s receipt for %s to s3://%s/%s",
@@ -1802,8 +1826,8 @@ def migrate_universe_crsp_basis(
     reconcile_start: str | None = None,
     gate_axis: str | None = None,
     workers: int | None = None,
-    raw_fetch=None,
-    client=None,
+    raw_fetch: Callable[[str], pd.DataFrame] | None = None,
+    client: Any = None,  # pyright: ignore[reportExplicitAny]  # injected polygon SDK client
     spill_dir: str | None = None,
     macro: dict | None = None,
     sector_map: dict | None = None,
@@ -2107,11 +2131,11 @@ def _run_and_report(
     *,
     targets: list[str],
     workers: int,
-    process_one,
+    process_one: Callable[[str], TickerOutcome],
     apply: bool,
-    scratch,
+    scratch: Any,  # pyright: ignore[reportExplicitAny]  # ArcticDB library proxy
     scratch_lib: str,
-    s3,
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # boto3 client is dynamically typed
     bucket: str,
     rel_tol: float,
     reconcile_start: str | None,
@@ -2337,7 +2361,8 @@ def _run_and_report(
     }
 
     # Persist the report BEFORE raising so the evidence survives a fail-loud.
-    audit_key = _write_audit(s3, bucket, summary)
+    # The report contains heterogeneous nested records assembled above.
+    audit_key = _write_audit(s3, bucket, summary)  # pyright: ignore[reportUnknownArgumentType]
 
     # The pass receipt: only a build that passed the gate AND wrote every name.
     # A scratch-write error above turns the status to "fail", so the receipt
@@ -2410,7 +2435,10 @@ def _run_and_report(
     return summary
 
 
-def _load_macro_series(s3, bucket: str) -> dict[str, pd.Series]:
+def _load_macro_series(
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # boto3 client is dynamically typed
+    bucket: str,
+) -> dict[str, pd.Series]:
     """Load the macro/SPY/sector-ETF Close series for the feature recompute.
 
     Reuses ``features.compute`` loaders (ArcticDB universe+macro) so the scratch
@@ -2431,7 +2459,7 @@ def _load_macro_series(s3, bucket: str) -> dict[str, pd.Series]:
         return {}
 
 
-def main():
+def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
