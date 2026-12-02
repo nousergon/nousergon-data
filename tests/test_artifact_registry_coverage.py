@@ -572,6 +572,13 @@ EXPECTED_PER_FILE_PUT_COUNTS: dict[str, int] = {
     # the weekly SF's RunScope stage). Only with --apply, conditional on the
     # ETag it read; it creates no new artifact.
     "scripts/sweep_run_scope_rows.py": 1,
+    # alpha-engine-config-I12515 — the one-shot, operator-run v1 SQLite archive
+    # export (--apply only). One real put_object: the provenance manifest
+    # ops/v1_archive_export/manifest.json (not a published data key; no new
+    # freshness SLA). The count is 2 because the S3Client Protocol's
+    # `def put_object(...)` declaration carries a trailing lint-suppression comment,
+    # which the protocol-declaration filter below does not strip.
+    "scripts/export_v1_sqlite_to_pg.py": 2,
     # alpha-engine-config-I12359 — the operator-run PSKY phantom-split
     # restatement (red line 4, Brian runs it with --apply). Two PUTs, both only
     # with --apply: (1) rewrites an existing staging/daily_closes/{date}.parquet

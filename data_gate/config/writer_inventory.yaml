@@ -401,6 +401,13 @@ excluded_paths:
       delete markers the 2026-10-07 daily-heal prune left on ArcticDB objects.
       It writes no data and never publishes a key; it only makes existing
       object versions current again.
+  - glob: "scripts/export_v1_sqlite_to_pg.py"
+    reason: >-
+      alpha-engine-config-I12515: one-shot, operator-run (dry-run by default,
+      --apply to write) export of the retired v1 SQLite history into the
+      Postgres `v1_archive` schema. Its one S3 write is the provenance manifest
+      ops/v1_archive_export/manifest.json (sources, row counts), not a published
+      data key; it writes no collector unit's keys.
   - glob: "data/derived/perf_tracker.py"
     reason: >-
       alpha-engine-config-I12798 (C11): the console performance tracker. It
