@@ -3984,6 +3984,68 @@ def _detect_missing_universe_days(
     return [d.strftime("%Y-%m-%d") for d in missing]
 
 
+# alpha-engine-config-I14939: how far back the heal looks for per-symbol row
+# loss. Deliberately wider than the missing-day window: the 2026-11-28 SNDK
+# rewrite dropped sessions 6-10 trading days behind the heal date, which the
+# 5-session window never saw.
+_UNIVERSE_ROW_LOSS_SCAN_TD = 15
+
+
+def _detect_universe_row_loss(
+    bucket: str,
+    target_date: str,
+    scan_trading_days: int = _UNIVERSE_ROW_LOSS_SCAN_TD,
+) -> dict[str, list[str]]:
+    """Per-symbol interior row loss over the trailing ``scan_trading_days``.
+
+    ``{ticker: [YYYY-MM-DD, ...]}`` for every universe symbol (held names
+    included) that has no row for a session the macro/SPY reference index HAS,
+    where that session lies between the symbol's own first and last row inside
+    the window and strictly before ``target_date``. Interior-only, so a name
+    that listed mid-window or delisted early is not flagged, while a
+    wholesale rewrite that dropped dated rows (SNDK 2026-11-20/23/24/25) is.
+    The missing-day detector cannot see this: SPY still has those days.
+
+    Best-effort like its siblings: an unreadable reference returns ``{}``; an
+    unreadable symbol is logged and skipped.
+    """
+    from datetime import date as _date, datetime as _dt
+    from typing import cast
+
+    try:
+        from features.compute import admits_universe_write
+        from store.arctic_store import get_macro_lib, get_universe_lib
+        from store.lib_protocol import RowLib
+        from store.row_ops import index_days
+
+        macro_lib = cast(RowLib, get_macro_lib(bucket))
+        universe_lib = cast(RowLib, get_universe_lib(bucket))
+        ref_days = sorted(set(index_days(macro_lib.tail("SPY", n=scan_trading_days + 6).data)))
+        symbols = sorted(s for s in universe_lib.list_symbols() if admits_universe_write(s))
+    except Exception as exc:
+        logger.warning("universe row-loss detect: reference read failed (%s) — skipping.", exc)
+        return {}
+
+    target: _date = _dt.strptime(target_date, "%Y-%m-%d").date()
+    window = [d for d in ref_days if d < target][-scan_trading_days:]
+    if not window:
+        return {}
+    lost: dict[str, list[str]] = {}
+    for sym in symbols:
+        try:
+            have = set(index_days(universe_lib.tail(sym, n=scan_trading_days + 6).data))
+        except Exception as exc:
+            logger.warning("universe row-loss detect: %s unreadable (%s) — skipped.", sym, exc)
+            continue
+        if not have:
+            continue
+        first, last = min(have), max(have)
+        gaps = [d for d in window if first < d < last and d not in have]
+        if gaps:
+            lost[sym] = [d.isoformat() for d in gaps]
+    return lost
+
+
 def _detect_fallback_quality_universe_days(
     bucket: str,
     target_date: str,
@@ -4112,6 +4174,8 @@ def _self_heal_missing_universe_days(
         "missing_days": [],
         "fallback_quality_days": [],
         "ledger_days": [],
+        "row_loss": {},
+        "row_loss_days": [],
         "healed_days": [],
         "deferred_days": [],
         "errors": [],
@@ -4123,6 +4187,20 @@ def _self_heal_missing_universe_days(
     )
     summary["missing_days"] = missing
     summary["fallback_quality_days"] = fallback_quality
+
+    # alpha-engine-config-I14939: per-symbol row loss over a wider trailing
+    # window. Each affected session is healed like a missing one (daily_append
+    # splices the day back for every ticker), most-recent first.
+    row_loss = _detect_universe_row_loss(bucket, target_date)
+    row_loss_days = sorted({d for ds in row_loss.values() for d in ds}, reverse=True)
+    summary["row_loss"] = {t: ds for t, ds in sorted(row_loss.items())[:50]}
+    summary["row_loss_days"] = row_loss_days
+    if row_loss:
+        logger.error(
+            "UNIVERSE_ROW_LOSS: %d symbol(s) lost dated rows in the trailing window "
+            "(sessions %s); first 10: %s (alpha-engine-config-I14939).",
+            len(row_loss), row_loss_days, dict(sorted(row_loss.items())[:10]),
+        )
 
     # config#2672: the durable ledger, newest-first — the third (unbounded
     # -horizon) source. Best-effort read: a ledger failure returns {} and this
@@ -4152,10 +4230,14 @@ def _self_heal_missing_universe_days(
     # ``ledger_days`` for the artifact; it is simply not a candidate yet.
     combined = (
         missing
-        + [d for d in fallback_quality if d not in missing]
+        + [d for d in row_loss_days if d not in missing]
+        + [d for d in fallback_quality if d not in missing and d not in row_loss_days]
         + [
             d for d in ledger_days
-            if d < target_date and d not in missing and d not in fallback_quality
+            if d < target_date
+            and d not in missing
+            and d not in fallback_quality
+            and d not in row_loss_days
         ]
     )
     if not combined:
@@ -4187,6 +4269,8 @@ def _self_heal_missing_universe_days(
     for day in to_heal:
         if day in missing:
             kind = "missing"
+        elif day in row_loss_days:
+            kind = "row_loss"
         elif day in fallback_quality:
             kind = "fallback_quality"
         else:
