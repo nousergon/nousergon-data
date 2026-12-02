@@ -305,7 +305,7 @@ class _Patched:
 class TestSelfHealMissingUniverseDays:
     def _patches(
         self, missing, append_status="ok", fallback_quality=None,
-        ledger=None, freshness_violation_symbols=None,
+        ledger=None, freshness_violation_symbols=None, row_loss=None,
     ):
         from contextlib import ExitStack
 
@@ -336,6 +336,9 @@ class TestSelfHealMissingUniverseDays:
             "weekly_collector._detect_fallback_quality_universe_days",
             return_value=fallback_quality or [],
         ))
+        stack.enter_context(patch(
+            "weekly_collector._detect_universe_row_loss", return_value=row_loss or {}
+        ))
         stack.enter_context(patch("weekly_collector._load_pending_upgrades_ledger", return_value=ledger or {}))
         stack.enter_context(patch("weekly_collector._clear_pending_upgrade", clear_ledger))
         stack.enter_context(patch("collectors.daily_closes.collect", collect))
@@ -356,6 +359,21 @@ class TestSelfHealMissingUniverseDays:
         assert p.append.call_args.kwargs["date_str"] == "2026-06-24"
         # macro keys folded into the expected-ticker scope.
         assert "SPY" in p.append.call_args.kwargs["expected_tickers"]
+
+    def test_row_loss_beyond_the_missing_window_is_healed_i14939(self):
+        """SNDK lost 11-20/23/24 while SPY kept them: no missing day, yet the
+        heal must still target the newest lost session and report the names."""
+        loss = {"SNDK": ["2026-06-12", "2026-06-15"]}
+        with self._patches([], row_loss=loss) as p:
+            summary = _self_heal_missing_universe_days(
+                "bkt", TARGET, config={}, dry_run=False, max_heal_days=1
+            )
+        assert summary["row_loss"] == loss
+        assert summary["row_loss_days"] == ["2026-06-15", "2026-06-12"]
+        assert [h["date"] for h in summary["healed_days"]] == ["2026-06-15"]
+        assert summary["healed_days"][0]["kind"] == "row_loss"
+        assert summary["deferred_days"] == ["2026-06-12"]
+        assert p.append.call_args.kwargs["date_str"] == "2026-06-15"
 
     def test_no_missing_days_is_clean_noop(self):
         with self._patches([]) as p:

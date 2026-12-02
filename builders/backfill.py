@@ -26,6 +26,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from typing import cast
 
 import boto3
 from botocore.config import Config
@@ -57,6 +58,7 @@ from features.compute import (
     make_source_series,
 )
 from corporate_actions import CorporateActionAuditError
+from store.lib_protocol import RowLib
 from store.arctic_store import (
     OHLCV_COLS as _CANONICAL_OHLCV_COLS,
     PROVENANCE_COL as _CANONICAL_PROVENANCE_COL,
@@ -697,6 +699,47 @@ def _naive_normalized_index(idx) -> "pd.DatetimeIndex":
     return out.normalize()
 
 
+class UniverseRowLossError(RuntimeError):
+    """A universe rewrite would have dropped existing dated rows.
+
+    alpha-engine-config-I14939: the 2026-11-28 weekly full-history rewrite of
+    ``universe/SNDK`` (v1014 -> v1015) silently deleted the 2026-11-20/23/24/25
+    rows, and the 11-30 session held with no order book. ``lib.write`` replaces
+    the whole symbol, so every row the planned frame lacks is gone from the head
+    version. Raised after the per-ticker loop so every unaffected ticker still
+    lands and the affected ones are left exactly as they were.
+    """
+
+
+def _universe_row_loss(lib: RowLib, ticker: str, planned: pd.DataFrame) -> list[str]:
+    """ISO dates ArcticDB holds for ``ticker`` that a wholesale write of
+    ``planned`` would drop; empty when the write is safe.
+
+    Only rows at or after the planned frame's first date count: the source is a
+    rolling 10-year window, so rows OLDER than it legitimately slide off the
+    front (see ``_history_regression``). A row inside or after the planned span
+    that the planned frame lacks is a loss, never a slide. An absent or empty
+    symbol is a first write and cannot lose anything. An unreadable symbol
+    RAISES: treating it as absent is how a truncating write gets waved through.
+    """
+    try:
+        existing = lib.read(ticker, columns=["Close"]).data
+    except Exception as exc:
+        if _symbol_absent(lib, ticker):
+            return []
+        raise RuntimeError(
+            f"Universe row-loss guard: could not read existing ArcticDB symbol "
+            f"{ticker!r} to compare against the planned write: {exc}"
+        ) from exc
+    if len(existing) == 0 or len(planned) == 0:
+        return []
+    existing_dates = _naive_normalized_index(existing.index)
+    planned_dates = _naive_normalized_index(planned.index)
+    in_scope = existing_dates[existing_dates >= planned_dates.min()]
+    lost = in_scope.difference(planned_dates)
+    return [d.strftime("%Y-%m-%d") for d in lost]
+
+
 def _cumulative_prepend(symbol: str, existing, planned):
     """Prepend the existing rows strictly older than ``planned``'s first date.
 
@@ -1318,6 +1361,11 @@ def backfill(
     n_skip = 0
     n_err = 0
     n_partial = 0  # written successfully with ≥1 NaN feature (short-history warmup)
+    # alpha-engine-config-I14939: tickers whose wholesale write was REFUSED
+    # because it would have dropped existing dated rows (or because the
+    # existing rows could not be read to check). Never written, raised below.
+    row_loss: dict[str, list[str]] = {}
+    row_unverifiable: dict[str, str] = {}
     t_compute_start = time.time()
 
     for i, ticker in enumerate(universe_tickers):
@@ -1415,6 +1463,25 @@ def backfill(
                 )
 
             if not dry_run:
+                try:
+                    lost_dates = _universe_row_loss(
+                        cast(RowLib, universe_lib),  # pyright: ignore[reportPossiblyUnboundVariable] -- bound whenever not dry_run, as the write below
+                        ticker,
+                        symbol_df,
+                    )
+                except RuntimeError as guard_exc:
+                    row_unverifiable[ticker] = str(guard_exc)
+                    log.error("UNIVERSE_ROW_LOSS_UNVERIFIABLE %s: %s", ticker, guard_exc)
+                    continue
+                if lost_dates:
+                    row_loss[ticker] = lost_dates
+                    log.error(
+                        "UNIVERSE_ROW_LOSS %s: refusing to rewrite — the write would drop "
+                        "%d existing dated row(s) %s (alpha-engine-config-I14939). "
+                        "ArcticDB symbol left unchanged.",
+                        ticker, len(lost_dates), lost_dates[:10],
+                    )
+                    continue
                 # ``to_arctic_canonical`` re-projects to
                 # ``OHLCV + source + FEATURES`` order, drops non-canonical
                 # cols, and strips Categorical dtypes — single chokepoint
@@ -1441,6 +1508,18 @@ def backfill(
     )
 
     t_compute = time.time() - t_compute_start
+
+    if row_loss or row_unverifiable:
+        raise UniverseRowLossError(
+            f"Backfill refused to drop existing universe rows: {len(row_loss)} symbol(s) "
+            f"would lose dated rows, {len(row_unverifiable)} could not be checked. "
+            f"Those symbols were NOT written and are unchanged; the rest of the loop "
+            f"completed. Row loss (first 10): "
+            f"{ {t: d[:5] for t, d in list(row_loss.items())[:10]} }. "
+            f"Unverifiable (first 5): {list(row_unverifiable.items())[:5]}. "
+            f"Cause is upstream (price cache missing interior sessions): fix the source, "
+            f"then re-run. See alpha-engine-config-I14939."
+        )
 
     # ── 5. Write macro features ──────────────────────────────────────────────
     # Macro writes are a SIDE EFFECT of full-universe backfill. On a
