@@ -207,7 +207,7 @@ def union_no_shrink(existing: pd.DataFrame | None, fetched: pd.DataFrame, label:
     return merged
 
 
-def _read_parquet(s3: Any, bucket: str, s3_prefix: str, symbol: str) -> pd.DataFrame | None:  # pyright: ignore[reportExplicitAny] -- boto3 S3 client; the fleet ships no boto3 stubs.
+def _read_parquet(s3: Any, bucket: str, s3_prefix: str, symbol: str) -> pd.DataFrame | None:  # pyright: ignore[reportExplicitAny] -- boto3 S3 client (untyped SDK object)
     for prefix in price_cache_read_prefixes(s3_prefix):
         try:
             obj = s3.get_object(Bucket=bucket, Key=f"{prefix}{symbol}.parquet")

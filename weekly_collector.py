@@ -1006,6 +1006,8 @@ def _phase_collect(
         # collector's own result dict, so the captured one is returned rather
         # than the wrapper's None (the same restoration `_run_whole_mode_unit`
         # makes, for the same reason).
+        # `value` is None only on that path (the body always returns a dict),
+        # so the second test only narrows the type.
         if run_result.status == "not_applicable" or run_result.value is None:
             return captured["result"]
         return run_result.value
@@ -1751,6 +1753,8 @@ def _run_whole_mode_unit(
         # and returns with `value=None`. The caller's contract is the mode's own
         # result dict, so the captured one is returned rather than the wrapper's
         # None, which would turn an honest non-run into an AttributeError.
+        # `value` is None only on that path (the body always returns a dict),
+        # so the second test only narrows the type.
         if run_result.status == "not_applicable" or run_result.value is None:
             return captured["result"]
         return run_result.value

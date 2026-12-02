@@ -205,8 +205,7 @@ def ingest_articles(
         document_exists_fn = document_exists
     if ingest_document_fn is None:
         from nousergon_lib.rag import ingest_document
-        # The library is typed now (chunks: Sequence[Mapping[str, object]]); the
-        # cast narrows it to this module's keyword-only protocol.
+        # Typed as this module's keyword-only protocol, which the tests' fakes implement.
         ingest_document_fn = cast(_IngestDocumentFn, ingest_document)
     ticker_to_sector = ticker_to_sector or {}
 

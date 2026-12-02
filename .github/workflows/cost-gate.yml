@@ -30,11 +30,17 @@ name: cost-gate
 # nousergon-data PR2161 declares. Re-measured at v0.124.174: 0 findings on
 # each of the last 40 first-parent commits on main.
 #
+# Bumped to v0.124.226 on 2026-11-22 (alpha-engine-config-I14032): the
+# requirements.txt pin moved to v0.124.226 for nousergon_lib.alarm_authorship,
+# which put v0.124.174 52 patch releases behind root, past the lag bound below.
+# Re-measured at v0.124.226: 0 findings on each of the last 40 first-parent
+# commits on main (b6526347 back to a0f3dbfa).
+#
 # Bumped to v0.124.229 on 2026-11-22 (alpha-engine-config-I13952), with the
 # requirements.txt root pin, which moved to v0.124.229 for
-# nousergon_lib.shell_contracts and left this pin 55 releases behind
-# (tests/test_lib_pin_lockstep.py bound: 25). Re-measured at v0.124.229: 0
-# findings on each of the last 40 first-parent commits on main.
+# nousergon_lib.shell_contracts (tests/test_lib_pin_lockstep.py bound: 25).
+# Re-measured at v0.124.229: 0 findings on each of the last 40 first-parent
+# commits on main.
 #
 # `--repo-visibility public`: this repo's scheduled workflows run on free,
 # unlimited GitHub-hosted Actions minutes (scm-platform-policy rule 2) and
