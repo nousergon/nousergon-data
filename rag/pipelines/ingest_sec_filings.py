@@ -24,7 +24,6 @@ import os
 import re
 import time
 from datetime import date, timedelta
-from typing import Any
 
 import requests
 
@@ -553,8 +552,7 @@ def ingest_ticker(
             stats.fail("no_sections")
             continue
 
-        # content / section_label strings, then an embedding vector per chunk.
-        all_chunks: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny] -- mixed str and vector values
+        all_chunks: list[dict[str, object]] = []
         for section_label, section_text in sections.items():
             for chunk_text in _chunk_text(section_text):
                 all_chunks.append({
@@ -565,7 +563,7 @@ def ingest_ticker(
         if not all_chunks:
             continue
 
-        embeddings = embed_texts([c["content"] for c in all_chunks])
+        embeddings = embed_texts([str(c["content"]) for c in all_chunks])
         for chunk, emb in zip(all_chunks, embeddings):
             chunk["embedding"] = emb
 
