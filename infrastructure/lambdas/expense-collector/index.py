@@ -360,6 +360,11 @@ def _month_window(now: datetime) -> dict:
     }
 
 
+def _month_elapsed_days(mw: dict[str, float]) -> float:
+    """Days of the calendar month elapsed, from the window ``_month_window`` built."""
+    return mw["elapsed_frac"] * mw["total_seconds"] / 86400.0
+
+
 def _project(mtd: float, elapsed_frac: float, observed_frac: float | None = None) -> float | None:
     """Straight-line month-end projection. ``observed_frac`` is the fraction of
     the month the measurement actually covers (< elapsed_frac when a baseline
@@ -648,14 +653,28 @@ def _alert_over_budget(row: dict, period: str) -> bool:
         return False
 
 
-def run_over_budget_alerts(s3: Any, period: str, rows: list[dict]) -> dict:  # pyright: ignore[reportExplicitAny, reportMissingTypeArgument, reportUnknownParameterType]  # untyped SDK object; bare dicts pre-date the strict gate
+#: Days of the month the run rate must cover before a projection may page
+#: (Brian, 2026-12-02, alpha-engine-config-I14071). On day 1 one day of spend is
+#: multiplied by the month and every provider with a small line reads "over".
+PACING_HOLD_DAYS = 7.0
+
+
+def run_over_budget_alerts(s3: Any, period: str, rows: list[dict], elapsed_days: float | None = None) -> dict:  # pyright: ignore[reportExplicitAny, reportMissingTypeArgument, reportUnknownParameterType]  # untyped SDK object; bare dicts pre-date the strict gate  # pyright: ignore[reportExplicitAny, reportMissingTypeArgument, reportUnknownParameterType]  # untyped SDK object; bare dicts pre-date the strict gate
     """Rising-edge Telegram alert pass over this run's rows. Fires once per
     provider per calendar month on the FIRST flip to ``pace == "over"``; stays
     quiet on sustained breach; re-arms (allows a new ping) the moment a row
     drops back to any non-"over" pace, so a later re-breach in the same month
     alerts again. Never raises — this is a notification-only enhancement
     layered after the rollup write already succeeded; a bug here must not cost
-    the rollup itself (config#2843 scope: notification only, no enforcement)."""
+    the rollup itself (config#2843 scope: notification only, no enforcement).
+
+    ``elapsed_days`` below ``PACING_HOLD_DAYS`` holds the whole pass: nothing is
+    sent and the rising-edge state is left as it was, so a provider that is
+    still over on day 7 alerts then (None keeps the pre-hold behaviour)."""
+    if elapsed_days is not None and elapsed_days < PACING_HOLD_DAYS:
+        held: dict[str, object] = {
+            "alerted": [], "held": f"{elapsed_days:.1f} of {PACING_HOLD_DAYS:g} days of data"}
+        return held
     try:
         prev = _load_alert_state(s3, period).get("providers", {})
         new_state: dict[str, bool] = {}
@@ -2340,7 +2359,8 @@ def _collect(event: dict, context: Any) -> dict:  # noqa: ARG001 — Lambda cont
     # it reads the rows' already-computed `pace` field; never allowed to raise
     # (notification-only enhancement layered on top of an already-successful
     # rollup).
-    alert_result = run_over_budget_alerts(s3, mw["period"], rows)
+    pacing_days = _month_elapsed_days(cast("dict[str, float]", mw))
+    alert_result = run_over_budget_alerts(s3, mw["period"], rows, pacing_days)
     # config-I6613 — the depletion pass runs alongside, not instead. Over
     # budget and out of money are different questions, and the fleet was taken
     # down by the second one while the first was green.

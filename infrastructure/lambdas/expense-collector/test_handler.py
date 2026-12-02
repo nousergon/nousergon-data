@@ -780,6 +780,26 @@ class TestOverBudgetAlert:
         state = json.loads(s3.store["expenses/alert_state/2026-07.json"])
         assert state["providers"] == {"aws": True}  # still recorded breached
 
+    def test_day_one_projection_is_held_until_seven_days_of_data(self, monkeypatch):
+        """2026-12-01 paged every provider on one day of spend times the month
+        (alpha-engine-config-I14071). Held: nothing sent, state untouched."""
+        s3 = FakeS3({})
+        notify = MagicMock(return_value=True)
+        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        result = index.run_over_budget_alerts(
+            s3, self.PERIOD, [_row_with_pace("aws", "over")], elapsed_days=1.0)
+        assert result["alerted"] == [] and "held" in result
+        notify.assert_not_called()
+        assert "expenses/alert_state/2026-07.json" not in s3.store
+
+    def test_alerts_from_the_seventh_day(self, monkeypatch):
+        s3 = FakeS3({})
+        notify = MagicMock(return_value=True)
+        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        result = index.run_over_budget_alerts(
+            s3, self.PERIOD, [_row_with_pace("aws", "over")], elapsed_days=7.0)
+        assert result["alerted"] == ["aws"]
+
     def test_drop_then_rebreach_rearms(self, monkeypatch):
         """A provider that drops back under budget re-arms — the NEXT flip
         to over must alert again (not treated as still-breached)."""
