@@ -25,7 +25,8 @@ import logging
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from typing import Any, cast
 
 import boto3
 from botocore.config import Config
@@ -57,6 +58,11 @@ from features.compute import (
     make_source_series,
 )
 from corporate_actions import CorporateActionAuditError
+import arcticdb as adb  # pyright: ignore[reportMissingTypeStubs] - arcticdb does not publish complete stubs
+from store.lib_protocol import RowLib
+from store.row_ops import index_days
+
+
 from store.arctic_store import (
     OHLCV_COLS as _CANONICAL_OHLCV_COLS,
     PROVENANCE_COL as _CANONICAL_PROVENANCE_COL,
@@ -126,7 +132,9 @@ _RAW_MACRO_SERIES: tuple[str, ...] = (
 _PER_TICKER_CACHE_CONTEXT = frozenset({*_ALWAYS_DOWNLOAD, *_RAW_MACRO_SERIES})
 
 
-def _load_current_constituents(s3, bucket: str, run_date: str | None = None) -> set[str]:
+def _load_current_constituents(
+    s3: Any,  # pyright: ignore[reportExplicitAny] -- boto3 clients are untyped (no stubs installed)
+    bucket: str, run_date: str | None = None) -> set[str]:
     """Load the current S&P 500 / 400 constituents set.
 
     Thin wrapper around :func:`load_constituents_for_run_date` —
@@ -157,7 +165,7 @@ _FULL_CACHE_WORKERS = 20
 
 
 def _load_full_cache(
-    s3,
+    s3: Any,  # pyright: ignore[reportExplicitAny] -- boto3 clients are untyped (no stubs installed)
     bucket: str,
     prefix: str = PRICE_CACHE_LEGACY_PREFIX,
     only: frozenset[str] | set[str] | None = None,
@@ -298,28 +306,28 @@ def _build_macro_features_df(macro: dict[str, pd.Series]) -> pd.DataFrame:
 _REGRESSION_PREFLIGHT_SAMPLE_SIZE = 20
 
 
-def _planned_last_date(series_or_df) -> "pd.Timestamp | None":
+def _planned_last_date(series_or_df: pd.Series | pd.DataFrame | None) -> "pd.Timestamp | None":
     """Last index date of a Series or DataFrame, normalized to midnight UTC."""
     if series_or_df is None:
         return None
     idx = series_or_df.index
     if idx is None or len(idx) == 0:
         return None
-    last = pd.Timestamp(idx[-1])
+    last = pd.Timestamp(cast(datetime, idx[-1]))
     if last.tzinfo is not None:
         last = last.tz_convert("UTC").tz_localize(None)
     return last.normalize()
 
 
-def _existing_last_date(lib, symbol: str) -> "pd.Timestamp | None":
+def _existing_last_date(lib: RowLib, symbol: str) -> "pd.Timestamp | None":
     """Last existing date in ArcticDB for ``symbol``, or None if not present."""
     try:
         df = lib.tail(symbol, n=1).data
     except Exception:
         return None
-    if df is None or df.empty:
+    if df is None or df.empty:  # pyright: ignore[reportUnnecessaryComparison] -- a mocked/odd lib may return None
         return None
-    last = pd.Timestamp(df.index[-1])
+    last = pd.Timestamp(cast(datetime, df.index[-1]))
     if last.tzinfo is not None:
         last = last.tz_convert("UTC").tz_localize(None)
     return last.normalize()
@@ -446,20 +454,20 @@ CUMULATIVE_MACRO_SYMBOLS: frozenset[str] = frozenset({
 })
 
 
-def _series_row_span(series_or_df) -> "tuple[int, pd.Timestamp | None]":
+def _series_row_span(series_or_df: pd.Series | pd.DataFrame | None) -> "tuple[int, pd.Timestamp | None]":
     """``(n_rows, first_date)`` for a planned Series/DataFrame."""
     if series_or_df is None:
         return 0, None
     idx = series_or_df.index
     if idx is None or len(idx) == 0:
         return 0, None
-    first = pd.Timestamp(idx[0])
+    first = pd.Timestamp(cast(datetime, idx[0]))
     if first.tzinfo is not None:
         first = first.tz_convert("UTC").tz_localize(None)
     return len(idx), first.normalize()
 
 
-def _read_existing_macro(lib, symbol: str):
+def _read_existing_macro(lib: RowLib, symbol: str) -> pd.DataFrame | None:
     """The existing ArcticDB frame for ``symbol``, or None when it has none.
 
     Returns None when the symbol does not exist yet, or exists but is empty —
@@ -477,12 +485,12 @@ def _read_existing_macro(lib, symbol: str):
             f"Macro history guard: could not read existing ArcticDB symbol "
             f"{symbol!r} to check for truncation: {exc}"
         ) from exc
-    if df is None or df.empty:
+    if df is None or df.empty:  # pyright: ignore[reportUnnecessaryComparison] -- a mocked/odd lib may return None
         return None
     return df
 
 
-def _existing_row_span(lib, symbol: str) -> "tuple[int, pd.Timestamp | None]":
+def _existing_row_span(lib: RowLib, symbol: str) -> "tuple[int, pd.Timestamp | None]":
     """``(n_rows, first_date)`` for an existing ArcticDB symbol.
 
     Returns ``(0, None)`` when the symbol does not exist yet — see
@@ -491,17 +499,17 @@ def _existing_row_span(lib, symbol: str) -> "tuple[int, pd.Timestamp | None]":
     return _existing_span_of(_read_existing_macro(lib, symbol))
 
 
-def _existing_span_of(df) -> "tuple[int, pd.Timestamp | None]":
+def _existing_span_of(df: pd.DataFrame | None) -> "tuple[int, pd.Timestamp | None]":
     """``(n_rows, first_date)`` for an already-read existing frame."""
     if df is None or len(df) == 0:
         return 0, None
-    first = pd.Timestamp(df.index[0])
+    first = pd.Timestamp(cast(datetime, df.index[0]))
     if first.tzinfo is not None:
         first = first.tz_convert("UTC").tz_localize(None)
     return len(df), first.normalize()
 
 
-def _symbol_absent(lib, symbol: str) -> bool:
+def _symbol_absent(lib: RowLib, symbol: str) -> bool:
     """True when ``symbol`` genuinely does not exist in ``lib``."""
     try:
         return not lib.has_symbol(symbol)
@@ -514,7 +522,7 @@ def _symbol_absent(lib, symbol: str) -> bool:
 
 def _history_regression(
     label: str,
-    planned,
+    planned: pd.Series | pd.DataFrame | None,
     existing_rows: int,
     existing_first: "pd.Timestamp | None",
     cumulative: bool = False,
@@ -628,7 +636,7 @@ def _history_regression(
 
 def _staleness_regression(
     label: str,
-    planned,
+    planned: pd.Series | pd.DataFrame | None,
     reference_date: "str | pd.Timestamp | None",
 ) -> "str | None":
     """Return a staleness string when ``planned``'s last row lags ``reference_date``
@@ -660,7 +668,7 @@ def _staleness_regression(
     return None
 
 
-def _warn_if_short_first_write(lib, symbol: str, df: "pd.DataFrame") -> None:
+def _warn_if_short_first_write(lib: RowLib, symbol: str, df: "pd.DataFrame") -> None:
     """Log loudly when a symbol's FIRST write is short next to established siblings.
 
     alpha-engine-config-I9289: a first write is never REFUSED (a genuinely
@@ -689,7 +697,7 @@ def _warn_if_short_first_write(lib, symbol: str, df: "pd.DataFrame") -> None:
         )
 
 
-def _naive_normalized_index(idx) -> "pd.DatetimeIndex":
+def _naive_normalized_index(idx: pd.Index) -> "pd.DatetimeIndex":
     """``idx`` as a tz-naive, midnight-normalized DatetimeIndex."""
     out = pd.DatetimeIndex(idx)
     if out.tz is not None:
@@ -697,7 +705,50 @@ def _naive_normalized_index(idx) -> "pd.DatetimeIndex":
     return out.normalize()
 
 
-def _cumulative_prepend(symbol: str, existing, planned):
+class UniverseRowLossError(RuntimeError):
+    """A universe rewrite would have dropped existing dated rows.
+
+    alpha-engine-config-I14939: the 2026-11-28 weekly full-history rewrite of
+    ``universe/SNDK`` (v1014 -> v1015) silently deleted the 2026-11-20/23/24/25
+    rows, and the 11-30 session held with no order book. ``lib.write`` replaces
+    the whole symbol, so every row the planned frame lacks is gone from the head
+    version. Raised after the per-ticker loop so every unaffected ticker still
+    lands and the affected ones are left exactly as they were.
+    """
+
+
+def _universe_row_loss(lib: RowLib, ticker: str, planned: pd.DataFrame) -> list[str]:
+    """ISO dates ArcticDB holds for ``ticker`` that a wholesale write of
+    ``planned`` would drop; empty when the write is safe.
+
+    Only rows at or after the planned frame's first date count: the source is a
+    rolling 10-year window, so rows OLDER than it legitimately slide off the
+    front (see ``_history_regression``). A row inside or after the planned span
+    that the planned frame lacks is a loss, never a slide. An absent or empty
+    symbol is a first write and cannot lose anything. An unreadable symbol
+    RAISES: treating it as absent is how a truncating write gets waved through.
+    """
+    try:
+        existing = lib.read(ticker, columns=["Close"]).data
+    except Exception as exc:
+        if _symbol_absent(lib, ticker):
+            return []
+        raise RuntimeError(
+            f"Universe row-loss guard: could not read existing ArcticDB symbol "
+            f"{ticker!r} to compare against the planned write: {exc}"
+        ) from exc
+    if len(existing) == 0 or len(planned) == 0:
+        return []
+    existing_days = index_days(existing)
+    planned_days = set(index_days(planned))
+    first_planned = min(planned_days)
+    lost = sorted({d for d in existing_days if d >= first_planned and d not in planned_days})
+    return [d.isoformat() for d in lost]
+
+
+def _cumulative_prepend(
+    symbol: str, existing: pd.DataFrame | None, planned: pd.Series | pd.DataFrame
+) -> tuple[pd.Series | pd.DataFrame, int, date | None]:
     """Prepend the existing rows strictly older than ``planned``'s first date.
 
     alpha-engine-config-I10054 option (a). For a symbol declared in
@@ -766,9 +817,9 @@ def _cumulative_prepend(symbol: str, existing, planned):
                     symbol, sorted(older.columns),
                 )
                 return planned, 0, None
-        older = older.rename(planned.name)
+        older = older.rename(planned.name)  # pyright: ignore[reportCallIssue, reportArgumentType] -- Series.name is a Hashable label; rename accepts it
 
-    planned_normalized = planned.set_axis(_naive_normalized_index(planned.index), axis=0)
+    planned_normalized = planned.set_axis(_naive_normalized_index(planned.index), axis=0)  # pyright: ignore[reportUnknownArgumentType] -- Index element type is unknown without pandas stubs
     merged = pd.concat([older, planned_normalized])
     merged = merged[~merged.index.duplicated(keep="last")].sort_index()
     merged.index.name = planned.index.name or "date"
@@ -784,7 +835,7 @@ def _cumulative_prepend(symbol: str, existing, planned):
 
 def _cumulative_invariant_violation(
     symbol: str,
-    to_write,
+    to_write: pd.Series | pd.DataFrame | None,
     existing_rows: int,
     existing_first: "pd.Timestamp | None",
 ) -> "str | None":
@@ -821,7 +872,7 @@ def _cumulative_invariant_violation(
 
 
 def _write_macro_series_no_shrink(
-    lib, symbol: str, df: "pd.DataFrame", reference_date: "str | None" = None,
+    lib: adb.library.Library, symbol: str, df: "pd.DataFrame", reference_date: "str | None" = None,
 ) -> None:
     """Write a full macro series, REFUSING any write that would truncate OR
     silently re-freeze it.
@@ -839,7 +890,7 @@ def _write_macro_series_no_shrink(
     publish. ``reference_date=None`` skips the staleness half of the check
     (no run_date known to the caller) but still enforces no-shrink.
     """
-    existing = _read_existing_macro(lib, symbol)
+    existing = _read_existing_macro(cast(RowLib, lib), symbol)
     existing_rows, existing_first = _existing_span_of(existing)
     cumulative = symbol in CUMULATIVE_MACRO_SYMBOLS
     regression = _history_regression(
@@ -869,7 +920,7 @@ def _write_macro_series_no_shrink(
             "See alpha-engine-config-I9287."
         )
     if existing_rows == 0:
-        _warn_if_short_first_write(lib, symbol, df)
+        _warn_if_short_first_write(cast(RowLib, lib), symbol, df)
     # alpha-engine-config-I10054 option (a): un-adjusted (FRED-sourced) series
     # are cumulative — union the rows we already hold that predate the source
     # window with the fresh window, so the head version never loses history.
@@ -936,7 +987,7 @@ def _assert_no_arctic_regression(
 
     for key, series in planned_macro.items():
         planned_last = _planned_last_date(series)
-        existing_last = _existing_last_date(macro_lib, key)
+        existing_last = _existing_last_date(cast(RowLib, macro_lib), key)
         if planned_last is not None and existing_last is not None and planned_last < existing_last:
             regressions.append(
                 f"macro.{key}: planned={planned_last.date()} < existing={existing_last.date()}"
@@ -945,7 +996,7 @@ def _assert_no_arctic_regression(
         # check above is blind to a series that still ends today but has lost
         # every row before last month — which is exactly how VIX3M went from
         # 2509 rows to 16 while passing this preflight clean twice.
-        existing_rows, existing_first = _existing_row_span(macro_lib, key)
+        existing_rows, existing_first = _existing_row_span(cast(RowLib, macro_lib), key)
         hist = _history_regression(
             f"macro.{key}", series, existing_rows, existing_first,
             cumulative=key in CUMULATIVE_MACRO_SYMBOLS,
@@ -985,7 +1036,7 @@ def _assert_no_arctic_regression(
 
     for ticker in sample:
         planned_last = _planned_last_date(planned_universe.get(ticker))
-        existing_last = _existing_last_date(universe_lib, ticker)
+        existing_last = _existing_last_date(cast(RowLib, universe_lib), ticker)
         if planned_last is None or existing_last is None:
             continue
         if planned_last < existing_last:
@@ -1318,6 +1369,11 @@ def backfill(
     n_skip = 0
     n_err = 0
     n_partial = 0  # written successfully with ≥1 NaN feature (short-history warmup)
+    # alpha-engine-config-I14939: tickers whose wholesale write was REFUSED
+    # because it would have dropped existing dated rows (or because the
+    # existing rows could not be read to check). Never written, raised below.
+    row_loss: dict[str, list[str]] = {}
+    row_unverifiable: dict[str, str] = {}
     t_compute_start = time.time()
 
     for i, ticker in enumerate(universe_tickers):
@@ -1415,6 +1471,25 @@ def backfill(
                 )
 
             if not dry_run:
+                try:
+                    lost_dates = _universe_row_loss(
+                        cast(RowLib, universe_lib),  # pyright: ignore[reportPossiblyUnboundVariable] -- bound whenever not dry_run, as the write below
+                        ticker,
+                        symbol_df,
+                    )
+                except RuntimeError as guard_exc:
+                    row_unverifiable[ticker] = str(guard_exc)
+                    log.error("UNIVERSE_ROW_LOSS_UNVERIFIABLE %s: %s", ticker, guard_exc)
+                    continue
+                if lost_dates:
+                    row_loss[ticker] = lost_dates
+                    log.error(
+                        "UNIVERSE_ROW_LOSS %s: refusing to rewrite — the write would drop "
+                        "%d existing dated row(s) %s (alpha-engine-config-I14939). "
+                        "ArcticDB symbol left unchanged.",
+                        ticker, len(lost_dates), lost_dates[:10],
+                    )
+                    continue
                 # ``to_arctic_canonical`` re-projects to
                 # ``OHLCV + source + FEATURES`` order, drops non-canonical
                 # cols, and strips Categorical dtypes — single chokepoint
@@ -1441,6 +1516,18 @@ def backfill(
     )
 
     t_compute = time.time() - t_compute_start
+
+    if row_loss or row_unverifiable:
+        raise UniverseRowLossError(
+            f"Backfill refused to drop existing universe rows: {len(row_loss)} symbol(s) "
+            f"would lose dated rows, {len(row_unverifiable)} could not be checked. "
+            f"Those symbols were NOT written and are unchanged; the rest of the loop "
+            f"completed. Row loss (first 10): "
+            f"{ {t: d[:5] for t, d in list(row_loss.items())[:10]} }. "
+            f"Unverifiable (first 5): {list(row_unverifiable.items())[:5]}. "
+            f"Cause is upstream (price cache missing interior sessions): fix the source, "
+            f"then re-run. See alpha-engine-config-I14939."
+        )
 
     # ── 5. Write macro features ──────────────────────────────────────────────
     # Macro writes are a SIDE EFFECT of full-universe backfill. On a
@@ -1612,14 +1699,14 @@ def backfill(
 
 
 def _run_validation(
-    universe_lib,
+    universe_lib: adb.library.Library,
     price_data: dict[str, pd.DataFrame],
     macro: dict[str, pd.Series],
     sector_map: dict[str, str],
     fundamentals: dict[str, dict],
     alt_data: dict[str, dict],
     tickers: list[str] | None = None,
-):
+) -> None:
     """Spot-check: recompute features inline and compare to ArcticDB.
 
     ``tickers`` names what to check; ``None`` checks the first 10 universe
@@ -1647,7 +1734,7 @@ def _run_validation(
 
     for ticker in check_tickers:
         try:
-            stored = universe_lib.read(ticker).data
+            stored = cast(RowLib, universe_lib).read(ticker).data
 
             df = price_data[ticker]
             sector_etf_sym = sector_map.get(ticker)
@@ -1700,7 +1787,7 @@ def _run_validation(
     log.info("Validation complete: %d passed, %d failed", passed, failed)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Backfill ArcticDB universe from S3 price cache")
     parser.add_argument("--dry-run", action="store_true", help="Compute but skip ArcticDB writes")
     parser.add_argument("--ticker", default=None, help="Process single ticker (for testing)")
