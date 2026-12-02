@@ -266,7 +266,12 @@ ALERTS_ENABLED = (
     os.environ.get("FRESHNESS_MONITOR_ENABLED", "false").lower() == "true"
 )
 
-# config-I3086 / aec#7226 — dynamic severity, freshness floor, and warning escalation.
+# config-I3086 / aec#7226 — dynamic severity, champion freshness SLA, and
+# warning escalation. Champion-dependent artifacts must be detected within one
+# expected production cycle: after that cadence's cron anchor plus the row's
+# ``sla_minutes_after_cron``, the monitor applies a cadence-aware floor. This is
+# deliberately monitor-side; the shared nousergon-lib floor remains unchanged.
+# Two post-detection
 # gaps surfaced by the 2026-07-20 stale-champion-feed incident (config-I3053):
 # a row's declared severity is static while "hard-blocks downstream" is a
 # dynamic property of the promoted champion arm, and a severity=warning miss
@@ -279,10 +284,6 @@ ALERTS_ENABLED = (
 #    load_champion_pointer reads) names a listed arm. A
 #    pointer read failure coerces listed rows to critical too: fail toward
 #    paging, never toward silence.
-#    The same match also tightens the monitor-side freshness floor to the
-#    start of the last closed trading day. The shared library remains
-#    unchanged: its wider ``eod_sf`` floor is appropriate for observational
-#    rows, but is too slow once a row feeds the live champion.
 # 2. A severity=warning row confirmed-missing for WARNING_ESCALATION_RUNS
 #    consecutive evaluated sweeps escalates to the critical page path. The
 #    counter is carried in check_results.json (`consecutive_miss_runs`), so
@@ -599,48 +600,63 @@ def apply_dynamic_severity(
     coerced: set[str] = set()
     for spec in specs:
         arms = critical_arms_by_id.get(spec.artifact_id)
-        if arms and (read_failed or arm in arms):
+        champion_dependent = bool(arms and (read_failed or arm in arms))
+        if champion_dependent:
             coerced.add(spec.artifact_id)
-            if spec.severity != "critical":
-                logger.info(
-                    "dynamic severity (config-I3086): %s %s→critical "
-                    "(champion_arm=%s%s)",
-                    spec.artifact_id, spec.severity, arm,
-                    "; pointer unreadable — fail-loud coercion" if read_failed else "",
-                )
-                out.append(dc_replace(spec, severity="critical"))
-            else:
-                out.append(spec)
+        if champion_dependent and spec.severity != "critical":
+            logger.info(
+                "dynamic severity (config-I3086): %s %s→critical "
+                "(champion_arm=%s%s)",
+                spec.artifact_id, spec.severity, arm,
+                "; pointer unreadable — fail-loud coercion" if read_failed else "",
+            )
+            out.append(dc_replace(spec, severity="critical"))
         else:
             out.append(spec)
     return out, coerced
 
 
 def _apply_champion_freshness_floor(
-    result: CheckResult, now: datetime,
+    spec: ArtifactSpec,
+    result: CheckResult,
+    now: datetime,
 ) -> CheckResult:
-    """Tighten a champion dependency to a one-trading-day detection SLA.
+    """Tighten a fresh champion dependency to its expected cadence cycle.
 
-    ``check_freshness`` has already applied the shared cadence floor. This
-    monitor-side re-grade only changes a nominally-fresh object whose write is
-    older than the start of the last closed trading day. Missing and already
-    stale results retain the library's richer diagnostics.
+    Weekly SF rows must have a write from the latest weekly cron cycle. Daily
+    SF rows retain the calendar-aware start-of-last-closed-trading-day floor,
+    avoiding weekend and exchange-holiday false positives. In both cases the
+    tighter verdict begins only after the declared post-cron SLA.
     """
     if result.state != "fresh" or result.last_modified is None:
         return result
-    floor_day = cast(date, last_closed_trading_day(now))
-    floor = datetime.combine(floor_day, datetime.min.time(), tzinfo=timezone.utc)
+    cycle_tick, _ = resolve_current_cycle(spec, now)
+    deadline = cycle_tick + timedelta(minutes=spec.sla_minutes_after_cron)
+    if now < deadline:
+        return result
+    if spec.cadence in ("saturday_sf", "sunday_sf"):
+        floor = cycle_tick
+    elif spec.cadence in ("weekday_sf", "eod_sf"):
+        floor_day = cast(date, last_closed_trading_day(now))
+        cycle_is_trading_day = (
+            cast(date, last_closed_trading_day(cycle_tick + timedelta(days=1)))
+            == cycle_tick.date()
+        )
+        if spec.calendar_aware and not cycle_is_trading_day:
+            return result
+        floor = datetime.combine(floor_day, datetime.min.time(), timezone.utc)
+    else:
+        return result
     if result.last_modified >= floor:
         return result
-    late_minutes = int((floor - result.last_modified).total_seconds() // 60)
+    violated = max(0, int((now - deadline).total_seconds() // 60))
     return dc_replace(
         result,
         state="stale",
-        sla_violated_by_minutes=max(0, late_minutes),
+        sla_violated_by_minutes=violated,
         reason=(
-            f"{result.reason}; champion dependency last_modified="
-            f"{result.last_modified.isoformat()} older than monitor-side "
-            f"freshness floor {floor.isoformat()}"
+            f"champion dependency last_modified={result.last_modified.isoformat()} "
+            f"predates cadence freshness floor {floor.isoformat()}"
         ),
     )
 
@@ -4704,9 +4720,7 @@ def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
      run_evidence_prefix_by_id) = (
         load_registry_with_recovery(s3_client, REGISTRY_BUCKET, REGISTRY_KEY)
     )
-    specs, champion_floor_ids = apply_dynamic_severity(
-        s3_client, specs, critical_arms_by_id
-    )
+    specs, _coerced = apply_dynamic_severity(s3_client, specs, critical_arms_by_id)
     intraday_specs = [s for s in specs if s.artifact_id in INTRADAY_ARTIFACT_IDS]
     missing_ids = INTRADAY_ARTIFACT_IDS - {s.artifact_id for s in intraday_specs}
     if missing_ids:
@@ -4752,7 +4766,6 @@ def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
         # it is threaded so there is exactly one way check_freshness is called.
         list_cache=_new_list_cache(),
         run_evidence_prefix_by_id=run_evidence_prefix_by_id,
-        champion_floor_ids=champion_floor_ids,
     )
 
     duration_seconds = round(time.time() - started_at, 2)
@@ -4790,7 +4803,7 @@ def _run_probe_pass(
     list_cache: dict | None = None,
     run_evidence_prefix_by_id: dict[str, str] | None = None,
     precomputed_results: dict[str, CheckResult] | None = None,
-    champion_floor_ids: set[str] | None = None,
+    champion_dependent_ids: set[str] | None = None,
 ) -> tuple[
     list[tuple[ArtifactSpec, CheckResult]], int, int, int, dict[str, int],
     dict[str, Any],
@@ -4880,8 +4893,8 @@ def _run_probe_pass(
             result, exc = precomputed_results[spec.artifact_id], None
         else:
             result, exc = _check_one(s3_client, spec, now, list_cache=list_cache)
-        if spec.artifact_id in (champion_floor_ids or set()):
-            result = _apply_champion_freshness_floor(result, now)
+        if spec.artifact_id in (champion_dependent_ids or set()):
+            result = _apply_champion_freshness_floor(spec, result, now)
         if exc is not None:
             per_spec_exceptions += 1
             logger.warning(
@@ -5342,7 +5355,7 @@ def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 
         # config-I6831 — lifts a suppression where the producer RAN.
         run_evidence_prefix_by_id=run_evidence_prefix_by_id,
         precomputed_results=precomputed_results,
-        champion_floor_ids=coerced_ids,
+        champion_dependent_ids=coerced_ids,
     )
     t_spec_loop_done = time.time()
     owning_by_id = pass_telemetry["owning_by_id"]

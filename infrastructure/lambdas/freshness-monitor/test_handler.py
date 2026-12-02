@@ -27,6 +27,7 @@ import types
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+from typing import Any
 
 import pytest
 
@@ -83,6 +84,148 @@ sys.modules["flow_doctor_telegram"] = _fdt_stub
 import boto3 as _boto3  # noqa: E402
 
 _real_boto3_client = _boto3.client
+
+
+def _champion_floor_spec(cadence: str = "saturday_sf") -> Any:
+    """Build a no-grace champion dependency for floor-coercion tests."""
+    from nousergon_lib.artifact_freshness import ArtifactSpec
+
+    return ArtifactSpec(
+        artifact_id="research_free_backfill",
+        s3_bucket="alpha-engine-research",
+        s3_key_template="predictor/research_free.parquet",
+        cadence=cadence,
+        sla_minutes_after_cron=360,
+        severity="critical",
+        owner_repo="alpha-engine-predictor",
+        created_at=date(2025, 1, 1),
+        grace_period_cycles=0,
+    )
+
+
+def test_champion_saturday_write_stays_fresh_through_week() -> None:
+    """The real row is saturday_sf: a healthy Saturday write is not daily."""
+    import index
+    from nousergon_lib.artifact_freshness import CheckResult
+
+    result = CheckResult(
+        state="fresh",
+        last_modified=datetime(2026, 11, 28, 11, 0, tzinfo=timezone.utc),
+    )
+    for now in (
+        datetime(2026, 11, 30, 12, tzinfo=timezone.utc),
+        datetime(2026, 12, 4, 12, tzinfo=timezone.utc),
+    ):
+        assert index._apply_champion_freshness_floor(
+            _champion_floor_spec(), result, now,
+        ).state == "fresh"
+
+
+def test_champion_missed_saturday_is_stale_by_monday_sweep() -> None:
+    """A prior-week write misses the Saturday cycle and pages on Monday."""
+    import index
+    from nousergon_lib.artifact_freshness import CheckResult
+
+    result = CheckResult(
+        state="fresh",
+        last_modified=datetime(2026, 11, 21, 11, 0, tzinfo=timezone.utc),
+    )
+    graded = index._apply_champion_freshness_floor(
+        _champion_floor_spec(),
+        result,
+        datetime(2026, 11, 30, 12, tzinfo=timezone.utc),
+    )
+    assert graded.state == "stale"
+    assert "2026-11-28T09:00:00+00:00" in graded.reason
+
+
+def test_champion_daily_floor_keeps_exchange_holiday_idle() -> None:
+    """Daily cadence coercion does not invent a Labor Day production cycle."""
+    import index
+    from nousergon_lib.artifact_freshness import CheckResult
+
+    result = CheckResult(
+        state="fresh",
+        last_modified=datetime(2026, 9, 4, 12, tzinfo=timezone.utc),
+        reason="calendar holiday short-circuit",
+    )
+    graded = index._apply_champion_freshness_floor(
+        _champion_floor_spec("eod_sf"),
+        result,
+        datetime(2026, 9, 7, 18, tzinfo=timezone.utc),
+    )
+    assert graded is result
+
+
+def test_champion_daily_floor_keeps_friday_write_fresh_on_weekend() -> None:
+    """The daily closed-trading-day floor does not count weekend days."""
+    import index
+    from nousergon_lib.artifact_freshness import CheckResult
+
+    result = CheckResult(
+        state="fresh",
+        last_modified=datetime(2026, 12, 4, 12, tzinfo=timezone.utc),
+    )
+    graded = index._apply_champion_freshness_floor(
+        _champion_floor_spec("eod_sf"),
+        result,
+        datetime(2026, 12, 6, 18, tzinfo=timezone.utc),
+    )
+    assert graded is result
+
+
+def test_already_critical_matching_champion_gets_floor_coercion(
+    monkeypatch: Any,
+) -> None:
+    """Floor membership is independent of whether severity needs changing."""
+    import index
+
+    monkeypatch.setattr(index, "_load_champion_arm", lambda _s3: (
+        "scanner_predictor_direct", False,
+    ))
+    spec = _champion_floor_spec()
+    specs, dependent_ids = index.apply_dynamic_severity(
+        object(), [spec],
+        {spec.artifact_id: ["scanner_predictor_direct"]},
+    )
+    assert specs == [spec]
+    assert dependent_ids == {spec.artifact_id}
+
+
+def test_missed_champion_saturday_enters_critical_page_path(
+    monkeypatch: Any,
+    fake_s3: Any,
+) -> None:
+    """The cadence re-grade feeds the ordinary critical digest path."""
+    import index
+    from nousergon_lib.artifact_freshness import CheckResult
+
+    now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+    spec = _champion_floor_spec()
+    library_result = CheckResult(
+        state="fresh",
+        last_modified=datetime(2026, 11, 21, 11, tzinfo=timezone.utc),
+        canonical_key=spec.s3_key_template,
+    )
+    monkeypatch.setattr(index, "ALERTS_ENABLED", True)
+    monkeypatch.setattr(
+        index, "_check_one", lambda *_args, **_kwargs: (library_result, None),
+    )
+    publish = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
+    monkeypatch.setattr(index, "publish", publish)
+    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
+
+    pairs, alerted, *_rest = index._run_probe_pass(
+        fake_s3,
+        [spec],
+        {},
+        now,
+        champion_dependent_ids={spec.artifact_id},
+    )
+
+    assert pairs[0][1].state == "stale"
+    assert alerted == 1
+    assert publish.call_count == 1
 
 
 def _no_live_ssm(service, *args, **kwargs):
@@ -2118,110 +2261,6 @@ def test_dynamic_severity_no_listed_rows_skips_pointer_read(fake_s3):
     specs_out, coerced = index.apply_dynamic_severity(fake_s3, [], {})
     assert specs_out == [] and coerced == set()
     assert calls == []
-
-
-def test_dynamic_severity_marks_already_critical_champion_for_floor(fake_s3):
-    """The floor match is independent of whether severity needs changing."""
-    import index
-    spec = index.ArtifactSpec(
-        artifact_id="champion_feed",
-        s3_bucket="alpha-engine-research",
-        s3_key_template="predictor/research_free_backfill/feed.parquet",
-        cadence="eod_sf",
-        sla_minutes_after_cron=360,
-        severity="critical",
-        owner_repo="alpha-engine-test",
-        created_at=date(2025, 1, 1),
-    )
-    _keyed_get_object(fake_s3, {
-        index.CHAMPION_POINTER_KEY:
-            b'{"schema_version": 1, "champion": "scanner_predictor_direct"}',
-    })
-
-    specs, matched_ids = index.apply_dynamic_severity(
-        fake_s3, [spec], {"champion_feed": ["scanner_predictor_direct"]}
-    )
-
-    assert specs == [spec]
-    assert matched_ids == {"champion_feed"}
-
-
-@pytest.mark.parametrize(
-    ("now", "last_write", "expected_state", "expected_floor"),
-    [
-        # Monday observes Friday as the last closed session: a Saturday write
-        # is still inside the one-trading-day window.
-        ("2026-08-10T12:00:00+00:00", "2026-08-08T11:31:01+00:00",
-         "fresh", None),
-        # Tuesday's floor advances to Monday, so the same missed live-feed
-        # write is stale rather than waiting for the shared eod_sf floor.
-        ("2026-08-11T12:00:00+00:00", "2026-08-08T11:31:01+00:00",
-         "stale", "2026-08-10T00:00:00+00:00"),
-        # 2026-09-07 is Labor Day: Tuesday still uses Friday's close.
-        ("2026-09-08T12:00:00+00:00", "2026-09-05T11:31:01+00:00",
-         "fresh", None),
-        # Wednesday advances past the holiday to Tuesday and pages the miss.
-        ("2026-09-09T12:00:00+00:00", "2026-09-05T11:31:01+00:00",
-         "stale", "2026-09-08T00:00:00+00:00"),
-    ],
-)
-def test_champion_freshness_floor_is_one_closed_trading_day(
-    now, last_write, expected_state, expected_floor,
-):
-    """Champion dependencies detect a missed write within one trading day."""
-    import index
-    result = index.CheckResult(
-        state="fresh",
-        last_modified=datetime.fromisoformat(last_write),
-        reason="fresh under shared eod_sf floor",
-        canonical_key="predictor/research_free_backfill/feed.parquet",
-    )
-
-    graded = index._apply_champion_freshness_floor(
-        result, datetime.fromisoformat(now)
-    )
-
-    assert graded.state == expected_state
-    if expected_floor is not None:
-        assert expected_floor in graded.reason
-        assert graded.sla_violated_by_minutes > 0
-
-
-def test_research_free_backfill_saturday_miss_enters_critical_page_path(
-    monkeypatch,
-):
-    """The incident row pages on Tuesday instead of waiting until Wednesday."""
-    import index
-    monkeypatch.setattr(index, "ALERTS_ENABLED", True)
-    spec = index.ArtifactSpec(
-        artifact_id="research_free_backfill",
-        s3_bucket="alpha-engine-research",
-        s3_key_template=(
-            "predictor/research_free_backfill/"
-            "predictor_outcomes_research_free.parquet"
-        ),
-        cadence="eod_sf",
-        sla_minutes_after_cron=360,
-        severity="critical",
-        owner_repo="nousergon-data",
-        created_at=date(2025, 1, 1),
-    )
-    now = datetime.fromisoformat("2026-08-11T12:00:00+00:00")
-    shared_verdict = index.CheckResult(
-        state="fresh",
-        last_modified=datetime.fromisoformat("2026-08-08T11:31:01+00:00"),
-        reason="fresh under shared eod_sf floor",
-        canonical_key=spec.s3_key_template,
-    )
-
-    champion_verdict = index._apply_champion_freshness_floor(
-        shared_verdict, now
-    )
-    decision = index._alert_decision(spec, champion_verdict, now)
-
-    assert champion_verdict.state == "stale"
-    assert decision is not None
-    assert decision["severity"] == "critical"
 
 
 def _warning_spec_and_missing_result(index):
