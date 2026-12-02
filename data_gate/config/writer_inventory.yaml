@@ -407,6 +407,11 @@ excluded_paths:
       full-history rewrite dropped (SNDK 2026-11-20/23/24), copied back from a
       prior ArcticDB version. Dry-run by default; it writes no published data
       key, only rows the head version lost, and reads back what it wrote.
+  - glob: "store/row_ops.py"
+    reason: >-
+      alpha-engine-config-I14939: pure pandas-boundary helpers (index days, column
+      floats, row selection) for the row-loss guard and the restore script. It
+      performs no write and publishes no key.
   - glob: "data/derived/perf_tracker.py"
     reason: >-
       alpha-engine-config-I12798 (C11): the console performance tracker. It

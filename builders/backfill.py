@@ -59,6 +59,7 @@ from features.compute import (
 )
 from corporate_actions import CorporateActionAuditError
 from store.lib_protocol import RowLib
+from store.row_ops import index_days
 from store.arctic_store import (
     OHLCV_COLS as _CANONICAL_OHLCV_COLS,
     PROVENANCE_COL as _CANONICAL_PROVENANCE_COL,
@@ -733,11 +734,11 @@ def _universe_row_loss(lib: RowLib, ticker: str, planned: pd.DataFrame) -> list[
         ) from exc
     if len(existing) == 0 or len(planned) == 0:
         return []
-    existing_dates = _naive_normalized_index(existing.index)
-    planned_dates = _naive_normalized_index(planned.index)
-    in_scope = existing_dates[existing_dates >= planned_dates.min()]
-    lost = in_scope.difference(planned_dates)
-    return [d.strftime("%Y-%m-%d") for d in lost]
+    existing_days = index_days(existing)
+    planned_days = set(index_days(planned))
+    first_planned = min(planned_days)
+    lost = sorted({d for d in existing_days if d >= first_planned and d not in planned_days})
+    return [d.isoformat() for d in lost]
 
 
 def _cumulative_prepend(symbol: str, existing, planned):

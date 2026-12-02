@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-import pandas as pd
+import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships no typing metadata
 
 
 class VersionedFrame(Protocol):

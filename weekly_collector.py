@@ -3997,34 +3997,31 @@ def _detect_universe_row_loss(
     Best-effort like its siblings: an unreadable reference returns ``{}``; an
     unreadable symbol is logged and skipped.
     """
-    import pandas as pd
+    from datetime import date as _date, datetime as _dt
+    from typing import cast
 
     try:
         from features.compute import admits_universe_write
         from store.arctic_store import get_macro_lib, get_universe_lib
-
-        from typing import cast
-
         from store.lib_protocol import RowLib
+        from store.row_ops import index_days
 
         macro_lib = cast(RowLib, get_macro_lib(bucket))
         universe_lib = cast(RowLib, get_universe_lib(bucket))
-        ref = macro_lib.tail("SPY", n=scan_trading_days + 6).data
-        ref_days = sorted(pd.Timestamp(ix).normalize() for ix in ref.index)
+        ref_days = sorted(set(index_days(macro_lib.tail("SPY", n=scan_trading_days + 6).data)))
         symbols = sorted(s for s in universe_lib.list_symbols() if admits_universe_write(s))
     except Exception as exc:
         logger.warning("universe row-loss detect: reference read failed (%s) — skipping.", exc)
         return {}
 
-    target = pd.Timestamp(target_date)
+    target: _date = _dt.strptime(target_date, "%Y-%m-%d").date()
     window = [d for d in ref_days if d < target][-scan_trading_days:]
     if not window:
         return {}
     lost: dict[str, list[str]] = {}
     for sym in symbols:
         try:
-            idx = universe_lib.tail(sym, n=scan_trading_days + 6).data.index
-            have = {pd.Timestamp(ix).normalize() for ix in idx}
+            have = set(index_days(universe_lib.tail(sym, n=scan_trading_days + 6).data))
         except Exception as exc:
             logger.warning("universe row-loss detect: %s unreadable (%s) — skipped.", sym, exc)
             continue
@@ -4033,7 +4030,7 @@ def _detect_universe_row_loss(
         first, last = min(have), max(have)
         gaps = [d for d in window if first < d < last and d not in have]
         if gaps:
-            lost[sym] = [d.strftime("%Y-%m-%d") for d in gaps]
+            lost[sym] = [d.isoformat() for d in gaps]
     return lost
 
 

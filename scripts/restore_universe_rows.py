@@ -31,21 +31,18 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from datetime import date
 from typing import cast
-
-import pandas as pd
 
 from store.arctic_store import DEFAULT_BUCKET, get_universe_lib
 from store.lib_protocol import RowLib
+from store.row_ops import column_floats, index_days, take_rows_like
 
 log = logging.getLogger("restore_universe_rows")
 
 
-def _norm(idx: pd.Index) -> pd.DatetimeIndex:
-    out = pd.DatetimeIndex(idx)
-    if out.tz is not None:
-        out = out.tz_convert("UTC").tz_localize(None)
-    return out.normalize()
+def _parse_dates(dates: list[str]) -> list[date]:
+    return sorted({date.fromisoformat(d) for d in dates})
 
 
 def restore(
@@ -56,36 +53,32 @@ def restore(
     Raises ``RuntimeError`` on a source that lacks a requested date, or on any
     read-back assertion failing.
     """
-    wanted = pd.DatetimeIndex(pd.to_datetime(dates)).normalize()
+    wanted = _parse_dates(dates)
     source = lib.read(symbol, as_of=from_version).data
     head = lib.read(symbol).data
-    src_idx, head_idx = _norm(source.index), _norm(head.index)
+    src_days, head_days = index_days(source), index_days(head)
 
-    absent_in_source = [d.strftime("%Y-%m-%d") for d in wanted if d not in src_idx]
+    absent_in_source = [d.isoformat() for d in wanted if d not in set(src_days)]
     if absent_in_source:
         raise RuntimeError(
             f"{symbol} version {from_version} has no row for {absent_in_source}; nothing written."
         )
-    to_restore = [d for d in wanted if d not in head_idx]
+    to_restore = [d for d in wanted if d not in set(head_days)]
     summary: dict[str, object] = {
         "symbol": symbol,
         "from_version": from_version,
-        "requested": [d.strftime("%Y-%m-%d") for d in wanted],
-        "already_present": [d.strftime("%Y-%m-%d") for d in wanted if d in head_idx],
-        "to_restore": [d.strftime("%Y-%m-%d") for d in to_restore],
+        "requested": [d.isoformat() for d in wanted],
+        "already_present": [d.isoformat() for d in wanted if d in set(head_days)],
+        "to_restore": [d.isoformat() for d in to_restore],
         "applied": False,
     }
     if not to_restore:
         log.info("%s: every requested date is already present — nothing to do.", symbol)
         return summary
 
-    rows = source.loc[src_idx.isin(to_restore)].copy()
-    rows.index = _norm(rows.index)
-    rows.index.name = head.index.name
-    rows = rows.reindex(columns=head.columns)
-    for col in head.columns:
-        rows[col] = rows[col].astype(head[col].dtype)
-    log.info("%s: restoring %s from v%s (%d rows).", symbol, summary["to_restore"], from_version, len(rows))
+    positions = [i for i, d in enumerate(src_days) if d in set(to_restore)]
+    rows = take_rows_like(source, head, positions)
+    log.info("%s: restoring %s from v%s (%d rows).", symbol, summary["to_restore"], from_version, len(positions))
     if not apply:
         log.info("DRY RUN — no write. Re-run with --apply.")
         return summary
@@ -93,25 +86,26 @@ def restore(
     lib.update(symbol, rows)
 
     after = lib.read(symbol).data
-    after_idx = _norm(after.index)
+    after_days = index_days(after)
+    after_close, src_close = column_floats(after, "Close"), column_floats(source, "Close")
+    head_close = column_floats(head, "Close")
     problems: list[str] = []
     for d in to_restore:
-        if d not in after_idx:
-            problems.append(f"{d.date()} missing after write")
+        if d not in after_days:
+            problems.append(f"{d.isoformat()} missing after write")
             continue
-        got = float(after["Close"].to_numpy(dtype=float)[int(after_idx.get_indexer(pd.DatetimeIndex([d]))[0])])
-        want = float(source["Close"].to_numpy(dtype=float)[int(src_idx.get_indexer(pd.DatetimeIndex([d]))[0])])
+        got, want = after_close[after_days.index(d)], src_close[src_days.index(d)]
         if got != want:
-            problems.append(f"{d.date()} Close {got} != source {want}")
-    if len(after) != len(head) + len(to_restore):
-        problems.append(f"row count {len(after)} != {len(head)} + {len(to_restore)}")
-    prior = after.loc[after_idx.isin(head_idx)]
-    if not (prior["Close"].to_numpy() == head["Close"].to_numpy()).all():
+            problems.append(f"{d.isoformat()} Close {got} != source {want}")
+    if len(after_days) != len(head_days) + len(to_restore):
+        problems.append(f"row count {len(after_days)} != {len(head_days)} + {len(to_restore)}")
+    prior = [c for c, d in zip(after_close, after_days, strict=True) if d in set(head_days)]
+    if prior != head_close:
         problems.append("a pre-existing row's Close changed")
     if problems:
         raise RuntimeError(f"{symbol} read-back FAILED: {problems}")
     summary["applied"] = True
-    log.info("%s: read-back OK (%d rows now).", symbol, len(after))
+    log.info("%s: read-back OK (%d rows now).", symbol, len(after_days))
     return summary
 
 
