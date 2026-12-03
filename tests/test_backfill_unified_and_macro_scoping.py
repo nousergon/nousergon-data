@@ -139,7 +139,7 @@ def _stub_macro(n_rows: int = 400) -> dict[str, pd.Series]:
     return {k: pd.Series(100.0, index=dates) for k in keys}
 
 
-def _run_backfill_with_mocks(**backfill_kwargs):
+def _run_backfill_with_mocks(_universe_lib=None, **backfill_kwargs):
     """Exercise builders.backfill.backfill with the S3/ArcticDB layer mocked.
 
     Returns (result, universe_lib_mock, macro_lib_mock).
@@ -152,7 +152,7 @@ def _run_backfill_with_mocks(**backfill_kwargs):
     fundamentals: dict = {}
     alt_data: dict = {}
 
-    universe_lib = MagicMock()
+    universe_lib = _universe_lib if _universe_lib is not None else MagicMock()
     macro_lib = MagicMock()
 
     # compute_features is heavy — stub it to return the input plus a few
@@ -387,3 +387,21 @@ def test_backfill_writes_vwap_when_input_parquet_lacks_it():
         "See feedback_no_silent_fails: a proxy here would corrupt the "
         "executor's VWAP-discount entry trigger."
     )
+
+
+def test_backfill_refuses_a_rewrite_that_drops_existing_rows_i14939():
+    """alpha-engine-config-I14939: the planned frame lacks a row ArcticDB holds
+    inside its span -> the symbol is NOT written and the run raises."""
+    from builders import backfill as _bf
+
+    planned_dates = pd.date_range("2024-01-01", periods=400, freq="B")
+    existing = pd.DataFrame({"Close": 100.0}, index=planned_dates.append(
+        pd.DatetimeIndex(["2024-01-06"])).sort_values())  # a Saturday the plan lacks
+    universe_lib = MagicMock()
+    universe_lib.read.return_value.data = existing
+
+    with pytest.raises(_bf.UniverseRowLossError, match="AAPL"):
+        _run_backfill_with_mocks(
+            _universe_lib=universe_lib, ticker_filter="AAPL", rebuild_macro=False
+        )
+    universe_lib.write.assert_not_called()
