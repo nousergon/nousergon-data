@@ -580,6 +580,22 @@ def run_cost_source_degradation_alert(
 # nousergon-data#831~1) rather than reimplementing it.
 # ---------------------------------------------------------------------------
 
+#: A provider already paged "over" this month re-arms only when its projection falls
+#: below this share of its budget. A projection that wobbles across the budget line
+#: (lumpy early-month billing) is one standing condition, not a new breach each time
+#: it re-crosses: AWS paged on 12-02 and again on 12-03 for the same 172 budget
+#: (alpha-engine-config-I14071). A real recovery (projection well under) still re-arms.
+ALERT_REARM_RATIO = 0.9
+
+
+def _within_rearm_band(row: dict[str, Any]) -> bool:  # pyright: ignore[reportExplicitAny]  # free-form row fields
+    """True while a row's projection is still within ``ALERT_REARM_RATIO`` of its budget."""
+    projected, budget = row.get("projected_month_end_usd"), row.get("budget_usd")
+    if not isinstance(projected, (int, float)) or not isinstance(budget, (int, float)):
+        return False
+    return budget > 0 and projected >= ALERT_REARM_RATIO * budget
+
+
 def _alert_state_key(period: str) -> str:
     return f"{ALERT_STATE_PREFIX}{period}.json"
 
@@ -667,19 +683,23 @@ def run_over_budget_alerts(s3: Any, period: str, rows: list[dict]) -> dict:  # p
     provider per calendar month on the FIRST flip to ``pace == "over"`` (all
     providers that flip in one run share ONE message); stays
     quiet on sustained breach; re-arms (allows a new ping) the moment a row
-    drops back to any non-"over" pace, so a later re-breach in the same month
-    alerts again. Never raises — this is a notification-only enhancement
+    drops back to any non-"over" pace AND its projection is below
+    ``ALERT_REARM_RATIO`` of budget, so a later real re-breach in the same
+    month alerts again but a wobble around the budget line does not. Never raises — this is a notification-only enhancement
     layered after the rollup write already succeeded; a bug here must not cost
     the rollup itself (config#2843 scope: notification only, no enforcement)."""
     try:
-        prev = _load_alert_state(s3, period).get("providers", {})
+        state = cast(dict[str, Any], _load_alert_state(s3, period))  # pyright: ignore[reportExplicitAny]
+        prev = cast(dict[str, bool], state.get("providers", {}))
         new_state: dict[str, bool] = {}
         fresh: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny]
         for row in rows:
-            key = row["key"]
+            key = cast(str, row["key"])
             breached = row.get("pace") == "over"
-            new_state[key] = breached
-            if breached and not prev.get(key, False):
+            paged = bool(prev.get(key, False))
+            # Still inside the band after a page: stay disarmed, no new message.
+            new_state[key] = breached or (paged and _within_rearm_band(cast(dict[str, Any], row)))  # pyright: ignore[reportExplicitAny]
+            if breached and not paged:
                 fresh.append(cast(dict[str, Any], row))  # pyright: ignore[reportExplicitAny]
         sent = _alert_over_budget(fresh, period)
         alerted: list[str] = [str(r["key"]) for r in fresh] if sent else []
