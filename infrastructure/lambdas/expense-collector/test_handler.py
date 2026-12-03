@@ -833,6 +833,26 @@ class TestOverBudgetAlert:
         assert result["alerted"] == ["neon"]
         assert notify.call_count == 1
 
+    def test_providers_flipping_together_share_one_message(self, monkeypatch):
+        """alpha-engine-config-I14071: four providers crossed on 2026-12-02 and
+        sent four messages. They share one, each on its own line; the state
+        still records each provider, and a later run is quiet."""
+        s3 = FakeS3({})
+        notify = MagicMock(return_value=True)
+        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        rows = [_row_with_pace(k, "over") for k in ("aws", "neon", "deepseek", "anthropic")]
+        result = index.run_over_budget_alerts(s3, self.PERIOD, rows)
+        assert result["alerted"] == ["aws", "neon", "deepseek", "anthropic"]
+        notify.assert_called_once()
+        text = notify.call_args.args[0]
+        for k in ("AWS", "NEON", "DEEPSEEK", "ANTHROPIC"):
+            assert f"*{k}*" in text
+        state = json.loads(s3.store["expenses/alert_state/2026-07.json"])
+        assert state["providers"] == {k: True for k in ("aws", "neon", "deepseek", "anthropic")}
+        again = index.run_over_budget_alerts(s3, self.PERIOD, rows)
+        assert again["alerted"] == []
+        notify.assert_called_once()
+
     def test_non_over_pace_never_alerts(self, monkeypatch):
         """under / fixed / None paces must never trigger a ping."""
         s3 = FakeS3({})
@@ -871,7 +891,9 @@ class TestOverBudgetAlert:
         monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
         result = index.handler({}, None)
         assert set(result["alerts"]["alerted"]) == {"neon", "github_org"}
-        assert notify.call_count == 2
+        assert notify.call_count == 1  # one message for both (I14071)
+        text = notify.call_args.args[0]
+        assert "Neon" in text and "GitHub" in text
         state = json.loads(store["expenses/alert_state/2026-07.json"])
         assert state["providers"]["neon"] is True
         assert state["providers"]["github_org"] is True
