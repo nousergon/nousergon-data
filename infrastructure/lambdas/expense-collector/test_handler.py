@@ -791,7 +791,7 @@ class TestOverBudgetAlert:
 
         # Run 1: drops back under — no alert, state clears the flag.
         result = index.run_over_budget_alerts(
-            s3, self.PERIOD, [_row_with_pace("aws", "under")])
+            s3, self.PERIOD, [_row_with_pace("aws", "under", projected_month_end_usd=8.0)])
         assert result["alerted"] == []
         notify.assert_not_called()
         state = json.loads(s3.store["expenses/alert_state/2026-07.json"])
@@ -802,6 +802,42 @@ class TestOverBudgetAlert:
             s3, self.PERIOD, [_row_with_pace("aws", "over")])
         assert result["alerted"] == ["aws"]
         notify.assert_called_once()
+
+    def test_wobble_around_the_budget_line_is_one_condition(self, monkeypatch):
+        """alpha-engine-config-I14071: AWS paged 12-02 and again 12-03 for the same
+        budget. A projection that dips just under the line (>= 90% of budget) stays
+        disarmed, so its re-cross is not a new page."""
+        store = {"expenses/alert_state/2026-07.json": json.dumps(
+            {"period": "2026-07", "providers": {"aws": True}}).encode()}
+        s3 = FakeS3(store)
+        notify = MagicMock(return_value=True)
+        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        # Dips to 14.0 against a 15.0 budget (93%): still inside the band.
+        index.run_over_budget_alerts(
+            s3, self.PERIOD, [_row_with_pace("aws", "under", projected_month_end_usd=14.0)])
+        assert json.loads(s3.store["expenses/alert_state/2026-07.json"])["providers"] == {"aws": True}
+        result = index.run_over_budget_alerts(
+            s3, self.PERIOD, [_row_with_pace("aws", "over")])
+        assert result["alerted"] == []
+        notify.assert_not_called()
+        # A real recovery (below 90%) re-arms, and the next breach pages again.
+        index.run_over_budget_alerts(
+            s3, self.PERIOD, [_row_with_pace("aws", "under", projected_month_end_usd=13.0)])
+        assert json.loads(s3.store["expenses/alert_state/2026-07.json"])["providers"] == {"aws": False}
+        result = index.run_over_budget_alerts(
+            s3, self.PERIOD, [_row_with_pace("aws", "over")])
+        assert result["alerted"] == ["aws"]
+
+    def test_a_row_with_no_budget_or_projection_rearms_as_before(self, monkeypatch):
+        store = {"expenses/alert_state/2026-07.json": json.dumps(
+            {"period": "2026-07", "providers": {"aws": True, "neon": True}}).encode()}
+        s3 = FakeS3(store)
+        monkeypatch.setattr(index, "notify_via_flow_doctor", MagicMock(return_value=True))
+        index.run_over_budget_alerts(s3, self.PERIOD, [
+            _row_with_pace("aws", "under", budget_usd=None),
+            _row_with_pace("neon", "under", projected_month_end_usd=None)])
+        assert json.loads(s3.store["expenses/alert_state/2026-07.json"])["providers"] == {
+            "aws": False, "neon": False}
 
     def test_new_calendar_month_state_key_isolated(self, monkeypatch):
         """State is keyed per calendar-month period — a provider breached in
