@@ -138,6 +138,7 @@ import hashlib
 import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -326,6 +327,22 @@ def codified_path(
     return candidates[0]
 
 
+def template_name(name: str) -> str | None:
+    """The template a systemd instance unit belongs to, or None.
+
+    systemd semantics: `foo@bar.timer` is an instance of `foo@.timer`. A plain
+    unit, or the template itself (`foo@.timer`, empty instance), has no
+    template to map to.
+    """
+    for suffix in UNIT_SUFFIXES:
+        if name.endswith(suffix):
+            stem = name[: -len(suffix)]
+            prefix, sep, instance = stem.partition("@")
+            if sep and prefix and instance:
+                return f"{prefix}@{suffix}"
+    return None
+
+
 def check_unit(
     name: str,
     roots: list[Path] | None = None,
@@ -366,6 +383,14 @@ def check_unit(
         return "not-installed", f"{name}: codified, not present on this box ({d / name})"
 
     if repo_path is None:
+        # An instance has no file of its own in a root: its template is the
+        # codified artifact. The template is only a mapping target, so the
+        # instance's content is NOT hash-compared against it (generated
+        # per-instance units legitimately differ from the template). An
+        # instance whose template is not codified stays uncodified.
+        tmpl = template_name(name)
+        if tmpl is not None and codified_paths(tmpl, roots):
+            return "clean", f"{name}: OK (instance of codified template {tmpl}; content not compared)"
         return "uncodified", f"{name}: installed here, codified in no known root"
 
     try:
@@ -378,7 +403,7 @@ def check_unit(
     return "clean", f"{name}: OK"
 
 
-def _boot_pull_diagnosis(run=None) -> str | None:
+def _boot_pull_diagnosis(run: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> str | None:
     """If `boot-pull.service` exists on this box and its last run failed, say so.
 
     Boot-pull is the trading box's ONLY reconciliation path outside a manual
