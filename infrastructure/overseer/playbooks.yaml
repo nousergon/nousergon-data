@@ -2109,6 +2109,16 @@ alert_classes:
   # Both emitters were added without declaring a class; the config-I3211
   # completeness chokepoint reported them as undeclared every drain run until
   # rows matched the emitted source strings exactly (alpha-engine-config#5326).
+  # The producer has already measured a consecutive-failure threshold.
+  # Do not add a second detection gate before paging this confirmed streak.
+  - class: sweep_producer_failure
+    source: "sweep-producer-failure"
+    severities: [critical]
+    intake: bus
+    response: drain-queue
+    tier: page
+    chat: critical
+
   - class: box_health
     source: "box-health"
     severities: [warning, critical]
