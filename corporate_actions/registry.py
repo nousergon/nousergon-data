@@ -24,12 +24,16 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from botocore.exceptions import ClientError
+
+if TYPE_CHECKING:
+    from corporate_actions import CorporateAction
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +68,12 @@ class CorporateActionRegistry:
     S3.
     """
 
-    def __init__(self, s3, bucket: str, prefix: str = "corporate_actions/"):
+    def __init__(
+        self,
+        s3: Any,  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
+        bucket: str,
+        prefix: str = "corporate_actions/",
+    ) -> None:
         self.s3 = s3
         self.bucket = bucket
         self.prefix = prefix if prefix.endswith("/") else prefix + "/"
@@ -150,7 +159,7 @@ class CorporateActionRegistry:
         return keys
 
     # ── detected records ─────────────────────────────────────────────────
-    def record_detected(self, action, *, run_id: str) -> bool:
+    def record_detected(self, action: object, *, run_id: str) -> bool:
         """Persist an immutable detected record write-if-absent.
 
         Returns ``True`` if a NEW record was written, ``False`` if a record for
@@ -181,7 +190,7 @@ class CorporateActionRegistry:
         self._put_json(key, payload)
         return True
 
-    def get_action(self, action_id: str):
+    def get_action(self, action_id: str) -> CorporateAction | None:
         """Return the detected ``CorporateAction`` for ``action_id`` or None."""
         from corporate_actions import CorporateAction
 
@@ -258,7 +267,7 @@ class CorporateActionRegistry:
         """Whether ``action_id`` has been marked applied to ``store``."""
         return self._object_exists(self._applied_key(store, action_id))
 
-    def mark_applied(self, action, store: str, *, run_id: str | None = None) -> bool:
+    def mark_applied(self, action: object, store: str, *, run_id: str | None = None) -> bool:
         """Write a write-once applied marker for ``action`` in ``store``.
 
         Returns ``True`` if newly written, ``False`` if already applied. NOT
@@ -306,7 +315,7 @@ class CorporateActionRegistry:
     def splits_near(
         self,
         ticker: str,
-        date,
+        date: Any,  # pyright: ignore[reportExplicitAny]  # anything pd.Timestamp accepts
         *,
         early_leniency_days: int = _EX_DATE_EARLY_LENIENCY_DAYS,
         max_ahead_days: int = _EX_DATE_MAX_AHEAD_DAYS,
@@ -354,7 +363,11 @@ class CorporateActionRegistry:
         return out
 
     # ── price evidence for a matched action (alpha-engine-config-I12359) ─
-    def price_evidence(self, action, close_loader) -> str:
+    def price_evidence(
+        self,
+        action: CorporateAction,
+        close_loader: Callable[[CorporateAction], Any] | None,  # pyright: ignore[reportExplicitAny]  # raw close series or None
+    ) -> str:
         """What the RAW tape says about ``action``, memoized per action_id.
 
         ``close_loader(action)`` returns the raw close series for
@@ -392,8 +405,14 @@ class CorporateActionRegistry:
         return verdict
 
     def classify_discrepancy(
-        self, ticker: str, date, prior: float, new: float, *, close_loader=None,
-    ):
+        self,
+        ticker: str,
+        date: Any,  # pyright: ignore[reportExplicitAny]  # anything pd.Timestamp accepts
+        prior: float,
+        new: float,
+        *,
+        close_loader: Callable[[CorporateAction], Any] | None = None,  # pyright: ignore[reportExplicitAny]
+    ) -> tuple[CorporateAction | None, str | None]:
         """:meth:`explains_discrepancy` with the price-evidence precondition.
 
         Returns ``(action, verdict)``:
@@ -422,7 +441,13 @@ class CorporateActionRegistry:
         return action, self.price_evidence(action, close_loader)
 
     # ── the authoritative discrepancy classifier ─────────────────────────
-    def explains_discrepancy(self, ticker: str, date, prior: float, new: float):
+    def explains_discrepancy(
+        self,
+        ticker: str,
+        date: Any,  # pyright: ignore[reportExplicitAny]  # anything pd.Timestamp accepts
+        prior: float,
+        new: float,
+    ) -> CorporateAction | None:
         """Return the registered ``CorporateAction`` that explains an adjusted-
         close jump from ``prior`` to ``new`` on ``date`` for ``ticker``, or None.
 
