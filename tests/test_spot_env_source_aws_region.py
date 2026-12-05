@@ -33,6 +33,15 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPTS = [
     _REPO_ROOT / "infrastructure" / "spot_data_weekly.sh",
 ]
+# The RAG-ingestion spot box. SF state RAGIngestion SSM-invokes
+# spot_rag_ingestion.sh (see tests/fixtures/sf_prekeystone_spot_commands.json),
+# and that is where rag/preflight.py actually runs on the box;
+# spot_data_weekly.sh's --rag-only manual mode runs the same preflight on a
+# hand-launched spot.
+_FLOW_DOCTOR_SCRIPTS = [
+    _REPO_ROOT / "infrastructure" / "spot_rag_ingestion.sh",
+    _REPO_ROOT / "infrastructure" / "spot_data_weekly.sh",
+]
 
 # Step Function definitions whose per-step SSM command blocks formerly sourced
 # /home/ec2-user/.alpha-engine.env. The .env-deprecation arc (#890) removed
@@ -121,8 +130,10 @@ def _extract_env_source_body(text: str) -> str | None:
     # Note: shells idiomatically chain ``|| true`` after the read because
     # `read -d ''` returns nonzero when it hits EOF before the delimiter,
     # which is the expected path here.
+    # `\w*` before ENV_SOURCE: the launchers name it either ENV_SOURCE
+    # (spot_data_weekly.sh) or _ENV_SOURCE (spot_rag_ingestion.sh).
     m = re.search(
-        r"read\s+-r\s+-d\s+''\s+ENV_SOURCE\s*<<'?(\w+)'?[^\n]*\n(.*?)\n\1\b",
+        r"read\s+-r\s+-d\s+''\s+\w*ENV_SOURCE\s*<<'?(\w+)'?[^\n]*\n(.*?)\n\1\b",
         text,
         re.DOTALL,
     )
@@ -153,6 +164,23 @@ def test_env_source_exports_region(script: Path):
         f"{script.name}: ENV_SOURCE must also export AWS_DEFAULT_REGION for "
         "boto3 clients that read the default-region var."
     )
+
+
+@pytest.mark.parametrize("script", _FLOW_DOCTOR_SCRIPTS, ids=lambda p: p.name)
+def test_env_source_exports_flow_doctor_strictness(script: Path) -> None:
+    """FLOW_DOCTOR_ENABLED/ALPHA_ENGINE_DEPLOYED must reach the box's shells.
+
+    data-spot-dispatcher sets both in the box env; the launcher's SSM env prefix
+    has to carry them too, otherwise rag/preflight.py logs "flow-doctor inactive
+    (dev)" and the strict flow-doctor checks never run.
+    """
+    env_source = _extract_env_source_body(script.read_text())
+    assert env_source is not None, f"{script.name}: no ENV_SOURCE heredoc found"
+    for var in ("FLOW_DOCTOR_ENABLED", "ALPHA_ENGINE_DEPLOYED"):
+        assert f"export {var}=1" in env_source, (
+            f"{script.name}: ENV_SOURCE must export {var}=1 — without it the "
+            "RAG ingestion preflight runs flow-doctor in dev (non-strict) mode"
+        )
 
 
 @pytest.mark.parametrize("sf", _STEP_FUNCTIONS, ids=lambda p: p.name)

@@ -71,6 +71,11 @@ _CONFIG_SRC="/home/ec2-user/alpha-engine-config/data/config.yaml"
 [ ! -f "$_CONFIG_SRC" ] && _CONFIG_SRC="$(cd "$SCRIPT_DIR/../.." && pwd)/config/config.yaml"
 
 read -r -d '' _ENV_SOURCE <<'ENV_EOF' || true
+# Flow-doctor strict mode, matching the box env that data-spot-dispatcher exports.
+# Without these the RAG ingestion preflight (rag/preflight.py) logs "flow-doctor
+# inactive (dev)" and its strict checks never run.
+export FLOW_DOCTOR_ENABLED=1
+export ALPHA_ENGINE_DEPLOYED=1
 export HOME=/home/ec2-user
 export XDG_CACHE_HOME=/tmp
 export AWS_REGION=us-east-1
