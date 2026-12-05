@@ -130,6 +130,8 @@ import boto3
 import numpy as np
 import pandas as pd
 
+from nousergon_lib.yfinance_quiet import yf_quiet
+
 import corporate_actions as ca
 from features.compute import DEFAULT_BUCKET
 from store.arctic_store import (
@@ -372,6 +374,7 @@ class RawPriceJoinError(RawPriceFetchError):
     909 names unread)."""
 
 
+@yf_quiet
 def _yfinance_frame(ticker: str, period: str) -> pd.DataFrame:
     """yfinance ``auto_adjust=False`` OHLCV plus its ``Stock Splits`` column.
 
