@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pandas as pd
 from botocore.exceptions import ClientError
@@ -36,6 +38,10 @@ log = logging.getLogger(__name__)
 # rounding noise while still rejecting a genuine anomaly. Redefined here (rather
 # than imported) to avoid an import-time cycle with ``collectors.daily_closes``
 # (which imports this package lazily). Keep the two in lockstep.
+# Parallel GETs when loading the action index; matches botocore's default
+# connection pool (10) so no connection is discarded.
+_LOAD_WORKERS = 10
+
 _SPLIT_RATIO_TOL = 0.005
 
 # ``explains_discrepancy`` ex-date plausibility window. A split with execution
@@ -101,7 +107,7 @@ class CorporateActionRegistry:
                 return False
             raise  # auth / throttle / network — never silently treat as absent
 
-    def _get_json(self, key: str) -> dict | None:
+    def _get_json(self, key: str) -> dict[str, Any] | None:  # pyright: ignore[reportExplicitAny] - JSON document
         try:
             obj = self.s3.get_object(Bucket=self.bucket, Key=key)
         except ClientError as exc:
@@ -196,8 +202,15 @@ class CorporateActionRegistry:
         if self._cache is not None:
             return self._cache
         cache: dict = {}
-        for key in self._list_keys(self._actions_prefix):
-            d = self._get_json(key)
+        keys = self._list_keys(self._actions_prefix)
+        # One GET per persisted record, and the registry holds every detected
+        # action (dividends included: ~43k objects). Serially that is ~10-20
+        # min, which blew the 600s index-entrant seed bound (data#2494), so the
+        # GETs run on a bounded pool. ``map`` preserves key order and re-raises
+        # the first fetch error, as the serial loop did.
+        with ThreadPoolExecutor(max_workers=_LOAD_WORKERS) as pool:
+            docs = list(pool.map(self._get_json, keys))
+        for key, d in zip(keys, docs):
             if not d:
                 continue
             try:
