@@ -130,6 +130,44 @@ def test_installed_with_no_repo_copy_is_uncodified_not_a_source_error(cd):
     assert "codified in no known root" in detail
 
 
+def test_instance_of_codified_template_is_clean(cd):
+    module, script_dir, installed_dir = cd
+    _write(script_dir / "gha-dispatch@.timer", "TEMPLATE\n")
+    _write(installed_dir / "gha-dispatch@batch-pr.timer", "GENERATED INSTANCE\n")
+
+    status, detail = module.check_unit("gha-dispatch@batch-pr.timer")
+
+    assert status == "clean"
+    assert "gha-dispatch@.timer" in detail
+
+
+def test_instance_of_uncodified_template_is_still_uncodified(cd):
+    module, script_dir, installed_dir = cd
+    _write(script_dir / "gha-dispatch@.service", "WRONG SUFFIX TEMPLATE\n")
+    _write(installed_dir / "gha-dispatch@batch-pr.timer", "X\n")
+    _write(installed_dir / "other@x.timer", "X\n")
+
+    assert module.check_unit("gha-dispatch@batch-pr.timer")[0] == "uncodified"
+    assert module.check_unit("other@x.timer")[0] == "uncodified"
+
+
+def test_uncodified_plain_unit_still_reported_with_templates_present(cd):
+    module, script_dir, installed_dir = cd
+    _write(script_dir / "gha-dispatch@.timer", "TEMPLATE\n")
+    _write(installed_dir / "metron-demo-api.service", "X\n")
+
+    assert module.check_unit("metron-demo-api.service")[0] == "uncodified"
+
+
+def test_template_name_mapping(cd):
+    module, _, _ = cd
+    assert module.template_name("foo@bar.timer") == "foo@.timer"
+    assert module.template_name("foo@bar.service") == "foo@.service"
+    assert module.template_name("foo@.timer") is None
+    assert module.template_name("foo.timer") is None
+    assert module.template_name("@bar.timer") is None
+
+
 def test_all_not_installed_when_box_hosts_neither_pair(cd):
     module, script_dir, installed_dir = cd
     for name in module.ALL_UNITS:
