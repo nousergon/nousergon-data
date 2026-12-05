@@ -2112,6 +2112,7 @@ alert_classes:
   # The producer has already measured a consecutive-failure threshold.
   # Do not add a second detection gate before paging this confirmed streak.
   - class: sweep_producer_failure
+    migration_issue: nousergon-data-I2605
     source: "sweep-producer-failure"
     severities: [critical]
     intake: bus
