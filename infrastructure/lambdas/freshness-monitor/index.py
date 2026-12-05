@@ -85,7 +85,7 @@ import urllib.request
 from collections import defaultdict
 from dataclasses import replace as dc_replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
 import boto3
 import yaml
@@ -266,7 +266,12 @@ ALERTS_ENABLED = (
     os.environ.get("FRESHNESS_MONITOR_ENABLED", "false").lower() == "true"
 )
 
-# config-I3086 — dynamic severity + warning escalation. Two post-detection
+# config-I3086 / aec#7226 — dynamic severity, champion freshness SLA, and
+# warning escalation. Champion-dependent artifacts must be detected within one
+# expected production cycle: after that cadence's cron anchor plus the row's
+# ``sla_minutes_after_cron``, the monitor applies a cadence-aware floor. This is
+# deliberately monitor-side; the shared nousergon-lib floor remains unchanged.
+# Two post-detection
 # gaps surfaced by the 2026-07-20 stale-champion-feed incident (config-I3053):
 # a row's declared severity is static while "hard-blocks downstream" is a
 # dynamic property of the promoted champion arm, and a severity=warning miss
@@ -595,7 +600,10 @@ def apply_dynamic_severity(
     coerced: set[str] = set()
     for spec in specs:
         arms = critical_arms_by_id.get(spec.artifact_id)
-        if arms and spec.severity != "critical" and (read_failed or arm in arms):
+        champion_dependent = bool(arms and (read_failed or arm in arms))
+        if champion_dependent:
+            coerced.add(spec.artifact_id)
+        if champion_dependent and spec.severity != "critical":
             logger.info(
                 "dynamic severity (config-I3086): %s %s→critical "
                 "(champion_arm=%s%s)",
@@ -603,10 +611,54 @@ def apply_dynamic_severity(
                 "; pointer unreadable — fail-loud coercion" if read_failed else "",
             )
             out.append(dc_replace(spec, severity="critical"))
-            coerced.add(spec.artifact_id)
         else:
             out.append(spec)
     return out, coerced
+
+
+def _apply_champion_freshness_floor(
+    spec: ArtifactSpec,
+    result: CheckResult,
+    now: datetime,
+) -> CheckResult:
+    """Tighten a fresh champion dependency to its expected cadence cycle.
+
+    Weekly SF rows must have a write from the latest weekly cron cycle. Daily
+    SF rows retain the calendar-aware start-of-last-closed-trading-day floor,
+    avoiding weekend and exchange-holiday false positives. In both cases the
+    tighter verdict begins only after the declared post-cron SLA.
+    """
+    if result.state != "fresh" or result.last_modified is None:
+        return result
+    cycle_tick, _ = resolve_current_cycle(spec, now)
+    deadline = cycle_tick + timedelta(minutes=spec.sla_minutes_after_cron)
+    if now < deadline:
+        return result
+    if spec.cadence in ("saturday_sf", "sunday_sf"):
+        floor = cycle_tick
+    elif spec.cadence in ("weekday_sf", "eod_sf"):
+        floor_day = cast(date, last_closed_trading_day(now))
+        cycle_is_trading_day = (
+            cast(date, last_closed_trading_day(cycle_tick + timedelta(days=1)))
+            == cycle_tick.date()
+        )
+        if spec.calendar_aware and not cycle_is_trading_day:
+            return result
+        floor = datetime.combine(floor_day, datetime.min.time(), timezone.utc)
+    else:
+        return result
+    if result.last_modified >= floor:
+        return result
+    violated = max(0, int((now - deadline).total_seconds() // 60))
+    return dc_replace(
+        result,
+        state="stale",
+        sla_violated_by_minutes=violated,
+        reason=(
+            f"champion dependency last_modified={result.last_modified.isoformat()} "
+            f"predates cadence freshness floor {floor.isoformat()}"
+        ),
+    )
 
 
 # ── Producer-trigger suppression (alpha-engine-config-I6570) ────────────────
@@ -4751,6 +4803,7 @@ def _run_probe_pass(
     list_cache: dict | None = None,
     run_evidence_prefix_by_id: dict[str, str] | None = None,
     precomputed_results: dict[str, CheckResult] | None = None,
+    champion_dependent_ids: set[str] | None = None,
 ) -> tuple[
     list[tuple[ArtifactSpec, CheckResult]], int, int, int, dict[str, int],
     dict[str, Any],
@@ -4840,6 +4893,8 @@ def _run_probe_pass(
             result, exc = precomputed_results[spec.artifact_id], None
         else:
             result, exc = _check_one(s3_client, spec, now, list_cache=list_cache)
+        if spec.artifact_id in (champion_dependent_ids or set()):
+            result = _apply_champion_freshness_floor(spec, result, now)
         if exc is not None:
             per_spec_exceptions += 1
             logger.warning(
@@ -5300,6 +5355,7 @@ def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 
         # config-I6831 — lifts a suppression where the producer RAN.
         run_evidence_prefix_by_id=run_evidence_prefix_by_id,
         precomputed_results=precomputed_results,
+        champion_dependent_ids=coerced_ids,
     )
     t_spec_loop_done = time.time()
     owning_by_id = pass_telemetry["owning_by_id"]
