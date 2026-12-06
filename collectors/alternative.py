@@ -72,7 +72,7 @@ from validators.price_validator import (
     DEFAULT_FEATURE_BLOCK_ANOMALY_TYPES,
     validate_feature_record,
 )
-from nousergon_lib.yfinance_quiet import quiet_yfinance
+from nousergon_lib.yfinance_quiet import quiet_yfinance, yf_quiet
 from shadow.root import active_root
 
 logger = logging.getLogger(__name__)
@@ -1518,6 +1518,7 @@ def _fetch_analyst(ticker: str) -> dict:
 
 # ---- 2. EPS revisions ----
 
+@yf_quiet
 def _fetch_revisions(ticker: str, bucket: str, run_date: str) -> dict:
     """Fetch current EPS estimate and compute the ~4-week estimate revision.
 
@@ -1728,6 +1729,7 @@ def _fetch_days_since_earnings(ticker: str, run_date: str) -> Optional[int]:
         return None
 
 
+@yf_quiet
 def _fetch_options(ticker: str, run_date: str) -> dict:
     """Fetch options-derived signals from yfinance."""
     result = {

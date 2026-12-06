@@ -64,9 +64,12 @@ import argparse
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from nousergon_lib.yfinance_quiet import yf_quiet
 
 log = logging.getLogger(__name__)
 
@@ -106,24 +109,25 @@ _MEMBERSHIP_END_BUFFER = pd.Timedelta(days=7)
 # Seams — lazily import the heavy deps so this module imports with only pandas,
 # and unit tests can patch these without arcticdb / boto3 / yfinance installed.
 # ──────────────────────────────────────────────────────────────────────────────
-def _s3_client():
+def _s3_client() -> Any:  # pyright: ignore[reportExplicitAny]  # boto3 client
     import boto3
 
     return boto3.client("s3")
 
 
-def _get_universe_lib(bucket: str):
+def _get_universe_lib(bucket: str) -> Any:  # pyright: ignore[reportExplicitAny]  # ArcticDB library
     from store.arctic_store import get_universe_lib
 
     return get_universe_lib(bucket)
 
 
-def _get_delisted_history_lib(bucket: str):
+def _get_delisted_history_lib(bucket: str) -> Any:  # pyright: ignore[reportExplicitAny]  # ArcticDB library
     from store.arctic_store import get_delisted_history_lib
 
     return get_delisted_history_lib(bucket)
 
 
+@yf_quiet
 def _yf_download(ticker: str, start: str, end: str) -> pd.DataFrame:
     """Fetch daily OHLCV for ``ticker`` over ``[start, end)`` from yfinance.
 
@@ -147,7 +151,8 @@ def _yf_download(ticker: str, start: str, end: str) -> pd.DataFrame:
 # Pure helpers (no I/O — the unit-tested core).
 # ──────────────────────────────────────────────────────────────────────────────
 def _read_historical_membership(
-    s3, bucket: str, s3_prefix: str = DEFAULT_S3_PREFIX,
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # injected boto3 client
+    bucket: str, s3_prefix: str = DEFAULT_S3_PREFIX,
 ) -> dict[str, list[str]]:
     """Return the ``{date: [tickers-as-of]}`` membership map from
     ``{s3_prefix}historical_constituents.json`` (config#1942 producer)."""
@@ -357,7 +362,11 @@ def backfill_delisted_history(
     return summary
 
 
-def _write_audit(s3, bucket: str, summary: dict) -> None:
+def _write_audit(
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # injected boto3 client
+    bucket: str,
+    summary: dict,
+) -> None:
     """Persist the run summary to S3, mirroring ``prune_delisted_tickers``'s audit."""
     ts = datetime.now(timezone.utc).strftime("%H%M%SZ")
     key = f"{BACKFILL_AUDIT_PREFIX}{summary['today']}-{ts}.json"
