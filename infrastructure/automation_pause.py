@@ -1150,10 +1150,11 @@ def alert_on_findings(findings: list[dict], source: str = ALERT_SOURCE) -> None:
         # the window that finds the SAME drift collapses to one page, but any
         # change to what is wrong (new trigger, cleared trigger, new kind)
         # mints a fresh key and pages again immediately rather than waiting
-        # out the window. 180min is just under this check's own 4-hour
-        # schedule, so an unresolved drift still pages on every cycle.
+        # out the window. 360min covers the 4-hour schedule cadence so
+        # identical finding sets 4 hours apart are deduped while changed
+        # finding sets page immediately.
         dedup_key="automation-pause-check:" + ",".join(kinds),
-        dedup_window_min=180,
+        dedup_window_min=360,
     )
 
 
