@@ -56,55 +56,64 @@
       "ruling": "Brian 2026-11-07, alpha-engine-config#13374: retire the v1 backtester run",
       "since": "2026-11-07",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "ParityParallel.PitParityLookahead": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "ParityParallel.PitParityWalkforward": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "PitParityCompare": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "ParityParallel.ParityReplay": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "EvaluatorDiagnostics": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "EvaluatorOptimize": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "PredictorBacktest": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     },
     "PortfolioOptimizerBacktest": {
       "ruling": "Brian 2026-11-10 (Director card 'Retire all 8'): the six v1 parity/evaluator preflight stages plus PredictorBacktest and PortfolioOptimizerBacktest retire with the v1 Backtester; the Crucible v2 weekly run replaced them",
       "since": "2026-11-10",
       "tracker": "alpha-engine-config-I13374",
-      "re_exam": "2026-12-07"
+      "re_exam": "2027-01-04",
+      "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
     }
   },
 
