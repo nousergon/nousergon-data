@@ -2119,6 +2119,20 @@ alert_classes:
     response: drain-queue
     tier: page
     chat: critical
+  # Gen's release install on the dashboard box (nous-ergon-ops
+  # alpha-engine-dashboard/live/infrastructure/bin/emit_gen_release_result.py):
+  # the activation switch asks for Gen and activation was refused or rolled back,
+  # so Gen's units are stopped until someone re-pins. One page per release.
+  # 2026-12-09 01:20Z release 9fe2c457 was refused and nothing paged
+  # (alpha-engine-config-I14905).
+  - class: gen_activation_refused
+    source: "gen-activation-refused"
+    severities: [critical]
+    intake: bus
+    response: operator
+    tier: page
+    chat: action
+    operator_reason: Gen is down until a release is re-pinned and activates; the fix is a reviewed commit to the release pin.
 
   - class: box_health
     source: "box-health"
