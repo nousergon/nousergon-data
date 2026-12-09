@@ -145,7 +145,18 @@ _FUNCTION_TIMEOUTS_SEC = CODIFIED_FUNCTION_TIMEOUTS_SEC
 # 2026-12-07; that sitting is this date. Nothing was measured anew: the weekly
 # trigger alpha-engine-saturday was DISABLED on 2026-10-28 and the seven
 # entries are unchanged, so no budget could be chosen honestly here either.
-_KNOWN_UNBOUND_EXPIRY = "2026-12-07"
+#
+# Deadline moved 2026-12-07 -> 2027-01-04 (Brian 2026-12-09, card
+# cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, "Keep it, move the date
+# once"; alpha-engine-config-I14262). Reason: the daily pre-open trading
+# pipeline still reads backtest/latest/attestation.json and
+# config/executor_params.json, written only by the v1 Backtester; needs a v2
+# producer (alpha-engine-config-I15768). So the deletion the note above names
+# cannot happen yet. Measured 2026-12-09: ne-weekly-freshness-pipeline last
+# started 2026-10-24 09:00Z, its rules are DISABLED, and the seven entries are
+# unchanged. I15768 deletes the machine, and with it these entries; the date is
+# not to be moved again.
+_KNOWN_UNBOUND_EXPIRY = "2027-01-04"
 
 _KNOWN_UNBOUND: frozenset[tuple[str, str]] = frozenset(
     {
