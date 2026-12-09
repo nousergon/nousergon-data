@@ -51,6 +51,7 @@ playbooks:
       - "eventbridge:alpha-engine-saturday-sf-watch-failed (fleet SF terminal failure -> triage Lambda -> router, M2)"
       - "eventbridge:alpha-engine-sf-watch-spot-interruption + alpha-engine-sf-watch-instance-terminated (reclaim/relaunch)"
       - "eventbridge:crucible-v2-bootstrap-death-redispatch (a crucible v2 `weekly` box shut down with a failed exit record -> crucible-v2-dispatcher -> router, pipeline crucible-v2-weekly, alpha-engine-config-I13712)"
+      - "eventbridge:crucible-v2-trading-fault-wake on bus nousergon-alerts (a trading fault the trading box or crucible's alerts.sweep sent to Telegram: book late or missing, session failed/held/restarted, reconcile or serve failed -> crucible-v2-dispatcher -> router, pipeline crucible-v2-trading, alpha-engine-config-I15802)"
     cadence: "event-driven only — no scheduled wake"
     # `wake` above is prose for a human; `triggers` is the same fact in a shape
     # a reader can JOIN (alpha-engine-config-I7056). Without it, nothing could
@@ -83,6 +84,21 @@ playbooks:
       # created for it. The rule lives in nous-ergon-ops
       # `infrastructure/cloudformation/crucible-v2.yaml` (BootstrapDeathRedispatchRule).
       - {surface: events, name: crucible-v2-bootstrap-death-redispatch}
+      # alpha-engine-config-I15802 (Brian 2026-12-09: a trading alert must
+      # wake an agent, not only him). Every Telegram the trading box sends is
+      # already a `nousergon.alert.v1` event on the fleet alert bus; this rule
+      # forwards the trading ones to the crucible-v2 dispatcher, which keeps
+      # the FAULTS and invokes this router with pipeline crucible-v2-trading.
+      # Declared `event-time`, not `events`: the rule is on the custom bus
+      # `nousergon-alerts`, and arming.py reads rule state on the default bus
+      # only, so an `events` row would read a healthy rule as absent.
+      - surface: event-time
+        ref: "nousergon-alerts bus rule crucible-v2-trading-fault-wake -> crucible-v2-dispatcher -> router (pipeline crucible-v2-trading)"
+        reason: >-
+          The rule lives on the custom event bus nousergon-alerts, which
+          arming.py does not read; it is codified in nous-ergon-ops
+          infrastructure/cloudformation/crucible-v2.yaml (TradingFaultWakeRule).
+        declared_by: alpha-engine-config-I15802
     executor_function: alpha-engine-sf-watch-spot-dispatcher
     executor_lambda_dir: sf-watch-spot-dispatcher
     # Executor verdict `reason` values that are by-design declines — the
