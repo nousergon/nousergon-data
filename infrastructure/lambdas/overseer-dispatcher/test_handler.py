@@ -271,6 +271,18 @@ def test_dispatch_run_id_matches_ledger_key_and_overrides_caller(index_mod):
     assert ledger_key != "caller"
 
 
+def test_real_ledger_write_uses_payload_key_and_failure_is_non_fatal(index_mod):
+    _index, fake_boto3 = index_mod
+    # The fixture mocks _write_ledger; load a fresh module for the real one.
+    sys.modules.pop("index", None)
+    fresh = importlib.import_module("index")
+    s3 = MagicMock()
+    s3.put_object.side_effect = RuntimeError("s3 down")
+    fake_boto3.client.return_value = s3
+    assert fresh._write_ledger("overseer/dispatch_ledger/x.json", {"a": 1}) is None
+    assert s3.put_object.call_args.kwargs["Key"] == "overseer/dispatch_ledger/x.json"
+
+
 def test_invoke_error_uses_payload_dispatch_run_id_for_ledger(index_mod):
     index, fake_boto3 = index_mod
     lam = _lambda_client_returning(fake_boto3, {}, function_error="Unhandled")
