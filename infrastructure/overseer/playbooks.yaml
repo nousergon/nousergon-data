@@ -805,6 +805,17 @@ muted_topics:
   alpha-engine-alarm-backstop: null
 
 alert_classes:
+  # ── costs (nous-ergon-ops cost_ledger.py, the console Costs page) ──
+  - class: cost_ledger
+    source: cost-ledger
+    severities: [dynamic]
+    intake: bus
+    response: drain-queue
+    # DECLARED dynamic: `error` when a cost source is over 2 days stale, AWS's
+    # own figure disagrees twice in a row, or no graded check for 48h (the
+    # Costs page can no longer be trusted); `warning` otherwise. Resolved per
+    # emission. nous-ergon-ops PR2864, alpha-engine-config-I11792.
+    tier: dynamic
   # ── executor (crucible-executor) ──
   - class: executor_turnover_tripwire
     source: "alpha-engine/executor/turnover_tripwire.py"
