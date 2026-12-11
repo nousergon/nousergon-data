@@ -37,7 +37,7 @@ import logging
 import math
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from collections.abc import Callable
 from typing import Any
 from pathlib import Path
@@ -1577,6 +1577,11 @@ def _alt_entry_from_payload(ticker_data: dict) -> dict:
 
 _ALT_METADATA_FILES: frozenset[str] = frozenset({"manifest.json", "scope.json"})
 
+#: Oldest prior weekly ``alternative/`` partition D31 may fall back to, in days
+#: before ``latest_weekly.json``'s date. One missed weekly run is tolerated; a
+#: longer outage still fails the run instead of serving ever-older data.
+_ALT_FALLBACK_MAX_AGE_DAYS = 14
+
 
 def _is_iso_date(value: str) -> bool:
     return (
@@ -1620,13 +1625,17 @@ def _find_prior_alternative_partition(
     populated with accurately aged ``partition_date`` instead of publishing seven
     all-null alternative columns across the whole universe (alpha-engine-config-I15910).
     """
+    oldest = (
+        datetime.fromisoformat(before_date).date()
+        - timedelta(days=_ALT_FALLBACK_MAX_AGE_DAYS)
+    ).isoformat()
     candidates: list[str] = []
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix="market_data/weekly/", Delimiter="/"):
         for cp in page.get("CommonPrefixes", []):
             cp_prefix: str = cp.get("Prefix", "")
             parts = cp_prefix.strip("/").split("/")
-            if len(parts) == 3 and _is_iso_date(parts[2]) and parts[2] < before_date:
+            if len(parts) == 3 and _is_iso_date(parts[2]) and oldest <= parts[2] < before_date:
                 candidates.append(parts[2])
     for candidate_date in sorted(set(candidates), reverse=True):
         candidate_prefix = f"market_data/weekly/{candidate_date}/alternative/"
@@ -1690,7 +1699,7 @@ def _load_cached_alternative(
             if prior is None:
                 raise AlternativeCoverageError(
                     f"Alternative data: partition {latest_date} has no ticker objects "
-                    "and no prior weekly alternative partition was found — every "
+                    f"and no prior weekly alternative partition within {_ALT_FALLBACK_MAX_AGE_DAYS} days was found — every "
                     "alternative feature would be null for the whole universe."
                 )
             resolved_date, prefix, keys = prior

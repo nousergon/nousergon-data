@@ -472,3 +472,17 @@ def test_fallback_partition_populates_all_seven_alt_columns_and_ages_from_actual
 
 
 
+def test_fallback_refuses_a_prior_partition_older_than_the_age_cap():
+    """A prior partition more than 14 days before latest_weekly.json is not
+    served: a long Phase 2 outage still fails the run instead of feeding
+    ever-older alternative data."""
+    s3 = _MultiPartitionS3(
+        latest_date="2026-12-05",
+        partitions={
+            "2026-11-14": _partition_files(_universe(6)),
+            "2026-12-05": {},
+        },
+    )
+
+    with pytest.raises(AlternativeCoverageError, match="within 14 days"):
+        _load_cached_alternative(s3, "alpha-engine-research")
