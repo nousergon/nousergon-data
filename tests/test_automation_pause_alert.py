@@ -110,13 +110,48 @@ def test_alert_dedup_key_changes_with_the_finding_set(mod):
 
 
 def test_alert_dedup_window_is_shorter_than_the_schedule_cadence(mod):
-    """The dedup window must not outlive the workflow's own schedule tick, or
-    an unresolved drift silently stops re-paging even though the manifest
-    still disagrees with live AWS."""
+    """The dedup window covers the 4-hour schedule cadence so identical findings 4h apart are deduped."""
     with patch("krepis.alerts.publish") as mock_publish:
         mod.alert_on_findings(SAMPLE_FINDINGS)
     window = mock_publish.call_args.kwargs["dedup_window_min"]
-    assert window < 4 * 60, "dedup window must stay under the 4-hour schedule cadence"
+    assert window >= 4 * 60, "dedup window must cover the 4-hour schedule cadence"
+
+
+def test_dedup_four_hours_apart_identical_and_changed(mod):
+    """Two --check publishes of identical finding set 4h apart result in 1 send (second deduped);
+    a changed finding set 4h later sends immediately."""
+    sent = []
+    history = {}
+
+    def fake_publish(message, severity="error", source=None, dedup_key=None, dedup_window_min=0):
+        now = current_time[0]
+        last_time = history.get(dedup_key)
+        if last_time is None or (now - last_time) > dedup_window_min:
+            history[dedup_key] = now
+            sent.append((now, dedup_key, message))
+
+    current_time = [0]
+    with patch("krepis.alerts.publish", side_effect=fake_publish):
+        mod.alert_on_findings(SAMPLE_FINDINGS)
+        assert len(sent) == 1
+
+        # 4 hours (240 min) later with identical finding set -> deduped
+        current_time[0] = 240
+        mod.alert_on_findings(SAMPLE_FINDINGS)
+        assert len(sent) == 1
+
+        # 4 hours (240 min) later (t=480) with changed finding set -> sends immediately
+        current_time[0] = 480
+        changed_findings = [
+            {
+                "trigger": "different-trigger",
+                "surface": "scheduler",
+                "kind": "unexpectedly-enabled",
+                "detail": "paused on 2026-08-07 but live state is ENABLED",
+            }
+        ]
+        mod.alert_on_findings(changed_findings)
+        assert len(sent) == 2
 
 
 # --- CLI wiring --------------------------------------------------------------
