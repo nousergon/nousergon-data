@@ -78,7 +78,7 @@ def _needs_promotion(df: pd.DataFrame) -> bool:
     return any(f not in df.columns for f in FEATURES)
 
 
-def _load_macro_series(macro_lib, bucket: str) -> dict[str, pd.Series]:
+def _load_macro_series(macro_lib, bucket: str) -> dict[str, pd.Series]:  # noqa: ANN001
     """Load SPY/VIX/TNX/IRX/GLD/USO/VIX3M + every sector ETF as Close series.
 
     Matches daily_append's macro-loading semantics (loud fail on missing
@@ -108,7 +108,7 @@ def _load_macro_series(macro_lib, bucket: str) -> dict[str, pd.Series]:
 
 def _promote_symbol(
     ticker: str,
-    universe_lib,
+    universe_lib,  # noqa: ANN001
     macro: dict[str, pd.Series],
     sector_map: dict[str, str],
     fundamentals: dict,
@@ -284,6 +284,7 @@ def promote_schemas(
 
 
 def main() -> int:
+    """Run the promotion from CLI args, print the JSON report, return the exit code."""
     parser = argparse.ArgumentParser(
         description="Promote OHLCV-only universe symbols to the full FEATURE schema"
     )
