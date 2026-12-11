@@ -2166,6 +2166,21 @@ alert_classes:
     tier: page
     chat: action
     operator_reason: Gen is down until a release is re-pinned and activates; the fix is a reviewed commit to the release pin.
+  # alpha-engine-config-I15911. Same emitter, the reply class: REPLY_SOURCE
+  # is "gen-reply-failed" and send_page publishes severity=critical. Gen is
+  # still in proof, so this is tracked-only and does not page. Raise it to a
+  # paging chat tier once Gen is live.
+  - class: gen_reply_failed
+    source: "gen-reply-failed"
+    severities: [critical]
+    intake: bus
+    response: drain-queue
+    tier: tracked-only
+    chat: none
+    operator_reason: >-
+      Gen is still in proof, so a reply that failed her check is recorded
+      and does not page. Raise this row to a paging chat tier once Gen is
+      live. drain-queue owns the record until then.
 
   - class: box_health
     source: "box-health"
