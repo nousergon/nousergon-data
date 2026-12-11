@@ -1,4 +1,4 @@
-boto3>=1.44.18
+boto3>=1.44.23
 pandas>=2.3.3
 openpyxl>=3.1.5
 # >=26 needs NumPy 2 (26.0.0 refuses to import under 1.x). No venv built from
@@ -22,7 +22,7 @@ feedparser>=6.0.14
 beautifulsoup4>=4.15.0
 lxml>=6.2.1
 edgartools>=6.5.0
-voyageai>=0.6.0
+voyageai>=0.6.1
 jsonschema>=4.26.0
 # Ceiling added 2026-11-23 (alpha-engine-config-I14262). arcticdb 7.0.0 was
 # published 2026-11-23 09:05Z and this floor took it the same day: a
