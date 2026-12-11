@@ -134,3 +134,59 @@ class TestExplainsDiscrepancy:
         got = reg.explains_discrepancy("NVDA", "2026-06-10", 1000.0, 100.0)
         assert got is not None
         assert got.action_id == action.action_id
+
+
+class _SlowS3(_FakeS3):
+    """Fake whose GETs each take a fixed latency and record peak overlap."""
+
+    def __init__(self, latency_s: float):
+        super().__init__()
+        self.latency_s = latency_s
+        self._lock = __import__("threading").Lock()
+        self.in_flight = 0
+        self.peak = 0
+
+    def get_object(self, *, Bucket, Key):
+        import time
+
+        with self._lock:
+            self.in_flight += 1
+            self.peak = max(self.peak, self.in_flight)
+        try:
+            time.sleep(self.latency_s)
+            return super().get_object(Bucket=Bucket, Key=Key)
+        finally:
+            with self._lock:
+                self.in_flight -= 1
+
+
+class TestLoadIsParallel:
+    """data#2494: the lazy index load fetched ~43k records serially, ~10-20 min,
+    which exceeded the 600s index-entrant seed bound."""
+
+    def test_load_overlaps_gets_and_returns_every_action(self):
+        s3 = _SlowS3(latency_s=0.02)
+        writer = CorporateActionRegistry(s3, "b")
+        for n in range(60):
+            writer.record_detected(
+                ca.CorporateAction.from_split(f"T{n}", "2026-06-27", 2, 1), run_id="r",
+            )
+        reader = CorporateActionRegistry(s3, "b")
+        assert len(reader.list_actions(types=["split"])) == 60
+        assert s3.peak > 1
+
+    def test_fetch_error_still_propagates(self):
+        import pytest
+
+        s3 = _FakeS3()
+        writer = CorporateActionRegistry(s3, "b")
+        writer.record_detected(
+            ca.CorporateAction.from_split("AAA", "2026-06-27", 2, 1), run_id="r",
+        )
+
+        def boom(*, Bucket, Key):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "GetObject")
+
+        s3.get_object = boom  # type: ignore[method-assign]
+        with pytest.raises(ClientError):
+            CorporateActionRegistry(s3, "b").list_actions()
