@@ -270,3 +270,205 @@ def test_failed_listing_raises_instead_of_zeroing():
     with pytest.raises(AlternativeCoverageError) as exc:
         _load_cached_alternative(_ListFail(_universe(10)), "alpha-engine-research")
     assert "ListObjectsV2" in str(exc.value)
+
+
+# ── alpha-engine-config-I15910: Phase 1 advanced latest_weekly.json while Phase 2 failed ──
+
+
+class _MultiPartitionS3:
+    """Fake S3 with multiple ``market_data/weekly/<date>/alternative/`` partitions."""
+
+    def __init__(
+        self,
+        *,
+        latest_date: str,
+        partitions: dict[str, dict[str, bytes]],
+    ) -> None:
+        self._latest_date = latest_date
+        self._partitions = partitions
+
+    def get_paginator(self, name: str):
+        assert name == "list_objects_v2"
+        partitions = self._partitions
+
+        class _MultiPaginator:
+            def paginate(self, *, Bucket: str, Prefix: str, Delimiter: str = ""):  # noqa: N803
+                if Delimiter == "/" and Prefix == "market_data/weekly/":
+                    yield {
+                        "CommonPrefixes": [
+                            {"Prefix": f"market_data/weekly/{d}/"} for d in sorted(partitions)
+                        ]
+                    }
+                    return
+                matched: list[dict[str, str]] = []
+                for d, files in partitions.items():
+                    base = f"market_data/weekly/{d}/alternative/"
+                    for fname in sorted(files):
+                        key = base + fname
+                        if key.startswith(Prefix):
+                            matched.append({"Key": key})
+                yield {"Contents": matched}
+
+        return _MultiPaginator()
+
+    def get_object(self, Bucket: str, Key: str):  # noqa: N803
+        if Key == "market_data/latest_weekly.json":
+            return {"Body": _Body(json.dumps({"date": self._latest_date}).encode())}
+        for d, files in self._partitions.items():
+            base = f"market_data/weekly/{d}/alternative/"
+            if Key.startswith(base):
+                fname = Key[len(base):]
+                if fname in files:
+                    return {"Body": _Body(files[fname])}
+        raise KeyError(Key)
+
+
+def _partition_files(tickers: list[str], *, include_scope: bool = False) -> dict[str, bytes]:
+    files = {f"{t}.json": json.dumps(_payload(t)).encode() for t in tickers}
+    files["manifest.json"] = json.dumps({"tickers_succeeded": len(tickers)}).encode()
+    if include_scope:
+        files["scope.json"] = json.dumps({"tickers": tickers, "count": len(tickers)}).encode()
+    return files
+
+
+def test_empty_latest_weekly_alt_partition_falls_back_to_prior_weekly_partition(caplog):
+    """alpha-engine-config-I15910: Phase 1 advanced latest_weekly.json to 2026-12-05
+    while Phase 2 failed leaving 2026-12-05/alternative/ empty. D31 must load
+    2026-11-28/alternative/ (with partition_date='2026-11-28') instead of returning
+    an empty load that nulls all 7 alternative columns across 898 tickers."""
+    tickers = _universe(12)
+    s3 = _MultiPartitionS3(
+        latest_date="2026-12-05",
+        partitions={
+            "2026-11-21": _partition_files(_universe(5)),
+            "2026-11-28": _partition_files(tickers, include_scope=True),
+            "2026-12-05": {},
+        },
+    )
+
+    with caplog.at_level("WARNING"):
+        alt = _load_cached_alternative(s3, "alpha-engine-research")
+
+    assert alt.partition_date == "2026-11-28"
+    assert set(alt) == set(tickers)
+    assert "scope" not in alt
+    assert alt.short is False
+    assert "2026-12-05" in caplog.text and "2026-11-28" in caplog.text
+
+
+def test_scope_json_only_in_latest_weekly_alt_partition_is_ignored_and_falls_back():
+    """Phase 2 writes scope.json before its first ticker; a failed Phase 2 leaves
+    scope.json alone. It must not be parsed as ticker 'scope', and must trigger
+    fallback to the prior published weekly partition."""
+    tickers = _universe(8)
+    s3 = _MultiPartitionS3(
+        latest_date="2026-12-05",
+        partitions={
+            "2026-11-28": _partition_files(tickers),
+            "2026-12-05": {
+                "scope.json": json.dumps({"tickers": tickers, "count": len(tickers)}).encode(),
+            },
+        },
+    )
+
+    alt = _load_cached_alternative(s3, "alpha-engine-research")
+
+    assert alt.partition_date == "2026-11-28"
+    assert set(alt) == set(tickers)
+    assert "scope" not in alt
+
+
+def test_zero_succeeded_manifest_in_latest_weekly_alt_partition_falls_back_to_prior():
+    """A failed Phase 2 manifest recording tickers_succeeded=0 falls back to the
+    prior published partition instead of returning 0 tickers."""
+    tickers = _universe(6)
+    s3 = _MultiPartitionS3(
+        latest_date="2026-12-05",
+        partitions={
+            "2026-11-28": _partition_files(tickers),
+            "2026-12-05": {
+                "manifest.json": json.dumps({"tickers_succeeded": 0}).encode(),
+            },
+        },
+    )
+
+    alt = _load_cached_alternative(s3, "alpha-engine-research")
+
+    assert alt.partition_date == "2026-11-28"
+    assert set(alt) == set(tickers)
+
+
+def test_empty_latest_weekly_alt_partition_with_no_prior_partition_raises():
+    """When neither latest_date nor any prior weekly partition holds alternative
+    data, raise AlternativeCoverageError instead of returning empty {}."""
+    s3 = _MultiPartitionS3(
+        latest_date="2026-12-05",
+        partitions={"2026-12-05": {}},
+    )
+
+    with pytest.raises(AlternativeCoverageError, match="no prior weekly alternative partition"):
+        _load_cached_alternative(s3, "alpha-engine-research")
+
+
+def test_fallback_partition_populates_all_seven_alt_columns_and_ages_from_actual_partition_date(
+    monkeypatch,
+):
+    """End-to-end via build_feature_frame: when 2026-12-05/alternative/ is empty,
+    all 7 alternative columns are populated from 2026-11-28 and days_since_earnings
+    ages from 2026-11-28 (12 calendar days to 2026-12-10), not 2026-12-05."""
+    import numpy as np
+    import pandas as pd
+
+    from features import compute
+
+    tickers = ["AAA0000", "BBB0001"]
+    idx = pd.bdate_range(end="2026-12-10", periods=300)
+
+    def _stock(seed: int) -> pd.DataFrame:
+        rng = np.random.default_rng(seed)
+        close = 100.0 * np.exp(np.cumsum(rng.normal(0.0003, 0.015, len(idx))))
+        return pd.DataFrame(
+            {
+                "Open": close * 0.999,
+                "High": close * 1.01,
+                "Low": close * 0.99,
+                "Close": close,
+                "Volume": rng.integers(1_000_000, 5_000_000, len(idx)).astype(float),
+            },
+            index=idx,
+        )
+
+    spy = _stock(999)
+    price_data = {t: _stock(i) for i, t in enumerate(tickers)}
+    price_data["SPY"] = spy
+    payloads = {}
+    for t in tickers:
+        p = _payload(t)
+        p["eps_revision"]["days_since_earnings"] = 10
+        payloads[f"{t}.json"] = json.dumps(p).encode()
+    payloads["manifest.json"] = json.dumps({"tickers_succeeded": len(tickers)}).encode()
+
+    s3 = _MultiPartitionS3(
+        latest_date="2026-12-05",
+        partitions={"2026-11-28": payloads, "2026-12-05": {}},
+    )
+    monkeypatch.setattr(
+        compute, "_load_prices_and_macro",
+        lambda *_a, **_kw: (dict(price_data), {"SPY": spy["Close"]}),
+    )
+    monkeypatch.setattr(compute, "_load_sector_map", lambda *_a: {})
+    monkeypatch.setattr(compute, "_load_sub_sector_etf_map", lambda *_a: {})
+    monkeypatch.setattr(compute, "_load_cached_fundamentals", lambda *_a: {})
+
+    build = compute.build_feature_frame("2026-12-10", "alpha-engine-research", s3=s3)
+    df = build.features_df.set_index("ticker")
+
+    assert build.alt_data_missing == ()
+    assert build.alt_load_short is False
+    for col in compute.ALTERNATIVE_FEATURES:
+        assert df[col].notna().all(), f"{col} unexpectedly null"
+    # 10 days as of 2026-11-28 + 12 elapsed calendar days to 2026-12-10 = 22 / 90.
+    assert df.loc["AAA0000", "days_since_earnings"] == pytest.approx(22.0 / 90.0)
+
+
+
