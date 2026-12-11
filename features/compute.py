@@ -37,7 +37,7 @@ import logging
 import math
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from collections.abc import Callable
 from typing import Any
 from pathlib import Path
@@ -1575,6 +1575,76 @@ def _alt_entry_from_payload(ticker_data: dict) -> dict:
     }
 
 
+_ALT_METADATA_FILES: frozenset[str] = frozenset({"manifest.json", "scope.json"})
+
+#: Oldest prior weekly ``alternative/`` partition D31 may fall back to, in days
+#: before ``latest_weekly.json``'s date. One missed weekly run is tolerated; a
+#: longer outage still fails the run instead of serving ever-older data.
+_ALT_FALLBACK_MAX_AGE_DAYS = 14
+
+
+def _is_iso_date(value: str) -> bool:
+    return (
+        len(value) == 10
+        and value[4] == "-"
+        and value[7] == "-"
+        and value[:4].isdigit()
+        and value[5:7].isdigit()
+        and value[8:10].isdigit()
+    )
+
+
+def _list_alternative_keys(
+    s3: Any, bucket: str, prefix: str,  # pyright: ignore[reportExplicitAny] - untyped S3 SDK / recording client
+) -> list[str]:
+    """List every per-ticker JSON key under one weekly ``alternative/`` prefix.
+
+    Excludes ``manifest.json`` and ``scope.json`` (written by Phase 2 before any
+    per-ticker payload so a failed Phase 2 can leave ``scope.json`` alone).
+    """
+    keys: list[str] = []
+    paginator = s3.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        for item in page.get("Contents", []):
+            key: str = item["Key"]
+            name = key.rsplit("/", 1)[-1]
+            if name in _ALT_METADATA_FILES or not name.endswith(".json"):
+                continue
+            keys.append(key)
+    return keys
+
+
+def _find_prior_alternative_partition(
+    s3: Any, bucket: str, before_date: str,  # pyright: ignore[reportExplicitAny] - untyped S3 SDK / recording client
+) -> tuple[str, str, list[str]] | None:
+    """Newest weekly ``alternative/`` partition strictly older than ``before_date`` with ticker JSONs.
+
+    Phase 1 owns ``market_data/latest_weekly.json`` and advances it before Phase 2
+    (D15 alternative data) runs. When Phase 2 fails or is skipped for that week,
+    falling back to the latest prior published ``alternative/`` partition keeps D31
+    populated with accurately aged ``partition_date`` instead of publishing seven
+    all-null alternative columns across the whole universe (alpha-engine-config-I15910).
+    """
+    oldest = (
+        datetime.fromisoformat(before_date).date()
+        - timedelta(days=_ALT_FALLBACK_MAX_AGE_DAYS)
+    ).isoformat()
+    candidates: list[str] = []
+    paginator = s3.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix="market_data/weekly/", Delimiter="/"):
+        for cp in page.get("CommonPrefixes", []):
+            cp_prefix: str = cp.get("Prefix", "")
+            parts = cp_prefix.strip("/").split("/")
+            if len(parts) == 3 and _is_iso_date(parts[2]) and oldest <= parts[2] < before_date:
+                candidates.append(parts[2])
+    for candidate_date in sorted(set(candidates), reverse=True):
+        candidate_prefix = f"market_data/weekly/{candidate_date}/alternative/"
+        candidate_keys = _list_alternative_keys(s3, bucket, candidate_prefix)
+        if candidate_keys:
+            return candidate_date, candidate_prefix, candidate_keys
+    return None
+
+
 def _load_cached_alternative(
     s3: Any, bucket: str,  # pyright: ignore[reportExplicitAny] - untyped S3 SDK / recording client
 ) -> AlternativeLoad:
@@ -1608,25 +1678,46 @@ def _load_cached_alternative(
                 "Alternative data: market_data/latest_weekly.json has no 'date'; "
                 "every alternative feature would be 0.0 for the whole universe."
             )
+        resolved_date = latest_date
         prefix = f"market_data/weekly/{latest_date}/alternative/"
 
         # Paginate. The producer writes one object per ticker; a single
         # list_objects_v2 page is 1000 keys and the universe is ~903 today,
         # so an unpaginated read is latently wrong even without the MaxKeys
         # cap that made it actively wrong.
-        keys: list[str] = []
-        paginator = s3.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
-            for item in page.get("Contents", []):
-                key = item["Key"]
-                if key.endswith("manifest.json") or not key.endswith(".json"):
-                    continue
-                keys.append(key)
+        keys = _list_alternative_keys(s3, bucket, prefix)
+        expected = _expected_alternative_count(s3, bucket, prefix)
+
+        # Phase 1 advances latest_weekly.json before Phase 2 (D15) writes
+        # alternative/. If latest_date has no published alternative payloads
+        # (empty or scope.json only, and no manifest claiming >0 tickers),
+        # fall back to the most recent prior published alternative partition
+        # rather than returning an empty load that nulls all 7 alt columns
+        # across the universe (alpha-engine-config-I15910).
+        if not keys and (expected is None or expected == 0):
+            prior = _find_prior_alternative_partition(s3, bucket, latest_date)
+            if prior is None:
+                raise AlternativeCoverageError(
+                    f"Alternative data: partition {latest_date} has no ticker objects "
+                    f"and no prior weekly alternative partition within {_ALT_FALLBACK_MAX_AGE_DAYS} days was found — every "
+                    "alternative feature would be null for the whole universe."
+                )
+            resolved_date, prefix, keys = prior
+            expected = _expected_alternative_count(s3, bucket, prefix)
+            log.warning(
+                "Alternative data: latest_weekly.json points to %s but %s has no "
+                "published alternative payloads (Phase 2 missing or failed); "
+                "falling back to prior weekly partition %s (%d objects).",
+                latest_date,
+                f"market_data/weekly/{latest_date}/alternative/",
+                resolved_date,
+                len(keys),
+            )
 
         alt_data = AlternativeLoad()
-        alt_data.partition_date = latest_date
+        alt_data.partition_date = resolved_date
         unreadable: list[str] = []
-        payloads: list[dict] = []
+        payloads: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny] - raw S3 JSON payloads
         for key in keys:
             ticker = key.split("/")[-1].replace(".json", "")
             try:
@@ -1649,7 +1740,6 @@ def _load_cached_alternative(
                 len(unreadable), len(keys), prefix, unreadable[:10],
             )
 
-        expected = _expected_alternative_count(s3, bucket, prefix)
         if expected is None:
             log.warning(
                 "Alternative data: no readable manifest at %smanifest.json — "
@@ -1662,7 +1752,7 @@ def _load_cached_alternative(
             if not alt_data:
                 raise AlternativeCoverageError(
                     f"Alternative data: manifest at {prefix}manifest.json reports "
-                    f"{expected} tickers written for {latest_date}, loaded ZERO. "
+                    f"{expected} tickers written for {resolved_date}, loaded ZERO. "
                     "Every alternative feature would be 0.0 for the whole universe "
                     "and indistinguishable from a genuine zero."
                 )
@@ -1671,14 +1761,14 @@ def _load_cached_alternative(
                 "tickers the producer recorded (%.1f%%). The %d missing tickers "
                 "get NaN for every alternative feature in the snapshot and are "
                 "listed in the run result (alpha-engine-config-I13103).",
-                latest_date, len(alt_data), expected,
+                resolved_date, len(alt_data), expected,
                 100.0 * len(alt_data) / expected, expected - len(alt_data),
             )
         else:
             log.info(
                 "Loaded cached alternative data for %d tickers from %s "
                 "(manifest recorded %d — full coverage)",
-                len(alt_data), latest_date, expected,
+                len(alt_data), resolved_date, expected,
             )
         return alt_data
 
