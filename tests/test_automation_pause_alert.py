@@ -109,14 +109,69 @@ def test_alert_dedup_key_changes_with_the_finding_set(mod):
     assert key_a != key_b
 
 
-def test_alert_dedup_window_is_shorter_than_the_schedule_cadence(mod):
-    """The dedup window must not outlive the workflow's own schedule tick, or
-    an unresolved drift silently stops re-paging even though the manifest
-    still disagrees with live AWS."""
+def test_alert_dedup_window_covers_schedule_cadence(mod):
+    """The dedup window must cover the 4-hour schedule cadence so identical
+    finding sets 4 hours apart are deduped."""
     with patch("krepis.alerts.publish") as mock_publish:
         mod.alert_on_findings(SAMPLE_FINDINGS)
     window = mock_publish.call_args.kwargs["dedup_window_min"]
-    assert window < 4 * 60, "dedup window must stay under the 4-hour schedule cadence"
+    assert window >= 4 * 60, "dedup window must cover at least the 4-hour schedule cadence"
+
+
+def test_dedup_four_hours_apart_same_and_changed_findings(mod):
+    """A test shows two `--check` publishes of the identical finding set 4 hours
+    apart result in one Telegram/SNS send (second is deduped), and a changed
+    finding set 4 hours later sends immediately."""
+    finding_set_1 = [
+        {
+            "trigger": "alpha-engine-alert-drain-2200utc",
+            "surface": "scheduler",
+            "kind": "unexpectedly-enabled",
+            "detail": "paused on 2026-08-07 but live state is ENABLED",
+        }
+    ]
+    finding_set_2 = [
+        {
+            "trigger": "alpha-engine-preflight-sweep-daily",
+            "surface": "events",
+            "kind": "trigger-undeclared",
+            "detail": "live State=ENABLED, named in neither paused nor not_paused",
+        }
+    ]
+
+    sends = []
+    dedup_store = {}
+
+    def fake_publish(message, severity, source, dedup_key, dedup_window_min, _time_min=0):
+        last_time = dedup_store.get(dedup_key)
+        if last_time is not None and (_time_min - last_time) < dedup_window_min:
+            return
+        dedup_store[dedup_key] = _time_min
+        sends.append((_time_min, message, severity, source, dedup_key))
+
+    current_time_min = 0
+
+    def publish_wrapper(*args, **kwargs):
+        return fake_publish(*args, **kwargs, _time_min=current_time_min)
+
+    with patch("krepis.alerts.publish", side_effect=publish_wrapper):
+        # 1st publish at T = 0 hours
+        mod.alert_on_findings(finding_set_1)
+        assert len(sends) == 1
+        assert sends[-1][4] == "automation-pause-check:unexpectedly-enabled:scheduler:alpha-engine-alert-drain-2200utc"
+
+        # 2nd publish 4 hours (240 mins) later with IDENTICAL finding set
+        current_time_min = 240
+        mod.alert_on_findings(finding_set_1)
+        # Identical finding set 4 hours apart is deduped (1 send total)
+        assert len(sends) == 1
+
+        # 3rd publish 4 hours later (T = 480 mins / 8 hours) with CHANGED finding set
+        current_time_min = 480
+        mod.alert_on_findings(finding_set_2)
+        # Changed finding set sends immediately (2 sends total)
+        assert len(sends) == 2
+        assert sends[-1][4] == "automation-pause-check:trigger-undeclared:events:alpha-engine-preflight-sweep-daily"
 
 
 # --- CLI wiring --------------------------------------------------------------
