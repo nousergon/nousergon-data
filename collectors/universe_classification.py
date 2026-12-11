@@ -60,6 +60,7 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 import boto3
 
@@ -249,7 +250,12 @@ def collect(
     }
 
 
-def _put(s3_client, bucket: str, key: str, body: str) -> None:
+def _put(
+    s3_client: Any,  # pyright: ignore[reportExplicitAny] — untyped boto3 client
+    bucket: str,
+    key: str,
+    body: str,
+) -> None:
     """The ONE put_object site in this module — dated + latest both route here
     so the artifact-registry coverage guard pins a single count."""
     s3_client.put_object(
@@ -258,6 +264,7 @@ def _put(s3_client, bucket: str, key: str, body: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Load the universe from S3, run ``collect``, then return an exit code."""
     parser = argparse.ArgumentParser(
         prog="python -m collectors.universe_classification", description=__doc__,
     )
