@@ -2120,6 +2120,94 @@ def test_dynamic_severity_no_listed_rows_skips_pointer_read(fake_s3):
     assert calls == []
 
 
+@pytest.mark.parametrize("severity", ["warning", "critical"])
+@pytest.mark.parametrize("champion", ["scanner_predictor_direct", "think_tank", None])
+@pytest.mark.parametrize("written_day", [11, 12])  # Friday and Saturday
+def test_champion_backfill_missed_monday_write_pages(
+    fake_s3, monkeypatch, severity, champion, written_day,
+):
+    """Tuesday's daily sweep catches a missed Monday write, even after a
+    Friday/Saturday write that the shared library still considers fresh.
+    Unreadable pointers fail loud, including for statically-critical rows.
+    """
+    import index
+    monkeypatch.setattr(index, "ALERTS_ENABLED", True)
+    monkeypatch.setattr(index, "_maybe_dispatch_drain", lambda *a, **k: False)
+    publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
+    monkeypatch.setattr(index, "publish", publish_mock)
+    now = datetime(2026, 9, 15, 12, tzinfo=timezone.utc)
+    spec = index.ArtifactSpec(
+        artifact_id="research_free_backfill", s3_bucket="b",
+        s3_key_template="predictor/research_free_backfill/feed.parquet",
+        cadence="continuous", interval_minutes=1440, calendar_aware=True,
+        sla_minutes_after_cron=720, severity=severity,
+        owner_repo="alpha-engine-test", created_at=date(2025, 1, 1),
+    )
+    fake_s3._head_returns = {spec.s3_key_template: {
+        "LastModified": datetime(2026, 9, written_day, 18, tzinfo=timezone.utc),
+    }}
+    _keyed_get_object(fake_s3, {index.CHAMPION_POINTER_KEY: (
+        json.dumps({"champion": champion}).encode() if champion else None
+    )})
+    specs, ids = index.apply_dynamic_severity(
+        fake_s3, [spec], {spec.artifact_id: ["scanner_predictor_direct"]},
+    )
+    control, exc = index._check_one(fake_s3, spec, now)
+    assert exc is None
+    assert control.state == "fresh"
+    pairs, alerted, *_ = index._run_probe_pass(
+        fake_s3, specs, {}, now, champion_floor_ids=ids,
+    )
+    result = pairs[0][1]
+    if champion == "think_tank":
+        assert result == control
+        assert alerted == 0
+        publish_mock.assert_not_called()
+    else:
+        assert ids == {spec.artifact_id}
+        assert result.state == "stale"
+        assert result.sla_violated_by_minutes > 0
+        assert "monitor champion floor=2026-09-14T00:00:00+00:00" in result.reason
+        assert alerted == 1
+        publish_mock.assert_called_once()
+        assert publish_mock.call_args.kwargs["severity"] == "critical"
+        row = index._serialize_check_results(pairs, now)["results"][0]
+        assert row["state"] == "stale"
+        assert row["reason"] == result.reason
+
+
+@pytest.mark.parametrize("now, floor_day", [
+    (datetime(2026, 9, 12, 12, tzinfo=timezone.utc), 11),  # Saturday
+    (datetime(2026, 9, 13, 12, tzinfo=timezone.utc), 11),  # Sunday
+    (datetime(2026, 9, 14, 12, tzinfo=timezone.utc), 11),  # before Monday close
+    (datetime(2026, 9, 7, 12, tzinfo=timezone.utc), 4),    # Labor Day
+    (datetime(2026, 9, 8, 12, tzinfo=timezone.utc), 4),    # after holiday
+    (datetime(2026, 9, 8, 22, tzinfo=timezone.utc), 8),    # after Tuesday close
+])
+def test_champion_floor_respects_closed_sessions_and_boundary(now, floor_day):
+    import index
+    floor = datetime(2026, 9, floor_day, tzinfo=timezone.utc)
+    for written, expected in [(floor, "fresh"), (floor - timedelta(seconds=1), "stale")]:
+        original = index.CheckResult(state="fresh", last_modified=written)
+        result = index._apply_champion_floor(original, now)
+        assert result.state == expected
+        assert floor.isoformat() in result.reason
+        assert original.state == "fresh"  # no mutation of the lib result
+
+
+def test_champion_floor_keeps_stricter_and_non_age_verdicts():
+    import index
+    now = datetime(2026, 9, 15, 12, tzinfo=timezone.utc)
+    for state in ("stale", "missing", "probe_failed", "grace_period"):
+        original = index.CheckResult(
+            state=state, sla_violated_by_minutes=9999,
+            last_modified=datetime(2026, 9, 14, 12, tzinfo=timezone.utc),
+        )
+        result = index._apply_champion_floor(original, now)
+        assert result.state == state
+        assert result.sla_violated_by_minutes == 9999
+
+
 def _warning_spec_and_missing_result(index):
     from nousergon_lib.artifact_freshness import CheckResult
     spec = index.ArtifactSpec(
