@@ -805,6 +805,24 @@ muted_topics:
   alpha-engine-alarm-backstop: null
 
 alert_classes:
+  # ── costs (nous-ergon-ops cost_ledger.py, the console Costs page) ──
+  - class: cost_ledger
+    source: cost-ledger
+    severities: [dynamic]
+    intake: bus
+    response: drain-queue
+    # DECLARED dynamic: `error` when a cost source is over 2 days stale, AWS's
+    # own figure disagrees twice in a row, or no graded check for 48h (the
+    # Costs page can no longer be trusted); `warning` otherwise. Resolved per
+    # emission. nous-ergon-ops PR2864, alpha-engine-config-I11792.
+    tier: dynamic
+    chat: critical-only
+    operator_reason: >-
+      Brian 2026-12-10 asked to be flagged when the console Costs page can no
+      longer be trusted (stale cost data, or AWS's own figure disagreeing
+      twice in a row). No automated fix exists: the cause is a dead export,
+      a lost read grant or a real billing discrepancy, each of which needs a
+      person. Each page names the action in its You line.
   # ── executor (crucible-executor) ──
   - class: executor_turnover_tripwire
     source: "alpha-engine/executor/turnover_tripwire.py"
