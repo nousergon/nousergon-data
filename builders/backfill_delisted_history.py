@@ -58,6 +58,8 @@ Usage
     python -m builders.backfill_delisted_history --apply --tickers ABMD,CTXS
 """
 
+# ruff: noqa: ANN001, ANN202
+
 from __future__ import annotations
 
 import argparse
@@ -374,6 +376,7 @@ def _write_audit(s3, bucket: str, summary: dict) -> None:
 
 
 def main() -> int:
+    """Parse CLI args, run the dry-run/apply backfill, and print the JSON summary."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--apply", action="store_true",
