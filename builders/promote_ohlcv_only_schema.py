@@ -284,6 +284,7 @@ def promote_schemas(
 
 
 def main() -> int:
+    """Promote OHLCV-only universe symbols to the full FEATURE schema."""
     parser = argparse.ArgumentParser(
         description="Promote OHLCV-only universe symbols to the full FEATURE schema"
     )
