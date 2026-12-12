@@ -805,6 +805,24 @@ muted_topics:
   alpha-engine-alarm-backstop: null
 
 alert_classes:
+  # ── costs (nous-ergon-ops cost_ledger.py, the console Costs page) ──
+  - class: cost_ledger
+    source: cost-ledger
+    severities: [dynamic]
+    intake: bus
+    response: drain-queue
+    # DECLARED dynamic: `error` when a cost source is over 2 days stale, AWS's
+    # own figure disagrees twice in a row, or no graded check for 48h (the
+    # Costs page can no longer be trusted); `warning` otherwise. Resolved per
+    # emission. nous-ergon-ops PR2864, alpha-engine-config-I11792.
+    tier: dynamic
+    chat: critical-only
+    operator_reason: >-
+      Brian 2026-12-10 asked to be flagged when the console Costs page can no
+      longer be trusted (stale cost data, or AWS's own figure disagreeing
+      twice in a row). No automated fix exists: the cause is a dead export,
+      a lost read grant or a real billing discrepancy, each of which needs a
+      person. Each page names the action in its You line.
   # ── executor (crucible-executor) ──
   - class: executor_turnover_tripwire
     source: "alpha-engine/executor/turnover_tripwire.py"
@@ -2135,6 +2153,23 @@ alert_classes:
     response: drain-queue
     tier: page
     chat: critical
+  # alpha-engine-config-I15911. nous-ergon-ops stage_watch.py publishes
+  # severity=error, source=stage-watch when a stage head has waited past its
+  # alarm window. Tracked-only, no page: the stage lane is being replaced by
+  # the merge queue (alpha-engine-config-I15956), and the wait already has a
+  # promote path. drain-queue records it.
+  - class: stage_watch
+    source: "stage-watch"
+    severities: [error]
+    intake: bus
+    response: drain-queue
+    tier: tracked-only
+    chat: none
+    operator_reason: >-
+      A stage head waiting on main is latency on a lane the merge queue
+      replaces (alpha-engine-config-I15956). The promote path already
+      exists, so this notice does not page. drain-queue owns the record;
+      nothing is waiting on a human to be safe.
   # Gen's release install on the dashboard box (nous-ergon-ops
   # alpha-engine-dashboard/live/infrastructure/bin/emit_gen_release_result.py):
   # the activation switch asks for Gen and activation was refused or rolled back,
@@ -2149,6 +2184,21 @@ alert_classes:
     tier: page
     chat: action
     operator_reason: Gen is down until a release is re-pinned and activates; the fix is a reviewed commit to the release pin.
+  # alpha-engine-config-I15911. Same emitter, the reply class: REPLY_SOURCE
+  # is "gen-reply-failed" and send_page publishes severity=critical. Gen is
+  # still in proof, so this is tracked-only and does not page. Raise it to a
+  # paging chat tier once Gen is live.
+  - class: gen_reply_failed
+    source: "gen-reply-failed"
+    severities: [critical]
+    intake: bus
+    response: drain-queue
+    tier: tracked-only
+    chat: none
+    operator_reason: >-
+      Gen is still in proof, so a reply that failed her check is recorded
+      and does not page. Raise this row to a paging chat tier once Gen is
+      live. drain-queue owns the record until then.
 
   - class: box_health
     source: "box-health"
