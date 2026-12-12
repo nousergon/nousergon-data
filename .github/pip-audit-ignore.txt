@@ -11,3 +11,13 @@
 # known vulnerabilities. This file exists so the ignore-file plumbing in
 # ci.yml has something to read; add entries here if/when pip-audit finds
 # something that can't be safely bumped.
+
+# orjson 3.13.0 is the latest release and no patched version exists. Every
+# edgartools release (SEC filing ingest) requires orjson>=3.11.6, so the
+# advisories cannot be cleared by a bump. Brian accepted them for 14 days on
+# his decision card (2026-12-11 21:10Z); remove these lines the day a patched
+# orjson ships. Accepted 2026-12-11, revisit 2026-12-25.
+PYSEC-2026-4403
+PYSEC-2026-4404
+PYSEC-2026-4405
+PYSEC-2026-4406
