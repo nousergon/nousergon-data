@@ -30,10 +30,10 @@ def _load_module():
 
 dlq_redrive = _load_module()
 
-QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/711398986525/nousergon-overseer-intake"
-DLQ_URL = "https://sqs.us-east-1.amazonaws.com/711398986525/nousergon-overseer-intake-dlq"
-QUEUE_ARN = "arn:aws:sqs:us-east-1:711398986525:nousergon-overseer-intake"
-DLQ_ARN = "arn:aws:sqs:us-east-1:711398986525:nousergon-overseer-intake-dlq"
+QUEUE_URL = "https://example.com/nousergon-overseer-intake"
+DLQ_URL = "https://example.com/nousergon-overseer-intake-dlq"
+QUEUE_ARN = "queue-arn"
+DLQ_ARN = "dlq-arn"
 
 
 def _client_error(op: str, code: str = "SomeError", msg: str = "boom") -> ClientError:
