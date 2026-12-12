@@ -2,17 +2,130 @@ name: CI
 
 permissions: {}
 
+# The suite runs once per change, on the pull request's newest push.
+# Measured 2026-12-12: main has no merge queue (rules on the default branch
+# are deletion, non_fast_forward, and pull_request; the last 50 CI runs are
+# pull_request and push only). `merge_group` stays so a queue entry still
+# gets a real `test` result, and so tests/test_required_checks_merge_group.py
+# keeps holding the required context. Nothing outside this file waits on a
+# CI run of a push to main: deploy workflows trigger on their own push
+# paths, and no workflow_run listener exists. The post-merge re-run was a
+# second full suite of the same commit, so `push` is not a trigger.
+# `notify-main-failure` still pages a red default branch: the nightly
+# schedule and a manual run both have ref refs/heads/main.
+#
+# `pull_request` is unfiltered. The required context is the job id `test`,
+# and a paths filter would leave that context pending on every other PR
+# (config#5941, tests/test_required_checks_merge_group.py). Docs-only
+# changes skip the suite inside the jobs; `test` still runs and succeeds.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   # Explicit types (alpha-engine-config-I11310): behaviour-identical to the bare
   # key, and the shape the fleet's merge-group required-check guard recognises.
   merge_group:
     types: [checks_requested]
+  # 07:15 UTC. GitHub runs schedule on the default branch only. Misses the
+  # :15-past-every-4h pause-check cron and the 06:00 Monday gitleaks cron.
+  schedule:
+    - cron: "15 7 * * *"
+  workflow_dispatch:
+
+# Cancel a superseded pull_request run only. merge_group, schedule, and
+# workflow_dispatch never cancel: cancel-in-progress is false unless the
+# event is pull_request. The group is the ref, so each PR (refs/pull/N/merge),
+# each queue entry, and main are separate lanes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Decides whether this run executes the suite. Always exits 0: a failed
+  # classification runs the suite (fail closed). Docs-only is every changed
+  # path matching prose (*.md, docs/**, rst/adoc, license files) and none of
+  # the markdown the suite itself asserts: features/SCHEMA.md,
+  # sources/SCHEMA.md, and DATA_QUALITY_WINDOWS.md. Those three are contract
+  # inputs of the test job; skipping them would let a stale contract merge.
+  suite-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      run_suite: ${{ steps.decide.outputs.run_suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        id: checkout
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        with:
+          fetch-depth: 1
+      - name: Decide whether to run the suite
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+        run: |
+          set -euo pipefail
+          decide() {
+            echo "run_suite=$1" >> "$GITHUB_OUTPUT"
+            echo "$2"
+          }
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            decide true "full suite: $EVENT_NAME on ${GITHUB_REF}"
+            exit 0
+          fi
+          base=""
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            merge_group) base="$MG_BASE" ;;
+          esac
+          if [ -z "$base" ] || [ "$CHECKOUT_OUTCOME" != "success" ]; then
+            decide true "no diff base (event=$EVENT_NAME checkout=$CHECKOUT_OUTCOME); running the suite"
+            exit 0
+          fi
+          # Drop the checkout credential and fetch the base commit as the
+          # public remote already configured. A fetch or diff failure runs
+          # the suite.
+          url="$(git remote get-url origin)"
+          anon="$(printf '%s\n' "$url" | sed -E 's#^https://[^/@]+@#https://#; s#^https://[^/@:]+:[^@]*@#https://#')"
+          # stderr is discarded: a failed authenticated URL would otherwise
+          # print the checkout credential into the log.
+          if ! git fetch --no-tags --depth=1 "$anon" "$base" >/dev/null 2>&1; then
+            decide true "could not fetch the diff base; running the suite"
+            exit 0
+          fi
+          if ! files="$(git diff --name-only "$base" HEAD)"; then
+            decide true "could not diff; running the suite"
+            exit 0
+          fi
+          if [ -z "$files" ]; then
+            decide true "empty diff; running the suite"
+            exit 0
+          fi
+          docs_only=true
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              features/SCHEMA.md|sources/SCHEMA.md|DATA_QUALITY_WINDOWS.md)
+                docs_only=false
+                break
+                ;;
+              docs/*|*.md|*.markdown|*.mdx|*.rst|*.adoc|*.asciidoc|LICENSE|LICENSE.*|COPYING|COPYING.*|AUTHORS|AUTHORS.*|CONTRIBUTORS|CONTRIBUTORS.*)
+                ;;
+              *)
+                docs_only=false
+                break
+                ;;
+            esac
+          done <<< "$files"
+          if [ "$docs_only" = true ]; then
+            decide false "docs-only change; suite skipped, required check still reports"
+          else
+            decide true "a non-doc path changed; running the suite"
+          fi
+          printf '%s\n' "$files"
+
   # config#2949: nousergon-data-PR936 shipped a `set -u` unbound-variable bug
   # (MAX_RUNTIME_EXPLICIT read outside every assignment path) with fully
   # green CI — the repo's shell-script guards are grep-based wiring tests;
@@ -28,6 +141,8 @@ jobs:
   # error-severity only, so a warning-noise cleanup never gates unrelated PRs;
   # ubuntu-latest ships shellcheck preinstalled, no third-party action needed.
   shellcheck:
+    needs: suite-scope
+    if: always() && !cancelled() && needs.suite-scope.outputs.run_suite != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -63,6 +178,8 @@ jobs:
   # every ssm_log_capture invocation in the step_function*.json definitions
   # against the krepis CLI contract at definition-edit time, before deploy.
   ssm-log-capture-contract-lint:
+    needs: suite-scope
+    if: always() && !cancelled() && needs.suite-scope.outputs.run_suite != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -88,6 +205,8 @@ jobs:
   # "# skip-if-absent-key-impossible" exempts roles whose code only reads keys
   # guaranteed to exist.
   iam-getobject-listbucket-lint:
+    needs: suite-scope
+    if: always() && !cancelled() && needs.suite-scope.outputs.run_suite != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -110,16 +229,33 @@ jobs:
           python3 "$RUNNER_TEMP/hardcoded_env_refs.py" --repo .
 
   test:
+    needs: suite-scope
+    # Always report unless this run was cancelled. A skipped required job
+    # leaves the pull request pending; the docs-only path is a successful
+    # step below, not a skipped job. A cancelled suite-scope (its timeout)
+    # leaves run_suite empty, and the steps below then run the suite.
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
 
     steps:
+      - name: Report the required check without the suite
+        if: needs.suite-scope.outputs.run_suite == 'false'
+        run: |
+          echo "Docs-only change. pytest, pip-audit, and the type check did not run."
+          echo "Required check 'test' reports success so the pull request is not left pending."
+          echo "A non-doc change runs this suite on the newest pull_request push."
+          echo "The nightly schedule runs the full suite on the default branch."
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: needs.suite-scope.outputs.run_suite != 'false'
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        if: needs.suite-scope.outputs.run_suite != 'false'
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: needs.suite-scope.outputs.run_suite != 'false'
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
@@ -144,6 +280,7 @@ jobs:
       # statements, 8,944 missed, 83%). The coverage the step reports is
       # unchanged; only its overhead (~+70% over an uncovered run, 234s) shrinks.
       - name: Run tests
+        if: needs.suite-scope.outputs.run_suite != 'false'
         env:
           COVERAGE_CORE: sysmon
         run: pytest tests/ -n auto --dist loadfile -ra --cov=. --cov-report=term-missing
@@ -155,6 +292,7 @@ jobs:
       # Missing RETURN annotations are not a pyright rule, so ruff's ANN rules run
       # over every source file the PR adds or changes: touch a file, annotate it.
       - name: Type check (basedpyright strict, baseline may only shrink)
+        if: needs.suite-scope.outputs.run_suite != 'false'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -202,6 +340,7 @@ jobs:
       # each in its own interpreter. Guards the deterministic SNS classifier
       # (classify.py) against a mislabeling regression.
       - name: Run changelog lambda tests
+        if: needs.suite-scope.outputs.run_suite != 'false'
         run: |
           python3 infrastructure/lambdas/_shared/test_vocab.py
           python3 infrastructure/lambdas/_shared/test_classify.py
@@ -213,6 +352,7 @@ jobs:
       # pytest/boto3 needed. alpha-engine-config#3189: pins that every
       # box-launching dispatcher has terminate-on-failure coverage.
       - name: Run shared lambda guard tests
+        if: needs.suite-scope.outputs.run_suite != 'false'
         run: |
           python3 infrastructure/lambdas/_shared/test_terminate_coverage.py
 
@@ -233,6 +373,7 @@ jobs:
       # another's stubbed-boto3-in-sys.modules test process. The changelog pair
       # above is intentionally excluded here (zero deps, already covered).
       - name: Run ALL lambda handler tests (glob-derived, per-lambda deps)
+        if: needs.suite-scope.outputs.run_suite != 'false'
         # config#2381: this pre-merge glob and every post-merge deploy.sh gate
         # now delegate to the SAME _shared/run_handler_tests.sh, so the two can
         # never re-drift into the naive no-install form (config#2295). ci passes
@@ -305,6 +446,7 @@ jobs:
           exit $fail
 
       - name: Security audit
+        if: needs.suite-scope.outputs.run_suite != 'false'
         run: |
           pip install pip-audit
           IGNORE_ARGS=()
@@ -320,7 +462,13 @@ jobs:
   # races) stay silent. Reusable workflow + transport in nousergon-lib.
   # See alpha-engine-config#1128.
   notify-main-failure:
-    needs: [test]
+    needs:
+      - suite-scope
+      - shellcheck
+      - ssm-log-capture-contract-lint
+      - iam-getobject-listbucket-lint
+      - test
+      - lint-extras
     if: ${{ always() && github.ref == 'refs/heads/main' && (failure() || (contains(needs.*.result, 'cancelled') && !cancelled())) }}
     uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@62597e550c08c0b7a7fe0af490cb141e344061b3 # main
     secrets: inherit
@@ -338,6 +486,8 @@ jobs:
   # pip before resolving, so CI runs on a pip that normalises correctly and can
   # never reproduce the production resolver. A green resolve is not evidence.
   lint-extras:
+    needs: suite-scope
+    if: always() && !cancelled() && needs.suite-scope.outputs.run_suite != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
