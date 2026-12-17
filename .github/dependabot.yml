@@ -8,7 +8,14 @@
 version: 2
 updates:
   - package-ecosystem: pip
-    directory: "/"
+    directories:
+      - "/"
+      - "/infrastructure/lambdas/eval-judge-spot-dispatcher"
+      - "/infrastructure/lambdas/substrate-health-gate"
+      - "/infrastructure/lambdas/thinktank-spot-dispatcher"
+      - "/infrastructure/lambdas/weekly-freshness-spot-dispatcher"
+      - "/infrastructure/lambdas/weekly-preflight"
+      - "/infrastructure/lambdas/weekly-run-scope"
     schedule:
       interval: weekly
     cooldown:
@@ -43,6 +50,10 @@ updates:
         patterns:
           - "pyarrow"
           - "numpy"
+      krepis:
+        group-by: dependency-name
+        patterns:
+          - "krepis"
       minor-and-patch:
         update-types:
           - minor
