@@ -37,8 +37,12 @@ failure class this framework exists to prevent.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from typing import Any
 
 import pandas as pd
+
+from nousergon_lib.yfinance_quiet import yf_quiet
 
 from migrations._base import (
     Migration,
@@ -103,7 +107,11 @@ _WINDOWS: tuple[int, ...] = (5, 10, 20)
 _SPY_SYMBOL = "SPY"
 
 
-def _load_json_map(s3, bucket: str, key: str) -> dict[str, str]:
+def _load_json_map(
+    s3: Any,  # pyright: ignore[reportExplicitAny]  # injected boto3 client
+    bucket: str,
+    key: str,
+) -> dict[str, str]:
     """Best-effort S3 JSON map load — mirrors features.compute._load_sector_map."""
     import json
 
@@ -115,6 +123,7 @@ def _load_json_map(s3, bucket: str, key: str) -> dict[str, str]:
         return {}
 
 
+@yf_quiet
 def fetch_etf_close_history(
     symbols: list[str], *, period: str = "10y"
 ) -> dict[str, pd.Series]:
@@ -163,7 +172,7 @@ def build_new_columns_fn(
     sub_sector_etf_map: dict[str, str],
     sector_etf_map: dict[str, str],
     etf_close: dict[str, pd.Series],
-):
+) -> Callable[[str, pd.DataFrame], dict[str, pd.Series]]:
     """Return a ``rewrite_symbols_full`` ``new_columns_fn(symbol, df)`` that
     implements the RECOMPUTE backfill policy described in this module's
     docstring. Pure function of its inputs — no I/O — so it is fully unit
@@ -215,7 +224,10 @@ def build_new_columns_fn(
     return _new_columns_fn
 
 
-def _run(lib, meta_lib) -> None:
+def _run(
+    lib: Any,  # pyright: ignore[reportExplicitAny]  # ArcticDB library
+    meta_lib: Any,  # pyright: ignore[reportExplicitAny]  # ArcticDB library
+) -> None:
     import os
 
     import boto3
@@ -277,7 +289,7 @@ def _run(lib, meta_lib) -> None:
     )
 
 
-def _verify(lib) -> None:
+def _verify(lib: Any) -> None:  # pyright: ignore[reportExplicitAny]  # ArcticDB library
     verify_additive(lib, expected_columns=COLUMNS_AFTER)
 
 
