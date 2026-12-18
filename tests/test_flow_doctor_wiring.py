@@ -256,7 +256,10 @@ class TestFlowDoctorYamlSchema:
             cfg = yaml.safe_load(f)
 
         notifiers = cfg["notify"]
-        assert [n for n in notifiers if n["type"] == "telegram"] == [
+        telegram_sinks = [n for n in notifiers if n["type"] == "telegram"]
+        assert len(telegram_sinks) == 1
+        assert telegram_sinks[0]["notify_on"] == ["critical"]
+        assert telegram_sinks == [
             {
                 "type": "telegram",
                 "bot_token": "${TELEGRAM_BOT_TOKEN}",
