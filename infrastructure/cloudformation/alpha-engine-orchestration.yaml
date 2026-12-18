@@ -828,10 +828,13 @@ Resources:
   #
   # The bus itself (and the Overseer intake rule on it) is still provisioned by
   # infrastructure/setup_overseer_intake.sh. Both resources here only REFER to
-  # the bus by name. The pattern is detail-type only, so it covers every
-  # emitter: krepis (`nousergon.krepis`), the SNS forwarder
-  # (`nousergon.sns-forwarder`), the console milestone journal and any later
-  # source that keeps the contract.
+  # the bus by name. The pattern covers every alert emitter on the bus: krepis
+  # (`nousergon.krepis`) and the SNS forwarder (`nousergon.sns-forwarder`) with
+  # detail-type `nousergon.alert.v1`, plus native CloudWatch alarm state changes
+  # (`aws.cloudwatch`, `CloudWatch Alarm State Change`). The forwarder carries
+  # the email alerts that never pass through krepis.alerts.publish: Step
+  # Functions sns:publish states, raw boto3 SNS calls, CloudWatch alarm actions
+  # and AWS Budgets subscribers on the alpha-engine-alerts topic.
   AlertBusArchive:
     Type: AWS::Events::Archive
     Properties:
@@ -841,6 +844,11 @@ Resources:
       EventPattern:
         detail-type:
           - nousergon.alert.v1
+          - CloudWatch Alarm State Change
+        source:
+          - nousergon.krepis
+          - nousergon.sns-forwarder
+          - aws.cloudwatch
       RetentionDays: 90
 
   # Buffering: 60 s / 1 MB. The bus carries ~65 events/day (~1 KB each, 4.8 KB
@@ -876,11 +884,16 @@ Resources:
     Type: AWS::Events::Rule
     Properties:
       Name: nousergon-alert-log
-      Description: Every nousergon.alert.v1 event -> Firehose nousergon-alert-log -> s3 ops/alerts/v1/ (alpha-engine-config-I12323)
+      Description: Every nousergon.alert.v1 alert and CloudWatch alarm state change -> Firehose nousergon-alert-log -> s3 ops/alerts/v1/ (alpha-engine-config-I12323)
       EventBusName: nousergon-alerts
       EventPattern:
         detail-type:
           - nousergon.alert.v1
+          - CloudWatch Alarm State Change
+        source:
+          - nousergon.krepis
+          - nousergon.sns-forwarder
+          - aws.cloudwatch
       State: ENABLED
       Targets:
         - Id: nousergon-alert-log
