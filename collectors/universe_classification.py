@@ -258,6 +258,7 @@ def _put(s3_client, bucket: str, key: str, body: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run universe classification collection from the command line."""
     parser = argparse.ArgumentParser(
         prog="python -m collectors.universe_classification", description=__doc__,
     )
