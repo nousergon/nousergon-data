@@ -380,8 +380,14 @@ _DEFAULT_SUFFIX_MAP_PATH = _REPO_ROOT / "contracts" / "exclusions" / "suffix_nor
 #: The exclusion classes `contracts/exclusions/unpriced_symbols.yaml` may
 #: declare. Closed, same rationale as `NA_TAXONOMY`
 #: (`data_gate/descriptors.py`): a class nobody defined a rendering for is a
-#: new engineering state, not a valid exclusion.
-EXCLUSION_CLASSES = frozenset({"fixed_income_cusip", "unsupported_exchange", "contingent_value_right"})
+#: new engineering state, not a valid exclusion. `non_listed_fund` is a fund
+#: with no exchange listing (e.g. a 401(k) plan-level collective investment
+#: trust) that Metron prices from the broker snapshot (config#1029); it is
+#: declared per symbol only, never by class rule, because no symbol pattern
+#: distinguishes such a fund from a listed one.
+EXCLUSION_CLASSES = frozenset(
+    {"fixed_income_cusip", "unsupported_exchange", "contingent_value_right", "non_listed_fund"}
+)
 
 
 def _cusip_check_digit_ok(symbol: str) -> bool:

@@ -24,7 +24,7 @@
 #   symbol: the RAW denominator symbol as it appears in
 #     metron/holdings_universe.json's `tickers` list (pre-normalization).
 #   class: one of `fixed_income_cusip` | `unsupported_exchange` |
-#     `contingent_value_right`.
+#     `contingent_value_right` | `non_listed_fund`.
 #   reason: why this symbol cannot be priced by the current vendor chain.
 #   owner: who re-examines this exclusion.
 #   re_exam: ISO date — the exclusion is reviewed no later than this date
@@ -106,6 +106,20 @@ exclusions:
       guard to enforce (plan §4.5).
     owner: brian
     re_exam: "2026-12-14"
+
+  # ── Non-listed fund (1) ──────────────────────────────────────────────────
+  # Per-symbol only: no pattern tells a non-listed fund from a listed ticker,
+  # so a class rule here would be a silent wildcard.
+  - symbol: "PAX4"
+    class: non_listed_fund
+    reason: >-
+      No polygon/yfinance data on any slice (closes, history, sectors,
+      fundamentals, earnings) since it entered metron/holdings_universe.json
+      on 2026-12-11; consistent with a non-listed plan-level fund that Metron
+      prices from the broker snapshot (config#1029). Delete this row once the
+      universe drops it (alpha-engine-config-I16363).
+    owner: brian
+    re_exam: "2027-01-18"
 
 # ── Class rules ────────────────────────────────────────────────────────────
 # A per-symbol row above is for a symbol whose reason is particular to it. An
