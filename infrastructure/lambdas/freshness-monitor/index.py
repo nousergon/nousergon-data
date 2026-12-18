@@ -83,9 +83,9 @@ import time
 import urllib.parse
 import urllib.request
 from collections import defaultdict
-from dataclasses import replace as dc_replace
+from dataclasses import Field, replace as dc_replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable, ClassVar, Protocol, cast
 
 import boto3
 import yaml
@@ -579,7 +579,9 @@ def apply_dynamic_severity(
 ) -> tuple[list[ArtifactSpec], set[str]]:
     """Coerce effective severity to ``critical`` for rows whose
     ``critical_while_champion_arm`` names the live champion arm
-    (config-I3086). Returns ``(specs, coerced_ids)``.
+    (config-I3086). Returns ``(specs, coerced_ids)``. The IDs include
+    already-critical rows: they also require the monitor-side champion
+    freshness floor (config-I7226).
 
     Root incident: ``research_free_backfill`` was correctly
     ``severity=warning`` at registration (observational backfill); the
@@ -595,7 +597,7 @@ def apply_dynamic_severity(
     coerced: set[str] = set()
     for spec in specs:
         arms = critical_arms_by_id.get(spec.artifact_id)
-        if arms and spec.severity != "critical" and (read_failed or arm in arms):
+        if arms and (read_failed or arm in arms):
             logger.info(
                 "dynamic severity (config-I3086): %s %s→critical "
                 "(champion_arm=%s%s)",
@@ -607,6 +609,44 @@ def apply_dynamic_severity(
         else:
             out.append(spec)
     return out, coerced
+
+
+class _ChampionFloorResult(Protocol):
+    """The shared CheckResult dataclass surface used by the local override."""
+
+    __dataclass_fields__: ClassVar[dict[str, Field[object]]]
+    reason: str
+    state: str
+    last_modified: datetime | None
+    sla_violated_by_minutes: float
+    canonical_key: str
+
+
+def _apply_champion_floor(
+    result: _ChampionFloorResult, now: datetime,
+) -> _ChampionFloorResult:
+    """Tighten champion feeds locally without changing the shared lib floor.
+
+    Use UTC midnight of the last closed trading day, matching the substrate's
+    date-based floors. Holidays/weekends are resolved by the trading calendar.
+    Preserve stricter library verdicts and non-age states (including probe
+    failures and expected absence); this override can only tighten freshness.
+    The reason records the policy and floor in check_results.json.
+    """
+    closed_day = cast(Callable[[datetime], date], last_closed_trading_day)(now)
+    floor = datetime.combine(closed_day, datetime.min.time(),
+                             tzinfo=timezone.utc)
+    reason = f"{result.reason}; monitor champion floor={floor.isoformat()}"
+    if result.state in ("fresh", "stale") and result.last_modified is not None:
+        late = (floor - result.last_modified).total_seconds() / 60
+        if late > 0:
+            return dc_replace(
+                result,
+                reason=reason,
+                state="stale",
+                sla_violated_by_minutes=max(result.sla_violated_by_minutes, late),
+            )
+    return dc_replace(result, reason=reason)
 
 
 # ── Producer-trigger suppression (alpha-engine-config-I6570) ────────────────
@@ -4714,6 +4754,7 @@ def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
         # it is threaded so there is exactly one way check_freshness is called.
         list_cache=_new_list_cache(),
         run_evidence_prefix_by_id=run_evidence_prefix_by_id,
+        champion_floor_ids=_coerced,
     )
 
     duration_seconds = round(time.time() - started_at, 2)
@@ -4751,6 +4792,7 @@ def _run_probe_pass(
     list_cache: dict | None = None,
     run_evidence_prefix_by_id: dict[str, str] | None = None,
     precomputed_results: dict[str, CheckResult] | None = None,
+    champion_floor_ids: set[str] | None = None,
 ) -> tuple[
     list[tuple[ArtifactSpec, CheckResult]], int, int, int, dict[str, int],
     dict[str, Any],
@@ -4840,6 +4882,9 @@ def _run_probe_pass(
             result, exc = precomputed_results[spec.artifact_id], None
         else:
             result, exc = _check_one(s3_client, spec, now, list_cache=list_cache)
+        # ArtifactSpec comes from the shared library without typing metadata.
+        if spec.artifact_id in (champion_floor_ids or set()):  # pyright: ignore[reportUnknownMemberType]
+            result = _apply_champion_floor(cast(_ChampionFloorResult, result), now)
         if exc is not None:
             per_spec_exceptions += 1
             logger.warning(
@@ -5300,6 +5345,7 @@ def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 
         # config-I6831 — lifts a suppression where the producer RAN.
         run_evidence_prefix_by_id=run_evidence_prefix_by_id,
         precomputed_results=precomputed_results,
+        champion_floor_ids=coerced_ids,
     )
     t_spec_loop_done = time.time()
     owning_by_id = pass_telemetry["owning_by_id"]
