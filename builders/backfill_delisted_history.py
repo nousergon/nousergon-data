@@ -374,6 +374,7 @@ def _write_audit(s3, bucket: str, summary: dict) -> None:
 
 
 def main() -> int:
+    """Run the delisted history backfill CLI."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--apply", action="store_true",
