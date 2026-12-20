@@ -65,3 +65,30 @@ The trading day's bar was fetched ~16:06 ET, about 1.5 hours before the consolid
 - Forward fix: nousergon-data#2191 (merged 2026-10-18) forces --dry-run for every ingest step under RUN_TOKEN=rehearsal-*, and #2250 (merged 2026-10-22) stops the launcher heartbeat. Proven live on rehearsal-2026-10-22-1: RAGIngestion succeeded with the rag/manifest, rag/filing_changes and rag/corpus_freshness latest VersionIds unchanged. This window is the residue those fixes cannot reach.
 - No duplicates and no lost filings: Saturday 2026-10-17's production RAGIngestion found all 15 already held and skipped them, so the corpus holds each filing once. Only max(ingested_at) per doc_type and the per-date counts are affected: the 15 sit in the 2026-10-16 bucket rather than the 2026-10-17 one a production run would have given them.
 - The 15 rows (document id, ticker, doc_type, source, filed_date, chunks): a310ea26-1485-41a8-986b-d549dd08f761 CTAS 10-Q sec_edgar 2026-10-07 23; 4e44ae0d-4d70-418c-992f-5873d0fe1498 TRV 10-Q sec_edgar 2026-10-16 33; fd2c50e5-7b07-4778-a41d-2e4b93d0b209 BX 8-K sec_edgar 2026-10-15 2; ea99f3a0-5d9a-4af0-9e39-ba5540ff1f2f COST 8-K sec_edgar 2026-10-14 2; d86d67bb-241f-47d3-86b9-adeea40d5ff1 CTAS 8-K sec_edgar 2026-10-06 9; e5c966f6-a817-4154-8dc2-f55f4f93ddff CTAS 8-K sec_edgar 2026-09-23 2; c8052fce-9860-4188-ad29-b26012b38f63 IBKR 8-K sec_edgar 2026-10-15 2; 3c200691-6ac8-4bc0-b128-c97c0889f0f6 IONQ 8-K sec_edgar 2026-10-13 6; 295647b7-0fa6-4d94-bd27-fc9ea602e153 JPM 8-K sec_edgar 2026-10-13 4; 263fcf3f-36a0-46dd-8080-433b25ed7cc6 LNTH 8-K sec_edgar 2026-10-14 4; 1016dc33-66eb-4c8b-9d48-5ff1cb676746 RKLB 8-K sec_edgar 2026-10-14 3; 9dc5b366-8f2a-4b72-af8b-a4bec7060064 TRV 8-K sec_edgar 2026-10-16 3; a89ea365-b4b0-4694-a439-ea21afbe8325 VAL 8-K sec_edgar 2026-10-14 8; 7aa5801a-afd8-4bbb-b4ac-2154bece1ed4 NOW 13F sec_13f_bulk 2026-03-31 1; 6e007516-128f-4cdb-926d-36932b71e45f VLTO 13F sec_13f_bulk 2026-03-31 1.
+
+## `index-contributions-latest-json-stale-2026-12`
+
+No decomposition was published for any session after 2026-12-04, so market_data/index_contributions/{index}/latest.json for SPX and NDX names the 2026-12-04 session as the freshest decomposition while later sessions trade. The 2026-12-17 sweep measured it as index_contributions_dated stale with sla_violated_by_minutes=14282 (latest instance NDX/2026-12-04.json, last_modified 2026-12-05T01:57:09Z, age 17883 min) against an episode open since 2026-12-05T01:57Z and escalated from warning after 9 consecutive miss runs.
+
+| | |
+|---|---|
+| **Affected dates** | 2026-12-04 through open |
+| **Artifacts** | `market_data/index_contributions/{index}/{date}.json`<br>`market_data/index_contributions/{index}/latest.json` |
+| **artifacts past SLA in the 2026-12-17T12:03Z sweep** | 20 |
+| **index_contributions artifacts in that 20** | 2 |
+| **index_contributions_dated sla_violated_by_minutes** | 14282 |
+| **latest instance found** | market_data/index_contributions/NDX/2026-12-04.json |
+| **latest instance last_modified** | 2026-12-05T01:57:09+00:00 |
+| **latest instance age at the sweep** | 17883 min |
+| **episode open since** | 2026-12-05T01:57:09+00:00 |
+| **episode age at the sweep** | 77824 min |
+| **consecutive miss runs before escalation** | 9 |
+| **owning_item_lookup** | degraded (lookup_time_budget_exhausted) |
+| **Evidence** | Alert record 73f9804d-f5a1-8172-9ab6-7a598333bd7c in the alert log bucket (ops/alerts/v1/, dt=2026-12-17, nousergon-alert-log-1-2026-12-17-12-03-07-9617f8f2-8de1-43bb-b6f3-afcbbdc8641c), condition freshness_monitor_staleness, lambda_function_name=alpha-engine-freshness-monitor; filed by the Praxis alert intake as alpha-engine-config-I14944 |
+| **Disposition** | `remediation_pending` — ruled by Brian on 2026-12-15 |
+| **Re-exam trigger** | When market_data/index_contributions/{index}/latest.json for BOTH SPX and NDX is re-published naming a session later than 2026-12-04 — by a backfill of the refused sessions or by the next producer run that publishes — so no reader resolves those keys to the 2026-12-04 decomposition any longer. |
+
+- Ruling context: Brian, 2026-12-15 — every alert on this condition is P0 work, fixed at the source. This window records the residue the source fix cannot reach; it does not replace that fix, and it does not close the issue. Only 48h with no record of the condition closes it, and the alert intake does that.
+- Forward fix, NOT made here: the staleness ruler must measure the artifact's freshness over the SLA window (earliest allowed instance through the run date) instead of only the delta from the sweep's own run date, so a producer refusal is graded against the artifact's own SLA and an open episode clears after the producer recovers. That code lives in alpha-engine-config (alpha-engine-config-I14944; registry row nous-ergon-ops:governance/observability.d/alpha-engine-freshness-monitor.yaml).
+- Why the 2026-12-04 payload itself is not a defect: collectors/index_contributions.py publishes a decomposition for whatever session its proxy last traded on at or before the run date, so NDX/2026-12-04.json is an honest decomposition of a session that did trade. The defect is that no later session was published and nothing re-pointed latest.json.
+- A remediation must rewrite the refused dated prefixes AND write a backfilled_at marker beside each rewritten session — a re-derived artifact that is indistinguishable from an original one destroys the reproducibility of every run that read the 2026-12-04 decomposition as the latest.

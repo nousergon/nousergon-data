@@ -259,6 +259,90 @@ WINDOWS: tuple[QualityWindow, ...] = (
             "6e007516-128f-4cdb-926d-36932b71e45f VLTO 13F sec_13f_bulk 2026-03-31 1.",
         ),
     ),
+    QualityWindow(
+        window_id="index-contributions-latest-json-stale-2026-12",
+        artifacts=(
+            "market_data/index_contributions/{index}/{date}.json",
+            "market_data/index_contributions/{index}/latest.json",
+        ),
+        # The first affected date is the session the alert's own evidence
+        # names: the published pointer was produced 2026-12-05T01:57Z and
+        # carried a 2026-12-04 trading_day, so that dated object AND the
+        # mutable latest pointer written in the same put were both stale from
+        # that session onward. An artifact leaves this window only by being
+        # re-published (see the re-exam trigger); the calendar reaching a
+        # later day does not close it.
+        first_affected=date(2026, 12, 4),
+        last_affected=None,
+        defect=(
+            "No decomposition was published for any session after "
+            "2026-12-04, so market_data/index_contributions/{index}/latest.json "
+            "for SPX and NDX names the 2026-12-04 session as the freshest "
+            "decomposition while later sessions trade. The 2026-12-17 sweep "
+            "measured it as index_contributions_dated stale with "
+            "sla_violated_by_minutes=14282 (latest instance "
+            "NDX/2026-12-04.json, last_modified 2026-12-05T01:57:09Z, age "
+            "17883 min) against an episode open since 2026-12-05T01:57Z and "
+            "escalated from warning after 9 consecutive miss runs."
+        ),
+        measured={
+            "artifacts past SLA in the 2026-12-17T12:03Z sweep": "20",
+            "index_contributions artifacts in that 20": "2",
+            "index_contributions_dated sla_violated_by_minutes": "14282",
+            "latest instance found": "market_data/index_contributions/NDX/2026-12-04.json",
+            "latest instance last_modified": "2026-12-05T01:57:09+00:00",
+            "latest instance age at the sweep": "17883 min",
+            "episode open since": "2026-12-05T01:57:09+00:00",
+            "episode age at the sweep": "77824 min",
+            "consecutive miss runs before escalation": "9",
+            "owning_item_lookup": "degraded (lookup_time_budget_exhausted)",
+        },
+        evidence=(
+            "Alert record 73f9804d-f5a1-8172-9ab6-7a598333bd7c in the alert "
+            "log bucket (ops/alerts/v1/, dt=2026-12-17, "
+            "nousergon-alert-log-1-2026-12-17-12-03-07-9617f8f2-8de1-43bb-b6f3-afcbbdc8641c), "
+            "condition freshness_monitor_staleness, "
+            "lambda_function_name=alpha-engine-freshness-monitor; filed by the "
+            "Praxis alert intake as alpha-engine-config-I14944"
+        ),
+        disposition="remediation_pending",
+        ruled_by="Brian",
+        ruled_on=date(2026, 12, 15),
+        reexam_trigger=(
+            "When market_data/index_contributions/{index}/latest.json for "
+            "BOTH SPX and NDX is re-published naming a session later than "
+            "2026-12-04 — by a backfill of the refused sessions or by the "
+            "next producer run that publishes — so no reader resolves those "
+            "keys to the 2026-12-04 decomposition any longer."
+        ),
+        notes=(
+            "Ruling context: Brian, 2026-12-15 — every alert on this condition "
+            "is P0 work, fixed at the source. This window records the residue "
+            "the source fix cannot reach; it does not replace that fix, and it "
+            "does not close the issue. Only 48h with no record of the "
+            "condition closes it, and the alert intake does that.",
+            "Forward fix, NOT made here: the staleness ruler must measure the "
+            "artifact's freshness over the SLA window (earliest allowed "
+            "instance through the run date) instead of only the delta from "
+            "the sweep's own run date, so a producer refusal is graded against "
+            "the artifact's own SLA and an open episode clears after the "
+            "producer recovers. That code lives in alpha-engine-config "
+            "(alpha-engine-config-I14944; registry row "
+            "nous-ergon-ops:governance/observability.d/"
+            "alpha-engine-freshness-monitor.yaml).",
+            "Why the 2026-12-04 payload itself is not a defect: "
+            "collectors/index_contributions.py publishes a decomposition for "
+            "whatever session its proxy last traded on at or before the run "
+            "date, so NDX/2026-12-04.json is an honest decomposition of a "
+            "session that did trade. The defect is that no later session was "
+            "published and nothing re-pointed latest.json.",
+            "A remediation must rewrite the refused dated prefixes AND write a "
+            "backfilled_at marker beside each rewritten session — a re-derived "
+            "artifact that is indistinguishable from an original one destroys "
+            "the reproducibility of every run that read the 2026-12-04 "
+            "decomposition as the latest.",
+        ),
+    ),
 )
 
 

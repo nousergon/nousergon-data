@@ -201,3 +201,51 @@ def test_rag_rehearsal_ingest_timestamp_window_pins_the_ruled_rows():
 
     hits = overlapping("rag/manifest/{date}.json", date(2026, 10, 16), date(2026, 10, 16))
     assert [w.window_id for w in hits] == ["rag-rehearsal-ingest-timestamp-2026-10-16"]
+
+
+def test_index_contributions_stale_window_is_open_ended():
+    """alpha-engine-config-I14944: the freshness_monitor_staleness alert.
+
+    NDX/2026-12-04.json, written 2026-12-05T01:57Z, was the freshest instance
+    in the 2026-12-17 sweep and 14282 minutes past SLA. The window closes when
+    those keys are re-published, NOT when the calendar moves, so
+    ``last_affected`` must stay None — a closing date would tell every
+    consumer that later sessions are sound, which nothing has established.
+    """
+    window = window_by_id("index-contributions-latest-json-stale-2026-12")
+    assert window.disposition == "remediation_pending"
+    assert window.first_affected == date(2026, 12, 4)
+    assert window.last_affected is None
+    assert window.covers(date(2026, 12, 4))
+    assert window.covers(date(2026, 12, 17))
+    assert window.covers(date(2099, 1, 1))
+    assert not window.covers(date(2026, 12, 3))
+    assert "latest.json" in window.reexam_trigger
+
+
+def test_index_contributions_stale_window_covers_both_alerting_keys():
+    """Both key shapes the alert names, from the stale session onward.
+
+    ``index_contributions_dated`` is the dated object; the mutable
+    ``latest.json`` pointer written in the same put is what a reader resolving
+    "the latest decomposition" gets. A consumer reading either over these
+    dates must find the window; another artifact of the same producer must not
+    be claimed by it.
+    """
+    id_ = "index-contributions-latest-json-stale-2026-12"
+    for template in (
+        "market_data/index_contributions/{index}/{date}.json",
+        "market_data/index_contributions/{index}/latest.json",
+    ):
+        hits = overlapping(template, date(2026, 12, 4), date(2026, 12, 31))
+        assert [w.window_id for w in hits] == [id_]
+        assert overlapping(template, date(2026, 11, 1), date(2026, 12, 3)) == ()
+
+    assert (
+        overlapping(
+            "market_data/index_constituents/NDX.json",
+            date(2026, 12, 4),
+            date(2026, 12, 31),
+        )
+        == ()
+    )
