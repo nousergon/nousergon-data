@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Literal, TypedDict
 
 HERE = Path(__file__).parent
 PRODUCTS = [("AmazonEC2", "USE1-BoxUsage:t3.small"), ("AmazonEC2", "USE1-EBS:VolumeUsage.gp3"),
@@ -43,17 +44,27 @@ def rows(n: int = 400) -> list[dict]:
     return out
 
 
-VARIANTS = {
+class WriteOptions(TypedDict, total=False):
+    version: Literal["1.0", "2.4", "2.6"]
+    data_page_version: Literal["1.0", "2.0"]
+    use_dictionary: bool
+    compression: Literal["none", "snappy", "gzip"]
+    use_deprecated_int96_timestamps: bool
+    row_group_size: int
+    data_page_size: int
+
+
+VARIANTS: dict[str, WriteOptions] = {
     # The shape the live export writes (parquet-mr via Spark): v1 pages, dictionary, snappy, INT96.
-    "spark_like": dict(version="1.0", data_page_version="1.0", use_dictionary=True,
-                       compression="snappy", use_deprecated_int96_timestamps=True),
+    "spark_like": WriteOptions(version="1.0", data_page_version="1.0", use_dictionary=True,
+                               compression="snappy", use_deprecated_int96_timestamps=True),
     # parquet-mr's fallback when a dictionary overflows: PLAIN values.
-    "plain_gzip": dict(version="1.0", data_page_version="1.0", use_dictionary=False,
-                       compression="gzip", use_deprecated_int96_timestamps=True),
+    "plain_gzip": WriteOptions(version="1.0", data_page_version="1.0", use_dictionary=False,
+                               compression="gzip", use_deprecated_int96_timestamps=True),
     # Newer writers: v2 data pages, RLE_DICTIONARY, INT64 timestamps, no compression,
     # several row groups and small pages.
-    "v2_int64_multi_rowgroup": dict(version="2.6", data_page_version="2.0", use_dictionary=True,
-                                    compression="none", row_group_size=130, data_page_size=512),
+    "v2_int64_multi_rowgroup": WriteOptions(version="2.6", data_page_version="2.0", use_dictionary=True,
+                                            compression="none", row_group_size=130, data_page_size=512),
 }
 
 
@@ -73,9 +84,7 @@ def main() -> None:
         ("resource_tags_user_system", pa.string()),
     ]))
     for name, kw in VARIANTS.items():
-        kw = dict(kw)
-        rg = kw.pop("row_group_size", None)
-        pq.write_table(table, HERE / f"cur_{name}.parquet", row_group_size=rg, **kw)
+        pq.write_table(table, HERE / f"cur_{name}.parquet", **kw)
 
 
 if __name__ == "__main__":

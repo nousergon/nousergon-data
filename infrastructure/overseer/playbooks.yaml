@@ -823,6 +823,19 @@ alert_classes:
       twice in a row). No automated fix exists: the cause is a dead export,
       a lost read grant or a real billing discrepancy, each of which needs a
       person. Each page names the action in its You line.
+  - class: spend_monitor
+    source: "spend-monitor"
+    severities: [error]
+    intake: bus
+    response: drain-queue
+    # A line is over its budget, or its meter has been unreadable past its
+    # limit. Tracked only while the monitor runs in shadow beside the meters
+    # it replaces; the tier is decided again when it goes live.
+    tier: tracked-only
+    chat: none
+    operator_reason: >-
+      No automated fix exists: spend over its budget is stopped or allowed by a
+      person, and an unreadable meter is a lost key or a changed vendor API.
   # ── executor (crucible-executor) ──
   - class: executor_turnover_tripwire
     source: "alpha-engine/executor/turnover_tripwire.py"
