@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).parent
 PRODUCTS = [("AmazonEC2", "USE1-BoxUsage:t3.small"), ("AmazonEC2", "USE1-EBS:VolumeUsage.gp3"),
@@ -43,7 +44,7 @@ def rows(n: int = 400) -> list[dict]:
     return out
 
 
-VARIANTS = {
+VARIANTS: dict[str, dict[str, Any]] = {
     # The shape the live export writes (parquet-mr via Spark): v1 pages, dictionary, snappy, INT96.
     "spark_like": dict(version="1.0", data_page_version="1.0", use_dictionary=True,
                        compression="snappy", use_deprecated_int96_timestamps=True),
