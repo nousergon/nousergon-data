@@ -1525,6 +1525,31 @@ def test_standalone_comparator_writes_no_live_key(monkeypatch, workload):
     assert "--store s3://alpha-engine-research/data_collection" in cmd
 
 
+def test_dated_alternative_phase_two_writes_the_named_partition(monkeypatch):
+    """alpha-engine-config-I16662: a repair must write the partition D31 reads
+    (`latest_weekly.json`'s date), not the box's default date. The undated key
+    the weekly SF runs stays byte-identical."""
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    resolved, cmd = index._resolve_workload(
+        {"workload": "alternative-phase-two-dated", "trading_day": "2026-12-18"}
+    )
+    assert resolved == "alternative-phase-two-dated"
+    assert cmd == "python weekly_collector.py --phase 2 --date 2026-12-18"
+    assert index._WORKLOADS["alternative-phase-two"] == "python weekly_collector.py --phase 2"
+
+
+@pytest.mark.parametrize("bad_day", [None, "", "2026-13-40", "2026-12-18; rm -rf /"])
+def test_dated_alternative_phase_two_refuses_a_missing_or_bad_date(monkeypatch, bad_day):
+    """Without a valid date the dated key must refuse, never fall back to the
+    box's default date (the partition D31 does not read)."""
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    event = {"workload": "alternative-phase-two-dated"}
+    if bad_day is not None:
+        event["trading_day"] = bad_day
+    with pytest.raises(ValueError):
+        index._resolve_workload(event)
+
+
 # ── alpha-engine-config-I11353: the run log outlives the box ─────────────────
 #
 # The 2026-09-21 shadow-sameday box wrote 1,025,054 bytes to the SSM CloudWatch

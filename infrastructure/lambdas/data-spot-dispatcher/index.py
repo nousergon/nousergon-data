@@ -56,6 +56,7 @@ import logging
 import os
 import re
 import shlex
+import types
 import uuid
 
 import boto3
@@ -673,6 +674,14 @@ _WORKLOADS: dict[str, str] = {
     # `weekly_collector.py --phase 2`, alpha-engine-config-I5759's move off
     # lambda:invoke): unchanged args = unchanged M0 data contract.
     "alternative-phase-two": "python weekly_collector.py --phase 2",
+    # alpha-engine-config-I16662: the SAME phase 2 for an operator-named
+    # partition. The undated key above writes `default_run_date()`'s partition,
+    # which D31 never reads when `latest_weekly.json` names an earlier week, so
+    # a repair needed a laptop. This key writes
+    # market_data/weekly/{trading_day}/alternative/ — pass the date
+    # `market_data/latest_weekly.json` names. Operator-started with
+    # `aws lambda invoke`; the weekly SF keeps the undated key.
+    "alternative-phase-two-dated": "python weekly_collector.py --phase 2 --date {trading_day}",
     # SAME script the v1 SF's RAGIngestion state ran
     # (`infrastructure/spot_rag_ingestion.sh` -> `bash
     # rag/pipelines/run_weekly_ingestion.sh`), now wrapped by
@@ -1084,7 +1093,7 @@ _WORKLOAD_RE = re.compile(r"^[a-z][a-z-]{0,63}$")
 # templating mechanism: adding a workload here means adding its own validated
 # placeholder(s) below, never accepting free-text into the rendered command.
 _WORKLOADS_REQUIRING_TRADING_DAY: frozenset[str] = frozenset(
-    {"shadow-weekday", "shadow-parity", "arctic-parity"}
+    {"shadow-weekday", "shadow-parity", "arctic-parity", "alternative-phase-two-dated"}
 )
 _TRADING_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -1130,7 +1139,7 @@ def _resolve_workload(event: dict) -> tuple[str, str]:
 _MARKET_TZ = "America/New_York"
 
 
-def _trading_day_check(now=None) -> dict:
+def _trading_day_check(now: datetime.datetime | None = None) -> dict:
     """Answer "is today an NYSE trading day?" for the data-collection SFs.
 
     alpha-engine-config-I10739. A standalone EventBridge Scheduler cron cannot
@@ -1176,7 +1185,7 @@ def _trading_day_check(now=None) -> dict:
 # measured and found wanting; the collection ASL routes both to a Fail state.
 
 
-def _predicate():
+def _predicate() -> types.ModuleType:
     """The shared predicate module, imported lazily.
 
     Lazy so the module-import graph the hermetic test gate derives stays free
@@ -1191,11 +1200,11 @@ def _unit_descriptors() -> dict[str, dict]:
     return _predicate().unit_descriptors()
 
 
-def _parse_ts(value, *, where: str):
+def _parse_ts(value: object, *, where: str) -> datetime.datetime:
     return _predicate().parse_ts(value, where=where)
 
 
-def _completion_check(event: dict, s3_client=None) -> dict:
+def _completion_check(event: dict, s3_client: object = None) -> dict:
     s3 = s3_client if s3_client is not None else boto3.client("s3", region_name=REGION)
     return _predicate().completion_check(event, s3_client=s3)
 
@@ -1787,7 +1796,7 @@ def _terminate_instance(instance_id: str) -> None:
         )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda contract
     """Step Function handler — launch the data spot box for one workload.
 
     Two pure-computation actions launch nothing and return before any of the
