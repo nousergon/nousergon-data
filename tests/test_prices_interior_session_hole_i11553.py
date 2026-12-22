@@ -198,16 +198,40 @@ def test_a_hole_beside_a_stock_dividend_takes_its_own_sides_basis(monkeypatch, e
     objects[f"staging/daily_closes/{same_side}.parquet"] = _daily_closes(
         same_side, _close_on(fetched, same_side) / 1.05,
     )
-    objects[f"corporate_actions/scans/{ex_day}.json"] = json.dumps(
-        {"splits": [], "dividends_ex": [],
-         field: [{"ticker": "A", "execution_date": ex_day, "ex_dividend_date": ex_day}]},
-    ).encode()
+    for day in ("2026-09-22", "2026-09-23"):  # every session between the neighbours
+        objects[f"corporate_actions/scans/{day}.json"] = _scan(
+            {field: [{"ticker": "A", "execution_date": ex_day, "ex_dividend_date": ex_day}]} if day == ex_day else {},
+        )
     s3 = _FakeS3(objects)
 
     refreshed, failed, _ = _refresh(monkeypatch, s3, fetched)
 
     assert (refreshed, failed) == (1, [])
     assert _close_on(s3.uploaded[_CACHE_KEY], _HOLE) == pytest.approx(105.0)
+
+
+def _scan(events: dict) -> bytes:
+    return json.dumps({"complete": True, "splits": [], "dividends_ex": [], **events}).encode()
+
+
+def test_a_missing_scan_between_the_neighbours_keeps_the_hole_refused(monkeypatch):
+    """Codex r2 on #2654: a split on the hole's own session, a dividend the next,
+    and only the next session's scan readable (its rolling window lists both).
+    Missing evidence for one session must refuse, never pick a side."""
+    fetched = _fetched()
+    objects = _staging_for(fetched, hole_close=100.0)
+    objects["staging/daily_closes/2026-09-21.parquet"] = _daily_closes(
+        "2026-09-21", _close_on(fetched, "2026-09-21") / 1.05,
+    )
+    objects["corporate_actions/scans/2026-09-23.json"] = _scan({
+        "splits": [{"ticker": "A", "execution_date": _HOLE}],
+        "dividends_ex": [{"ticker": "A", "ex_dividend_date": "2026-09-23"}],
+    })
+    s3 = _FakeS3(objects)
+
+    _refresh(monkeypatch, s3, fetched)
+
+    assert pd.Timestamp(_HOLE) not in s3.uploaded[_CACHE_KEY].index
 
 
 def test_a_long_standing_gap_is_recorded_below_error(monkeypatch, caplog):

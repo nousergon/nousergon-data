@@ -165,7 +165,7 @@ class SessionHoleFiller:
         recent = self._sessions[-HOLE_ALERT_TRADING_DAYS:]
         self._alert_from = recent[0] if recent else expected_last
         self._daily_closes: dict[date, "pd.DataFrame | None"] = {}
-        self._ex_tickers: dict[date, frozenset[str]] = {}
+        self._scans: "dict[date, frozenset[tuple[str, date]] | None]" = {}
         self.filled: dict[str, dict[date, str]] = {}
         self.unfilled: dict[str, dict[date, str]] = {}
 
@@ -313,39 +313,49 @@ class SessionHoleFiller:
                     yield df
                     break
 
-    def _going_ex(self, session: date) -> frozenset[str]:
-        """Cache tickers with a split or cash dividend going ex on ``session``.
-
-        Memoised; an absent or unreadable scan names nothing, so the fill stays
-        refused exactly as before.
+    def _scan_actions(self, session: date) -> "frozenset[tuple[str, date]] | None":
+        """``(cache ticker, ex-date)`` for every split and cash dividend in
+        ``session``'s scan, or None when that scan is absent, unreadable or not
+        marked complete. Memoised. A scan covers a rolling window, so it can name
+        an action dated before its own session.
         """
-        if session not in self._ex_tickers:
-            names: set[str] = set()
+        if session not in self._scans:
             key = CORPORATE_ACTION_SCAN_KEY.format(day=session.isoformat())
+            actions: "frozenset[tuple[str, date]] | None" = None
             try:
                 scan = cast(
-                    "dict[str, list[dict[str, str]]]",
+                    "dict[str, object]",
                     json.loads(self._s3.get_object(Bucket=self._bucket, Key=key)["Body"].read()),
                 )
-                day = session.isoformat()
-                found: set[str] = set()
+                if scan.get("complete") is not True:
+                    raise ValueError("scan not marked complete")
+                found: set[tuple[str, date]] = set()
                 for field, date_field in (("splits", "execution_date"), ("dividends_ex", "ex_dividend_date")):
-                    events = scan.get(field) or []
-                    found |= {str(e.get("ticker")) for e in events if e.get(date_field) == day}
-                names = found  # all or nothing: a half-parsed scan names nobody
-            except Exception as exc:  # noqa: BLE001 - no scan: the hole stays refused, recorded by report()
+                    for e in cast("list[dict[str, str]]", scan.get(field) or []):
+                        found.add((str(e.get("ticker")).replace(".", "-"), date.fromisoformat(str(e.get(date_field)))))
+                actions = frozenset(found)
+            except Exception as exc:  # noqa: BLE001 - no usable scan: the hole stays refused, recorded by report()
                 (logger.info if _is_missing(exc) else logger.warning)(
-                    "price_cache hole fill: corporate-action scan s3://%s/%s unavailable (%s)",
+                    "price_cache hole fill: corporate-action scan s3://%s/%s unusable (%s)",
                     self._bucket, key, type(exc).__name__,
                 )
-            self._ex_tickers[session] = frozenset(n.replace(".", "-") for n in names if n != "None")
-        return self._ex_tickers[session]
+            self._scans[session] = actions
+        return self._scans[session]
 
     def _side_of_action(self, ticker: str, before: date, hole: date, after: date) -> int | None:
         """0 when every corporate action between the neighbours goes ex after the
         hole (the hole shares the earlier neighbour's basis), 1 when every one
-        goes ex on or before it (the later neighbour's basis), else None."""
-        ex = [s for s in self._sessions if before < s <= after and ticker in self._going_ex(s)]
+        goes ex on or before it (the later neighbour's basis), else None.
+
+        Evidence must be complete: every session in ``(before, after]`` needs a
+        usable scan, or the answer is None and the hole stays refused.
+        """
+        ex: set[date] = set()
+        for s in (d for d in self._sessions if before < d <= after):
+            actions = self._scan_actions(s)
+            if actions is None:
+                return None
+            ex |= {d for t, d in actions if t == ticker and before < d <= after}
         if ex and all(e > hole for e in ex):
             return 0
         if ex and all(e <= hole for e in ex):
