@@ -912,6 +912,12 @@ class Execution:
             )["completion"]
             self.completion = out
             return out
+        if name == "SalvageOnFailure":
+            # alpha-engine-config-I16662. These harnesses publish only the
+            # faulted unit, never D01, so the dispatcher's salvage action
+            # (graded in data-spot-dispatcher/test_handler.py) launches nothing
+            # here; the path still pages once and fails.
+            return {"launched": False, "summary": "harness: D01 not published"}
         raise AssertionError(f"task {name} not modelled by this walker")
 
     def run(self) -> str:

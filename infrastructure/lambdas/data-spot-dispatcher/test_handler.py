@@ -2023,3 +2023,67 @@ def test_stub_registry_names_match_the_real_registry():
     real = importlib.import_module("nousergon_lib.env")
     assert getattr(real, "__file__", None), "nousergon_lib.env is a stub here, not the real module"
     assert set(_REGISTRY_ENV_NAMES) <= set(real.environment_names())
+
+
+# ── alpha-engine-config-I16662: salvage after a failed collection ────────────
+
+
+def _completion(ok, findings=(), manifest=None):
+    return {"completion": {"ok": ok, "failure_mode": findings[0]["mode"] if findings else "",
+                           "findings": list(findings), "summary": "s",
+                           "units": [{"manifest": manifest}]}}
+
+
+def _salvage(monkeypatch, d01, d15):
+    """Run the salvage action with D01/D15 graded as given; return (result, launches)."""
+    index = _index(monkeypatch)
+    graded = {"D01": d01, "D15": d15}
+    monkeypatch.setattr(index, "_completion_check",
+                        lambda event, s3_client=None: graded[event["units"][0]])
+    launches = []
+
+    def _handler(event, context):
+        launches.append(event)
+        return {"data_spot": {"launched": True, "instance_id": "i-s"}}
+
+    monkeypatch.setattr(index, "handler", _handler)
+    result = index._salvage_on_failure(
+        {"collection": "weekly", "started_at": _STARTED, "execution_id": "arn:x"}, s3_client=object(),
+    )["salvage"]
+    return result, launches
+
+
+_MISSING = {"mode": "manifest_missing", "unit": "D15", "key": None, "detail": ""}
+_FAILED = {"mode": "run_not_ok", "unit": "D15", "key": None, "detail": ""}
+_D01_KEY = "data_collection/runs/D01/2026-12-18/01MA6WDFT4Z5STAW00425KDASW.json"
+
+
+def test_a_failed_weekly_salvages_alternative_data_for_d01s_trading_day(monkeypatch):
+    """2026-12-05/12-12: phase one failed after D01 published, so D15 never
+    ran. The salvage launches the DATED phase 2 for D01's trading day, the
+    partition latest_weekly.json names."""
+    result, launches = _salvage(monkeypatch, _completion(True, manifest=_D01_KEY), _completion(False, [_MISSING]))
+    assert result["launched"] is True
+    assert launches == [{"workload": "alternative-phase-two-dated", "trading_day": "2026-12-18",
+                         "pipeline_role": "weekly-salvage", "execution_id": "arn:x"}]
+
+
+@pytest.mark.parametrize(
+    "d01, d15",
+    [
+        (_completion(False, [{**_MISSING, "unit": "D01"}]), _completion(False, [_MISSING])),
+        (_completion(True, manifest=_D01_KEY), _completion(False, [_FAILED])),
+        (_completion(True, manifest=_D01_KEY), _completion(True)),
+    ],
+    ids=["constituents-not-published", "d15-ran-and-failed", "d15-ran-ok"],
+)
+def test_salvage_launches_nothing_unless_inputs_passed_and_outputs_never_ran(monkeypatch, d01, d15):
+    result, launches = _salvage(monkeypatch, d01, d15)
+    assert result["launched"] is False and launches == []
+
+
+def test_a_collection_with_no_salvage_launches_nothing(monkeypatch):
+    index = _index(monkeypatch)
+    monkeypatch.setattr(index, "_completion_check", lambda *a, **k: pytest.fail("graded nothing"))
+    result = index.handler({"action": "salvage-on-failure", "collection": "eod"}, None)
+    assert result["salvage"]["launched"] is False

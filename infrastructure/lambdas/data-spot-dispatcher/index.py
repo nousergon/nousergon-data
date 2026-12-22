@@ -58,6 +58,7 @@ import re
 import shlex
 import types
 import uuid
+from typing import NamedTuple, cast
 
 import boto3
 from krepis import alerts
@@ -1209,6 +1210,79 @@ def _completion_check(event: dict, s3_client: object = None) -> dict:
     return _predicate().completion_check(event, s3_client=s3)
 
 
+# alpha-engine-config-I16662: workloads a FAILED collection still runs, keyed
+# by collection. A failed workload stops the ordered Map, so on 2026-12-05 and
+# 12-12 weekly-phase-one's row-loss guard also stopped alternative-phase-two
+# (D15), which reads nothing but the constituents phase 1 had already
+# published (D01: constituents.json and latest_weekly.json). Three missed
+# partitions later D31 had none within its 14-day fallback and there was no
+# order book on 12-22. The salvage runs only when every `requires` unit passed
+# in THIS execution and every `writes` unit never ran in it (a unit that ran
+# and failed already had its own on-demand retry), for the trading day the
+# first `requires` unit's manifest names. The execution still FAILS: the state
+# machine pages the original error after this action returns, so the guard
+# that failed stays failed and the salvage only keeps independent data flowing.
+class _Salvage(NamedTuple):
+    requires: tuple[str, ...]
+    workload: str
+    writes: tuple[str, ...]
+
+
+_SALVAGE_ON_FAILURE: dict[str, _Salvage] = {
+    "weekly": _Salvage(requires=("D01",), workload="alternative-phase-two-dated", writes=("D15",)),
+}
+
+
+def _salvage_on_failure(event: dict[str, object], s3_client: object = None) -> dict[str, dict[str, object]]:
+    """Decide, and if warranted launch, the salvage for a failed collection.
+
+    Returns ``{"salvage": {"launched": bool, "summary": str, ...}}``; a
+    launch adds the dispatcher's own ``data_spot`` result. A launch error
+    RAISES, and the state machine's Catch still pages the original failure.
+    The trading day is the one in the passing ``requires`` manifest's key,
+    ``{run_manifest_prefix}/{trading_day}/{run_id}.json``;
+    :func:`_resolve_workload` refuses anything that is not a calendar date.
+    """
+    collection = str(event.get("collection") or "")
+    policy = _SALVAGE_ON_FAILURE.get(collection)
+    if policy is None:
+        return {"salvage": {"launched": False, "summary": f"no salvage declared for {collection!r}"}}
+    base: dict[str, object] = {"collection": collection, "started_at": event.get("started_at")}
+    inputs = cast(
+        "dict[str, object]",
+        _completion_check({**base, "units": list(policy.requires)}, s3_client=s3_client)["completion"],
+    )
+    if inputs["ok"] is not True:
+        summary = f"not salvaged: {list(policy.requires)} did not pass in this execution. {inputs['summary']}"
+        logger.info("salvage-on-failure %s: %s", collection, summary)
+        return {"salvage": {"launched": False, "summary": summary[:1000]}}
+    outputs = cast(
+        "dict[str, object]",
+        _completion_check({**base, "units": list(policy.writes)}, s3_client=s3_client)["completion"],
+    )
+    findings = cast("list[dict[str, object]]", outputs["findings"])
+    if outputs["ok"] is True or any(f["mode"] != "manifest_missing" for f in findings):
+        summary = f"not salvaged: {list(policy.writes)} already ran in this execution. {outputs['summary']}"
+        logger.info("salvage-on-failure %s: %s", collection, summary)
+        return {"salvage": {"launched": False, "summary": summary[:1000]}}
+    key = str(cast("list[dict[str, object]]", inputs["units"])[0]["manifest"])
+    trading_day = key.rsplit("/", 2)[-2] if key.count("/") >= 2 else ""
+    launch_event: dict[str, object] = {
+        "workload": policy.workload,
+        "trading_day": trading_day,
+        "pipeline_role": f"{collection}-salvage",
+    }
+    if event.get("execution_id"):
+        launch_event["execution_id"] = event["execution_id"]
+    launch = cast("dict[str, object]", handler(launch_event, None)["data_spot"])
+    summary = (
+        f"salvaged: {list(policy.requires)} passed and {list(policy.writes)} never ran, so "
+        f"{policy.workload} was launched for {trading_day} (from {key}); the execution still fails"
+    )
+    logger.warning("salvage-on-failure %s: %s instance=%s", collection, summary, launch.get("instance_id"))
+    return {"salvage": {"launched": launch.get("launched") is True, "summary": summary, "data_spot": launch}}
+
+
 def _bootstrap_spec(
     workload: "str | None" = None,
     *,
@@ -1843,6 +1917,9 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda co
         return _trading_day_check()
     if event.get("action") == "completion-check":
         return _completion_check(event)
+    typed_event = cast("dict[str, object]", event)
+    if typed_event.get("action") == "salvage-on-failure":
+        return _salvage_on_failure(typed_event)
     workload, collector_cmd = _resolve_workload(event)
     force_on_demand = bool(event.get("force_on_demand", False))
 

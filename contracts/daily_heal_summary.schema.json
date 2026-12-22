@@ -22,8 +22,8 @@
       "description": "universe-gap days healed plus chronic-gap tickers healed; the value of the daily_heal_days_healed metric. 0 is a valid, fresh reading."
     },
     "status": {
-      "const": "ok",
-      "description": "Always ok: both sub-heals are best-effort and a blown-up heal raises instead of returning (see the producer's docstring)."
+      "enum": ["ok", "failed"],
+      "description": "ok, or failed when the universe-gap heal tried at least one day and healed none (alpha-engine-config-I16662; the run then exits 1). Both sub-heals are otherwise best-effort, and a blown-up heal raises instead of returning (see the producer's docstring)."
     },
     "collectors": {
       "type": "object",
@@ -35,7 +35,7 @@
           "additionalProperties": true,
           "required": ["status"],
           "properties": {
-            "status": {"enum": ["ok", "skipped", "error"]},
+            "status": {"enum": ["ok", "failed", "skipped", "error"]},
             "error": {"type": "string"},
             "scan_window_td": {"type": "integer", "minimum": 0},
             "max_per_run": {"type": "integer", "minimum": 0},
@@ -71,7 +71,7 @@
               }
             }
           },
-          "if": {"properties": {"status": {"const": "ok"}}},
+          "if": {"properties": {"status": {"enum": ["ok", "failed"]}}},
           "then": {"required": ["healed_days", "errors"]},
           "else": {"required": ["error"]}
         },

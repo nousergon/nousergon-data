@@ -1483,6 +1483,10 @@ class AlternativeLoad(dict):
     short: bool = False
     #: Recorded weekly partition run date, for aging daily earnings counts.
     partition_date: str | None = None
+    #: Days between ``latest_weekly.json``'s date and the prior partition
+    #: actually served, when the load fell back; None when it did not
+    #: (alpha-engine-config-I16662).
+    fallback_age_days: int | None = None
     #: Features in :data:`UNPUBLISHED_FIELD_GRACE` whose producer field NO
     #: loaded payload carries (alpha-engine-config-I13143): the partition
     #: predates the producer, so the column cannot vary yet.
@@ -1581,6 +1585,13 @@ _ALT_METADATA_FILES: frozenset[str] = frozenset({"manifest.json", "scope.json"})
 #: before ``latest_weekly.json``'s date. One missed weekly run is tolerated; a
 #: longer outage still fails the run instead of serving ever-older data.
 _ALT_FALLBACK_MAX_AGE_DAYS = 14
+
+#: Fallback age, in days, at which serving a prior partition pages instead of
+#: warning (alpha-engine-config-I16662). One missed weekly Phase 2 already
+#: reaches it, so the page arrives a week before
+#: :data:`_ALT_FALLBACK_MAX_AGE_DAYS` fails D31 and stops the order book, as it
+#: did on 2026-12-22 after three silent weeks.
+_ALT_FALLBACK_ALERT_AGE_DAYS = 7
 
 
 def _is_iso_date(value: str) -> bool:
@@ -1704,18 +1715,32 @@ def _load_cached_alternative(
                 )
             resolved_date, prefix, keys = prior
             expected = _expected_alternative_count(s3, bucket, prefix)
-            log.warning(
+            fallback_age_days = (
+                datetime.fromisoformat(latest_date).date()
+                - datetime.fromisoformat(resolved_date).date()
+            ).days
+            log.log(
+                logging.ERROR if fallback_age_days >= _ALT_FALLBACK_ALERT_AGE_DAYS else logging.WARNING,
                 "Alternative data: latest_weekly.json points to %s but %s has no "
                 "published alternative payloads (Phase 2 missing or failed); "
-                "falling back to prior weekly partition %s (%d objects).",
+                "falling back to prior weekly partition %s (%d objects, "
+                "fallback_age_days=%d). D31 fails once no partition is within "
+                "%d days. Action: run alternative-phase-two-dated for %s "
+                "(alpha-engine-config-I16662).",
                 latest_date,
                 f"market_data/weekly/{latest_date}/alternative/",
                 resolved_date,
                 len(keys),
+                fallback_age_days,
+                _ALT_FALLBACK_MAX_AGE_DAYS,
+                latest_date,
             )
+        else:
+            fallback_age_days = None
 
         alt_data = AlternativeLoad()
         alt_data.partition_date = resolved_date
+        alt_data.fallback_age_days = fallback_age_days
         unreadable: list[str] = []
         payloads: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny] - raw S3 JSON payloads
         for key in keys:
@@ -1856,6 +1881,8 @@ class FeatureBuild:
     alt_load_short: bool = False
     #: ``AlternativeLoad.unpublished`` (alpha-engine-config-I13143).
     alt_unpublished: tuple[str, ...] = ()
+    #: ``AlternativeLoad.fallback_age_days`` (alpha-engine-config-I16662).
+    alt_fallback_age_days: int | None = None
 
 
 def build_feature_frame(
@@ -2175,6 +2202,7 @@ def build_feature_frame(
         alt_data_missing=tuple(sorted(alt_missing)),
         alt_load_short=bool(getattr(alt_data, "short", False)),
         alt_unpublished=tuple(sorted(getattr(alt_data, "unpublished", ()))),
+        alt_fallback_age_days=getattr(alt_data, "fallback_age_days", None),
     )
 
 
@@ -2469,6 +2497,9 @@ def compute_and_write(
         # alpha-engine-config-I13143: columns the postflight did not grade this
         # run because their producer field is absent from every payload.
         "dead_column_ungraded": sorted(_ungraded),
+        # alpha-engine-config-I16662: how old the alternative partition served
+        # is, in days behind latest_weekly.json, when D31 fell back; else None.
+        "alt_fallback_age_days": build.alt_fallback_age_days,
         "date": date_str,
         "tickers_computed": n_ok,
         "tickers_skipped": n_skip,

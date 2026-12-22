@@ -486,3 +486,26 @@ def test_fallback_refuses_a_prior_partition_older_than_the_age_cap():
 
     with pytest.raises(AlternativeCoverageError, match="within 14 days"):
         _load_cached_alternative(s3, "alpha-engine-research")
+
+
+@pytest.mark.parametrize("prior, age, pages", [("2026-11-28", 7, True), ("2026-12-01", 4, False)])
+def test_a_week_old_fallback_pages_naming_the_dated_rerun(caplog, prior, age, pages):
+    """alpha-engine-config-I16662: on 2026-12-22 D31 had served a fallback
+    partition for three weeks at WARNING before the 14-day cap stopped the
+    order book. A fallback >= 7 days old logs at ERROR (the flow-doctor page)
+    and names the repair; the age is recorded on the load."""
+    s3 = _MultiPartitionS3(
+        latest_date="2026-12-05",
+        partitions={prior: _partition_files(_universe(4)), "2026-12-05": {}},
+    )
+
+    with caplog.at_level("WARNING"):
+        alt = _load_cached_alternative(s3, "alpha-engine-research")
+
+    assert alt.fallback_age_days == age
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    if pages:
+        [record] = errors
+        assert "run alternative-phase-two-dated for 2026-12-05" in record.getMessage()
+    else:
+        assert errors == []
