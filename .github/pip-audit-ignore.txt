@@ -3,7 +3,7 @@
 # No blanket suppression — each accepted advisory is named individually.
 # Format:
 #   # <rationale> — accepted 2026-07-12, revisit <YYYY-MM-DD or "when a fix is released">
-#   <VULN-ID>
+#   <VULN-ID> until=<YYYY-MM-DD>   (the exception stops applying on that date)
 #
 # No entries as of 2026-07-12: `pip-audit` against the fully-resolved
 # requirements.txt (127 packages, including arcticdb and the git-pinned
@@ -17,14 +17,14 @@
 # advisories cannot be cleared by a bump. Brian accepted them for 14 days on
 # his decision card (2026-12-11 21:10Z); remove these lines the day a patched
 # orjson ships. Accepted 2026-12-11, revisit 2026-12-25.
-PYSEC-2026-4403
-PYSEC-2026-4404
-PYSEC-2026-4405
-PYSEC-2026-4406
+PYSEC-2026-4403 until=2026-12-25
+PYSEC-2026-4404 until=2026-12-25
+PYSEC-2026-4405 until=2026-12-25
+PYSEC-2026-4406 until=2026-12-25
 
 # pillow 13.0.0 is the latest release and no patched version exists. It arrives
 # only through voyageai (requirements.txt), and nothing here imports PIL or uses
 # ImageMath. Brian accepted it for 14 days on his decision card
 # (2026-12-22 01:23Z); remove this line the day a patched pillow ships.
 # Accepted 2026-12-22, revisit 2027-01-05.
-CVE-2026-137940
+CVE-2026-137940 until=2027-01-05
