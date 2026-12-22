@@ -1525,6 +1525,17 @@ def test_standalone_comparator_writes_no_live_key(monkeypatch, workload):
     assert "--store s3://alpha-engine-research/data_collection" in cmd
 
 
+def test_dated_arcticdb_rebuild_targets_the_named_week(monkeypatch):
+    """alpha-engine-config-I16662: the repair rebuild must read the named
+    week's constituents, not the box's default date."""
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    resolved, cmd = index._resolve_workload({"workload": "arcticdb-dated", "trading_day": "2026-12-18"})
+    assert resolved == "arcticdb-dated"
+    assert cmd == "python weekly_collector.py --phase 1 --only arcticdb --date 2026-12-18"
+    with pytest.raises(ValueError):
+        index._resolve_workload({"workload": "arcticdb-dated"})
+
+
 def test_dated_alternative_phase_two_writes_the_named_partition(monkeypatch):
     """alpha-engine-config-I16662: a repair must write the partition D31 reads
     (`latest_weekly.json`'s date), not the box's default date. The undated key

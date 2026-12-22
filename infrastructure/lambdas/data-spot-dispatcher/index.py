@@ -683,6 +683,15 @@ _WORKLOADS: dict[str, str] = {
     # `market_data/latest_weekly.json` names. Operator-started with
     # `aws lambda invoke`; the weekly SF keeps the undated key.
     "alternative-phase-two-dated": "python weekly_collector.py --phase 2 --date {trading_day}",
+    # alpha-engine-config-I16662: phase 1's ArcticDB universe rebuild alone,
+    # for an operator-named weekly date. A repair needs it after a weekly whose
+    # rebuild failed (2026-12-22: new constituents missing from ArcticDB), and
+    # without this key it ran on a laptop at about a third of the box's speed.
+    # Same single writer as the weekly rebuild: never start it while another
+    # ArcticDB universe writer (weekly, EOD append, a laptop run) is running.
+    # Operator-started with `aws lambda invoke`; pass the date
+    # `market_data/latest_weekly.json` names.
+    "arcticdb-dated": "python weekly_collector.py --phase 1 --only arcticdb --date {trading_day}",
     # SAME script the v1 SF's RAGIngestion state ran
     # (`infrastructure/spot_rag_ingestion.sh` -> `bash
     # rag/pipelines/run_weekly_ingestion.sh`), now wrapped by
@@ -1094,7 +1103,7 @@ _WORKLOAD_RE = re.compile(r"^[a-z][a-z-]{0,63}$")
 # templating mechanism: adding a workload here means adding its own validated
 # placeholder(s) below, never accepting free-text into the rendered command.
 _WORKLOADS_REQUIRING_TRADING_DAY: frozenset[str] = frozenset(
-    {"shadow-weekday", "shadow-parity", "arctic-parity", "alternative-phase-two-dated"}
+    {"shadow-weekday", "shadow-parity", "arctic-parity", "alternative-phase-two-dated", "arcticdb-dated"}
 )
 _TRADING_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
