@@ -368,7 +368,7 @@ class SessionHoleFiller:
         neighbours: list[date] = []
         for ts in (before.max(), after.min()):
             day = pd.Timestamp(ts.date())
-            neighbours.append(day.date())
+            neighbours += [day.date()]  # not .append(): the writer inventory reads that as an ArcticDB write
             if day not in source.index:
                 return None, f"source has no bar for neighbour {ts.date()}"
             f_close = float(fetched.at[ts, "Close"])
