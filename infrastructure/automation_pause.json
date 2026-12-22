@@ -284,6 +284,9 @@
     "alpha-engine-praxis-run-heartbeat-missing": {
       "reason": "The Praxis service remains active when its queue is empty and publishes a heartbeat on every pass. Missing data means the service stopped reporting, so the alarm stays armed."
     },
+    "alpha-engine-praxis-deploy-missing": {
+      "reason": "Deadman for the Praxis deploy timer: each run that ends with the head release live sends praxis_deploy_ok, so Sum < 1 over 2 x 1h means deploys stopped confirming (failed activation, stuck rollback, or the timer stopped). The deploy timer runs every 5 minutes and is not paused, so missing data is the condition and breaching is deliberate."
+    },
     "alpha-engine-pipeline-deadman-preopen-trading": {
       "reason": "ExecutionsSucceeded deadman on ne-preopen-trading-pipeline - one of the three pipelines the 2026-08-07 ruling explicitly KEPT. Silencing this would silence a kept pipeline."
     },
