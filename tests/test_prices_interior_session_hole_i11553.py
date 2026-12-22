@@ -182,8 +182,12 @@ def test_a_corporate_action_beside_the_hole_is_refused_and_reported(monkeypatch,
     assert "2026-09-22" in errors[0].getMessage()
 
 
-@pytest.mark.parametrize(("ex_day", "same_side"), [("2026-09-23", "2026-09-21"), ("2026-09-22", "2026-09-23")])
-def test_a_hole_beside_a_stock_dividend_takes_its_own_sides_basis(monkeypatch, ex_day, same_side):
+@pytest.mark.parametrize(("ex_day", "same_side", "field"), [
+    ("2026-09-23", "2026-09-21", "splits"),
+    ("2026-09-22", "2026-09-23", "splits"),
+    ("2026-09-23", "2026-09-21", "dividends_ex"),
+])
+def test_a_hole_beside_a_stock_dividend_takes_its_own_sides_basis(monkeypatch, ex_day, same_side, field):
     """alpha-engine-config-I16662: CBSH's 2026-11-30 hole sat next to its 12-01
     5% stock dividend, so the two factors disagreed and the hole was refused
     every night, which stopped the weekly ArcticDB rebuild. With the action
@@ -195,8 +199,8 @@ def test_a_hole_beside_a_stock_dividend_takes_its_own_sides_basis(monkeypatch, e
         same_side, _close_on(fetched, same_side) / 1.05,
     )
     objects[f"corporate_actions/scans/{ex_day}.json"] = json.dumps(
-        {"splits": [{"ticker": "A", "execution_date": ex_day, "split_from": 1, "split_to": 1.05}],
-         "dividends_ex": []},
+        {"splits": [], "dividends_ex": [],
+         field: [{"ticker": "A", "execution_date": ex_day, "ex_dividend_date": ex_day}]},
     ).encode()
     s3 = _FakeS3(objects)
 

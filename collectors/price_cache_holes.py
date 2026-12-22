@@ -328,9 +328,11 @@ class SessionHoleFiller:
                     json.loads(self._s3.get_object(Bucket=self._bucket, Key=key)["Body"].read()),
                 )
                 day = session.isoformat()
+                found: set[str] = set()
                 for field, date_field in (("splits", "execution_date"), ("dividends_ex", "ex_dividend_date")):
                     events = scan.get(field) or []
-                    names |= {str(e.get("ticker")) for e in events if e.get(date_field) == day}
+                    found |= {str(e.get("ticker")) for e in events if e.get(date_field) == day}
+                names = found  # all or nothing: a half-parsed scan names nobody
             except Exception as exc:  # noqa: BLE001 - no scan: the hole stays refused, recorded by report()
                 (logger.info if _is_missing(exc) else logger.warning)(
                     "price_cache hole fill: corporate-action scan s3://%s/%s unavailable (%s)",
@@ -352,7 +354,7 @@ class SessionHoleFiller:
 
     # ── fill ─────────────────────────────────────────────────────────────
     def _rescaled_bar(
-        self, fetched: pd.DataFrame, source: pd.DataFrame, hole: date, ticker: str = "",
+        self, fetched: pd.DataFrame, source: pd.DataFrame, hole: date, ticker: str,
     ) -> "tuple[dict | None, str]":
         """``source``'s bar for ``hole`` on ``fetched``'s basis, or a refusal reason."""
         h = pd.Timestamp(hole)
