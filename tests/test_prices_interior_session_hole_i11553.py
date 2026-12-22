@@ -14,6 +14,7 @@ of 955 symbols. D19's ``staging/daily_closes/2026-09-22.parquet`` held 932.
 from __future__ import annotations
 
 import io
+import json
 import logging
 
 import numpy as np
@@ -179,6 +180,30 @@ def test_a_corporate_action_beside_the_hole_is_refused_and_reported(monkeypatch,
     errors = [r for r in caplog.records if r.levelno == logging.ERROR and "could NOT be filled" in r.getMessage()]
     assert len(errors) == 1, "one aggregated ERROR per run, never silent"
     assert "2026-09-22" in errors[0].getMessage()
+
+
+@pytest.mark.parametrize(("ex_day", "same_side"), [("2026-09-23", "2026-09-21"), ("2026-09-22", "2026-09-23")])
+def test_a_hole_beside_a_stock_dividend_takes_its_own_sides_basis(monkeypatch, ex_day, same_side):
+    """alpha-engine-config-I16662: CBSH's 2026-11-30 hole sat next to its 12-01
+    5% stock dividend, so the two factors disagreed and the hole was refused
+    every night, which stopped the weekly ArcticDB rebuild. With the action
+    in polygon's scan, the hole takes the factor of the neighbour on its side
+    of the ex-date (the other neighbour's factor would be 1.0 here)."""
+    fetched = _fetched()
+    objects = _staging_for(fetched, hole_close=100.0)
+    objects[f"staging/daily_closes/{same_side}.parquet"] = _daily_closes(
+        same_side, _close_on(fetched, same_side) / 1.05,
+    )
+    objects[f"corporate_actions/scans/{ex_day}.json"] = json.dumps(
+        {"splits": [{"ticker": "A", "execution_date": ex_day, "split_from": 1, "split_to": 1.05}],
+         "dividends_ex": []},
+    ).encode()
+    s3 = _FakeS3(objects)
+
+    refreshed, failed, _ = _refresh(monkeypatch, s3, fetched)
+
+    assert (refreshed, failed) == (1, [])
+    assert _close_on(s3.uploaded[_CACHE_KEY], _HOLE) == pytest.approx(105.0)
 
 
 def test_a_long_standing_gap_is_recorded_below_error(monkeypatch, caplog):
