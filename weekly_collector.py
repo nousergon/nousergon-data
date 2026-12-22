@@ -4518,12 +4518,27 @@ def _run_daily_heal(config: _ResultDict, args: argparse.Namespace) -> _ResultDic
 
     results["completed_at"] = datetime.now(timezone.utc).isoformat()
     results["days_healed"] = days_healed
-    # Best-effort mode overall: neither sub-heal raises (see above), so this
-    # always reports "ok" — matching _run_chronic_gap_heal's own "always ok"
-    # semantics. A genuine infrastructure blowup escapes as an uncaught
-    # exception instead (see the fail-loud note in the docstring above), never
-    # as a status="failed" return.
+    # Best-effort per day: neither sub-heal raises (see above), and one bad day
+    # never aborts the rest. A genuine infrastructure blowup escapes as an
+    # uncaught exception instead (see the fail-loud note in the docstring).
+    #
+    # alpha-engine-config-I16662: a heal that TRIED days and healed none of
+    # them is a failed run, not "ok". On 2026-12-22 every day it tried failed
+    # (12-18 on AlternativeCoverageError) and it exited 0 with
+    # universe_days_healed=0, so the outage it exists to repair stayed silent.
+    # The run now reports `failed`: the artifact below says so, D33's manifest
+    # records it, and main() exits 1, so the state machine fails and pages.
+    # A run with nothing to heal, or that healed at least one day, stays ok.
     results["status"] = "ok"
+    ugh = cast("_ResultDict", results["collectors"]["universe_gap_heal"])
+    heal_errors = cast("list[dict[str, str]]", ugh.get("errors") or [])
+    if heal_errors and not ugh.get("healed_days"):
+        ugh["status"] = "failed"
+        results["status"] = "failed"
+        logger.error(
+            "Daily heal FAILED for %s: attempted %d day(s), healed 0. Errors: %s",
+            target_date, len(heal_errors), heal_errors[:5],
+        )
 
     # Heal-summary artifact — the freshness-monitor plane's watch target
     # (I2722 health-plane ruling). Deliberately NOT wrapped in a try/except:

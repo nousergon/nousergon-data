@@ -1007,3 +1007,18 @@ def test_check_live_reads_the_resolved_targets_region(stack, monkeypatch):
     stack.main(["check-live", "--no-publish"])
     assert seen["cloudformation"] == {"region_name": "eu-west-1"}
     assert seen["scheduler"] == {"region_name": "eu-west-1"}
+
+
+def test_a_failed_workload_salvages_and_still_pages_and_fails(stack):
+    """alpha-engine-config-I16662: the Map's failure runs the dispatcher's
+    salvage action, and every exit of it, launch or error, pages the original
+    failure and ends in CollectionFailed. Nothing branches on its result."""
+    asl = json.loads(stack.DEFINITION.read_text(encoding="utf-8"))
+    states = asl["States"]
+    assert states["RunWorkloads"]["Catch"][0]["Next"] == "SalvageOnFailure"
+    salvage = states["SalvageOnFailure"]
+    assert salvage["Parameters"]["Payload"]["action"] == "salvage-on-failure"
+    assert salvage["Next"] == "NotifyFailure"
+    assert [c["Next"] for c in salvage["Catch"]] == ["NotifyFailure"]
+    # The original error, not the salvage's, is what NotifyFailure pages.
+    assert salvage["ResultPath"] != "$.error" and salvage["Catch"][0]["ResultPath"] != "$.error"
