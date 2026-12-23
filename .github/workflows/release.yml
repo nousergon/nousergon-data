@@ -1,0 +1,87 @@
+name: release
+
+# Publishes the wheel and host lock that ci.yml built and tested at a main commit as the immutable
+# GitHub release of that version (nousergon_lib.release_channel). A host installs it by version and
+# lock SHA-256 (nousergon_lib.host_deploy).
+#
+# `publish` runs when CI ends green on a push to main. A re-run verifies a published release and never
+# rebuilds it. `reconcile` runs daily and goes red when the newest main commit older than 2 h has no
+# good release, so a publish that never ran is seen. `gh workflow disable release.yml` stops both;
+# hosts keep the release they pin.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * *"
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    # Two runs that publish one commit at once could lock a release with mixed files, so a job that can
+    # publish must hold this group. Another commit has another version, so another tag.
+    concurrency:
+      group: release-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+      - name: Download the tested candidate and publish or verify its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          python -m venv --upgrade-deps "$RUNNER_TEMP/channel"
+          "$RUNNER_TEMP/channel/bin/pip" install --quiet --group release
+          channel="$RUNNER_TEMP/channel/bin/nousergon-release-channel"
+          artifact=$("$channel" metadata | jq -r .ci_artifact)
+          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir candidate
+          "$channel" publish "$GITHUB_REPOSITORY" "$SHA" candidate
+
+  reconcile:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+      - name: Verify the release of the newest main tip older than 2 h
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python -m venv --upgrade-deps "$RUNNER_TEMP/channel"
+          "$RUNNER_TEMP/channel/bin/pip" install --quiet --group release
+          "$RUNNER_TEMP/channel/bin/nousergon-release-channel" reconcile "$GITHUB_REPOSITORY"
+
+  notify-main-failure:
+    needs: [publish, reconcile]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (failure() || (contains(needs.*.result, 'cancelled') && !cancelled())) }}
+    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@5a434a599a4fba3e6201db43d6453c3ecffbba29 # main
+    secrets: inherit

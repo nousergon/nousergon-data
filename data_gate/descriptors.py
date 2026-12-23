@@ -54,7 +54,9 @@ PIN_KINDS = ("body_schema", "key_template", "in_repo_reader")
 
 _PIN_REQUIRED_FIELDS = ("repo", "path", "pins", "read_site")
 _PIN_ALLOWED_FIELDS = frozenset(_PIN_REQUIRED_FIELDS + ("producer", "note"))
-UNITS_DIR = REPO_ROOT / "registry.d" / "units"
+_CHECKOUT_UNITS = REPO_ROOT / "registry.d" / "units"
+#: The wheel holds the descriptors in this package, through the ``units`` link beside this file.
+UNITS_DIR = _CHECKOUT_UNITS if _CHECKOUT_UNITS.is_dir() else REPO_ROOT / "data_gate" / "units"
 
 #: The nine scored columns of the audit's §3 unit register, in its own order.
 #: One base clause is generated per unit per column, and

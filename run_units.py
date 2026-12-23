@@ -37,12 +37,14 @@ import datetime as dt
 import functools
 import logging
 import os
+import pathlib
 import socket
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
 from nousergon_lib import run_manifest
+from nousergon_lib.run_identity import CODE_SHA_ENV, REAL_SHA_RE
 from nousergon_lib.run_manifest import DEFAULT_MANIFEST_PREFIX, S3ManifestSink
 
 __all__ = [
@@ -77,6 +79,7 @@ __all__ = [
     "resolve_log_location",
     "recorded_entry",
     "resolve_trigger",
+    "running_sha",
     "rows_out_floor_for",
     "truncate_reason",
     "unit_for",
@@ -1183,6 +1186,22 @@ def _unrecorded_ctx(unit_id: str, trading_day: str, trigger: str) -> run_manifes
     )
 
 
+#: The commit an installed release was built from, written by its build (pyproject.toml, setuptools_scm).
+_RELEASE_SHA_FILE = pathlib.Path(__file__).with_name("data_gate") / "code_sha.txt"
+
+
+def running_sha() -> str:
+    """The commit that is running. An installed release reads the one its build wrote down: `git` would answer
+    for whatever repository the process was started in."""
+    installed = _RELEASE_SHA_FILE.is_file() and not (_RELEASE_SHA_FILE.parents[1] / ".git").exists()
+    if CODE_SHA_ENV in os.environ or not installed:
+        return run_manifest.resolve_code_sha()
+    sha = _RELEASE_SHA_FILE.read_text(encoding="utf-8").strip().removeprefix("g")  # as `git describe` writes it
+    if not REAL_SHA_RE.match(sha):
+        raise run_manifest.CodeShaError(f"{_RELEASE_SHA_FILE} does not hold a commit")
+    return sha
+
+
 def recorded_entry(
     unit_id: str,
     body: Callable[[run_manifest.UnitRun], Any],
@@ -1219,7 +1238,7 @@ def recorded_entry(
     """
     if code_sha is None:
         try:
-            code_sha = run_manifest.resolve_code_sha()
+            code_sha = running_sha()
         except run_manifest.CodeShaError as exc:
             # DELIBERATE degrade, per rule 1 in rule 1 of the section header above.
             # (a) Failure mode swallowed: this process cannot measure the commit
