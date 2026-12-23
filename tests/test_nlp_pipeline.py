@@ -304,6 +304,13 @@ class TestEnsureLmMasterDict:
         assert out == p and p.exists()
         s3.download_file.assert_called_once()
 
+    def test_read_only_release_cannot_store_the_dictionary(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("CACHE_DIRECTORY", str(tmp_path))
+        s3 = MagicMock()
+        s3.download_file.side_effect = lambda bucket, key, dest: Path(dest).write_text("Word,Positive\ngood,2009\n")
+        assert ensure_lm_master_dict(s3_client=s3).parent == tmp_path
+        assert load_lm_master_dict()["good"]["positive"]
+
     def test_missing_and_s3_fails_raises(self, tmp_path: Path):
         p = tmp_path / "lm.csv"
         s3 = MagicMock()

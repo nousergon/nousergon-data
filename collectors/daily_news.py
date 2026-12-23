@@ -47,7 +47,7 @@ import json
 import logging
 from datetime import date as Date
 from datetime import datetime, time as _time, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import run_units
 from collectors.nlp.loughran_mcdonald import (
@@ -56,6 +56,13 @@ from collectors.nlp.loughran_mcdonald import (
 )
 from dates import default_run_date, default_session_date
 from validators import expectations
+
+if TYPE_CHECKING:
+    import pandas as pd  # pyright: ignore[reportMissingTypeStubs]
+    from nousergon_lib import run_manifest
+
+    from collectors.news_aggregator_async import AsyncNewsAggregator
+    from collectors.nlp.pipeline import NewsNLPPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +152,7 @@ def assemble_universe(bucket: str, s3_client: Any) -> list[str]:
     return universe
 
 
-def _build_aggregator():
+def _build_aggregator() -> AsyncNewsAggregator:
     """Construct the default multi-source ASYNC aggregator.
 
     Uses :class:`AsyncNewsAggregator` (concurrent fan-in + per-vendor rate
@@ -178,7 +185,7 @@ def _build_aggregator():
     )
 
 
-def _build_nlp_pipeline():
+def _build_nlp_pipeline() -> NewsNLPPipeline:
     """Construct the default rule-based NLP pipeline (no LLM)."""
     from collectors.nlp.loughran_mcdonald import LoughranMcDonaldScorer
     from collectors.nlp.pipeline import NewsNLPPipeline
@@ -198,7 +205,7 @@ def collect(
     dry_run: bool = False,
     require_digest: bool = False,
     s3_client: Any = None,
-) -> dict:
+) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny] -- as _body returns it
     """Pull daily news for the held + tracked universe and write the daily
     aggregates parquet (``data/news_aggregates_daily/``).
 
@@ -209,8 +216,8 @@ def collect(
 
     ``require_digest`` PROMOTES the digest to a hard requirement of THIS run:
     when set, a digest that failed to build/write or that is empty makes
-    ``collect`` return an ``error`` status (so ``main`` exits non-zero). The
-    standalone box runner passes this so ``daily-news.service`` fails — and
+    ``collect`` return an ``error`` status (so ``main`` exits non-zero). So does
+    an empty universe. The standalone box runner passes this so ``daily-news.service`` fails — and
     the ``Requires=`` coupling blocks the morning-signal pod — rather than
     letting a soft-failed/empty digest feed a degraded episode. The SF path
     leaves it ``False``, preserving the digest's fail-soft posture there.
@@ -253,7 +260,8 @@ def collect(
     universe = assemble_universe(bucket, s3_client)
     if not universe:
         logger.warning("[daily_news] empty universe — skipping news pull")
-        return {"status": "skipped", "reason": "empty_universe", "tickers": 0}
+        # Both slices log and return empty when they can't be read, so this is a fault, on any day.
+        return {"status": "error" if require_digest else "skipped", "reason": "empty_universe", "tickers": 0}
 
     # ── Ensure the LM sentiment dict is present (self-heal from S3) ──────────
     # A missing dict makes the scorer silently return all-zero sentiment; rather
@@ -536,7 +544,7 @@ def collect(
     }
 
 
-def read_daily_news(*, bucket: str = DEFAULT_BUCKET, s3_client: Any = None):
+def read_daily_news(*, bucket: str = DEFAULT_BUCKET, s3_client: Any = None) -> pd.DataFrame:
     """Consumer-side read of the latest daily news aggregates (via the
     ``latest.json`` sidecar). Returns an empty canonical-schema DataFrame when
     no daily artifact exists yet."""
@@ -551,7 +559,7 @@ def read_daily_news(*, bucket: str = DEFAULT_BUCKET, s3_client: Any = None):
     )
 
 
-def _record_run(ctx, bucket: str, result: dict) -> None:
+def _record_run(ctx: run_manifest.UnitRun, bucket: str, result: dict[str, Any]) -> None:  # pyright: ignore[reportExplicitAny] -- as above
     """Record what this D36 run read and published, with measured row counts.
 
     Every published key the collector NAMES in its own result dict is recorded
@@ -639,7 +647,7 @@ def main() -> int:
     # (`data_collection_plan_260914.md` §2 row 7; alpha-engine-config-I10810).
     # The systemd timer (daily-news.timer, 04:00 PT) is the scheduled path; an
     # operator running this by hand exports $NE_DATA_TRIGGER to say so.
-    def _body(run_ctx) -> dict:
+    def _body(run_ctx: run_manifest.UnitRun) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny] -- counts and keys of mixed type
         result = collect(
             args.bucket,
             run_date=args.date,
