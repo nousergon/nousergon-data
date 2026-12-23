@@ -125,6 +125,15 @@ def test_collect_skips_on_empty_universe():
     assert out["tickers"] == 0
 
 
+def test_unreadable_holdings_and_scope_read_as_a_healthy_news_run(monkeypatch):
+    """Both slices log and return empty when S3 refuses them, so the monitored run must exit 1."""
+    s3 = MagicMock()
+    s3.get_object.side_effect = s3.list_objects_v2.side_effect = PermissionError("denied")
+    monkeypatch.setattr("boto3.client", lambda *_, **__: s3)
+    monkeypatch.setattr("sys.argv", ["daily_news", "--require-digest", "--dry-run"])
+    assert daily_news.main() == 1
+
+
 def _fake_aggregator():
     # AsyncNewsAggregator.fetch is a coroutine — collect() drives it via
     # anyio.run, so the fetch seam must be awaitable.

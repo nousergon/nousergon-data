@@ -18,6 +18,8 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+# Written by the wheel's build (pyproject.toml, setuptools_scm).
+data_gate/code_sha.txt
 
 # Environment
 .env

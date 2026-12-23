@@ -40,8 +40,10 @@ from __future__ import annotations
 
 import csv
 import logging
+import os
 import re
 from pathlib import Path
+from typing import Any
 
 from collectors.nlp.protocols import SentimentScore
 
@@ -58,9 +60,12 @@ class LmDictUnavailable(RuntimeError):
 # ── Lexicon I/O ────────────────────────────────────────────────────────
 
 
-_DEFAULT_LM_PATH = (
-    Path(__file__).parent / "data" / "lm_master_dict.csv"
-)
+def _default_lm_path() -> Path:
+    """In the cache directory that systemd's ``CacheDirectory=`` names, because an
+    installed release is read-only; in a checkout, beside this module."""
+    cache = os.environ.get("CACHE_DIRECTORY")
+    return (Path(cache) if cache else Path(__file__).parent / "data") / "lm_master_dict.csv"
+
 
 # Durable fallback source for the dict (the upstream Notre Dame Google-Drive
 # URL rotates and 404s — see L4575). We mirror the canonical CSV into our own
@@ -72,7 +77,7 @@ _S3_DICT_KEY = "reference/nlp/lm_master_dict.csv"
 def ensure_lm_master_dict(
     path: Path | None = None,
     *,
-    s3_client=None,
+    s3_client: Any = None,  # pyright: ignore[reportExplicitAny] -- boto3 has no typed client protocol.
     bucket: str = _S3_DICT_BUCKET,
     key: str = _S3_DICT_KEY,
 ) -> Path:
@@ -84,7 +89,7 @@ def ensure_lm_master_dict(
     sentiment. Self-heals any host (trading box, Saturday spot) that never
     ran the install script.
     """
-    path = path or _DEFAULT_LM_PATH
+    path = path or _default_lm_path()
     if path.exists() and path.stat().st_size > 0:
         return path
     try:
@@ -136,7 +141,7 @@ def load_lm_master_dict(
     fall back to a stub or fail loud per their own policy. Production
     deploy must run ``scripts/download_lm_dict.py`` once.
     """
-    path = path or _DEFAULT_LM_PATH
+    path = path or _default_lm_path()
     if not path.exists():
         logger.warning(
             "[loughran_mcdonald] master dict not found at %s — pipeline "
