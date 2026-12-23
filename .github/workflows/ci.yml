@@ -368,7 +368,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
-          name: ${{ steps.candidate.outputs.artifact }}-${{ github.run_attempt }}
+          name: ${{ steps.candidate.outputs.artifact }}
+          overwrite: true  # A second attempt of this job. One that re-runs only other jobs keeps the first's.
           path: |
             dist/${{ steps.candidate.outputs.wheel }}
             dist/${{ steps.candidate.outputs.manifest }}

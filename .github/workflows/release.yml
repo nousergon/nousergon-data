@@ -48,7 +48,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
           CI_RUN: ${{ github.event.workflow_run.id }}
-          CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SHA"
@@ -56,7 +55,7 @@ jobs:
           "$RUNNER_TEMP/channel/bin/pip" install --quiet --group release
           channel="$RUNNER_TEMP/channel/bin/nousergon-release-channel"
           artifact=$("$channel" metadata | jq -r .ci_artifact)
-          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact-$CI_ATTEMPT" --dir candidate
+          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir candidate
           "$channel" publish "$GITHUB_REPOSITORY" "$SHA" candidate
 
   reconcile:

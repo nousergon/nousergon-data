@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from nousergon_lib import run_manifest
-from nousergon_lib.run_identity import REAL_SHA_RE
+from nousergon_lib.run_identity import CODE_SHA_ENV, REAL_SHA_RE
 from nousergon_lib.run_manifest import DEFAULT_MANIFEST_PREFIX, S3ManifestSink
 
 __all__ = [
@@ -1191,15 +1191,15 @@ _RELEASE_SHA_FILE = pathlib.Path(__file__).with_name("data_gate") / "code_sha.tx
 
 
 def running_sha() -> str:
-    """The commit that is running. An installed release has no checkout to ask, so its build wrote it down."""
-    try:
+    """The commit that is running. An installed release reads the one its build wrote down: `git` would answer
+    for whatever repository the process was started in."""
+    installed = _RELEASE_SHA_FILE.is_file() and not (_RELEASE_SHA_FILE.parents[1] / ".git").exists()
+    if CODE_SHA_ENV in os.environ or not installed:
         return run_manifest.resolve_code_sha()
-    except run_manifest.CodeShaError:
-        stated = _RELEASE_SHA_FILE.read_text(encoding="utf-8") if _RELEASE_SHA_FILE.is_file() else ""
-        sha = stated.strip().removeprefix("g")  # as `git describe` writes it
-        if not REAL_SHA_RE.match(sha):
-            raise
-        return sha
+    sha = _RELEASE_SHA_FILE.read_text(encoding="utf-8").strip().removeprefix("g")  # as `git describe` writes it
+    if not REAL_SHA_RE.match(sha):
+        raise run_manifest.CodeShaError(f"{_RELEASE_SHA_FILE} does not hold a commit")
+    return sha
 
 
 def recorded_entry(
