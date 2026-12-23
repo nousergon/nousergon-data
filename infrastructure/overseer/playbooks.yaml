@@ -2166,6 +2166,19 @@ alert_classes:
     response: drain-queue
     tier: page
     chat: critical
+  # Praxis now sends one source per alert condition,
+  # "sweep-producer-failure:<condition>", so the sorter can route each
+  # condition on its own. Same severities, intake, response, tier and chat as
+  # the exact row above; its own class id because class ids are unique. The
+  # exact row goes once no publisher sends the bare source.
+  - class: sweep_producer_failure_condition
+    migration_issue: nousergon-data-I2605
+    source: "sweep-producer-failure:*"
+    severities: [critical]
+    intake: bus
+    response: drain-queue
+    tier: page
+    chat: critical
   # alpha-engine-config-I15911. nous-ergon-ops stage_watch.py publishes
   # severity=error, source=stage-watch when a stage head has waited past its
   # alarm window. Tracked-only, no page: the stage lane is being replaced by
