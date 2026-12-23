@@ -160,6 +160,7 @@ import subprocess
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 MANIFEST = Path(__file__).parent.resolve() / "automation_pause.json"
 
@@ -436,11 +437,25 @@ def _aws(args: list[str]) -> tuple[int, str, str]:
 OPENTOFU_MARK = "Declared in OpenTofu."
 
 
+class _LiveTrigger(TypedDict):
+    surface: str
+    name: str
+    state: str | None
+    opentofu: NotRequired[bool]
+
+
+class _AlarmRow(TypedDict):
+    n: str
+    e: bool
+    b: NotRequired[str | None]
+    d: NotRequired[str | None]
+
+
 def _in_opentofu(description: str | None) -> bool:
     return (description or "").endswith(OPENTOFU_MARK)
 
 
-def _live_triggers() -> list[dict]:
+def _live_triggers() -> list[_LiveTrigger]:
     """Every EventBridge rule (default bus) and Scheduler schedule live in the
     account — the enumeration ``trigger_coverage_findings()`` grades for
     completeness, as opposed to ``_live_state()``'s per-name lookup for the
@@ -456,7 +471,7 @@ def _live_triggers() -> list[dict]:
     list — a permissions error or a truncated read must never be indistinguishable
     from "the account holds exactly this many triggers".
     """
-    out: list[dict] = []
+    out: list[_LiveTrigger] = []
     for surface, cmd, key in (
         ("events", ["events", "list-rules"], "Rules"),
         ("scheduler", ["scheduler", "list-schedules"], "Schedules"),
@@ -491,7 +506,7 @@ def _live_triggers() -> list[dict]:
 
 
 def trigger_coverage_findings(manifest: dict | None = None,
-                               triggers: list[dict] | None = None) -> list[dict]:
+                               triggers: list[_LiveTrigger] | None = None) -> list[dict[str, str]]:
     """Is every live ENABLED trigger CLASSIFIED — not merely every declared one?
 
     The trigger-side mirror of ``alarm_coverage_findings()``. ``check()``'s
@@ -668,7 +683,8 @@ def _live_alarm_actions() -> dict[str, dict[str, bool]]:
         if rc != 0:
             raise RuntimeError(f"aws cloudwatch describe-alarms: {err}")
         page = json.loads(out or "{}")
-        for row in page.get("a") or []:
+        rows: list[_AlarmRow] = page.get("a") or []
+        for row in rows:
             alarms[row["n"]] = {
                 "enabled": bool(row["e"]),
                 "breaching": row.get("b") == "breaching",
