@@ -1157,7 +1157,12 @@ def test_only_the_opentofu_mark_excuses_an_undeclared_alarm_or_rule(module, monk
              {"Name": "mentions-rule", "State": "ENABLED", "Description": other},
              {"Name": "bare-rule", "State": "ENABLED"}]
     answers = {"describe-alarms": {"a": alarms}, "list-rules": {"Rules": rules}, "list-schedules": {}}
-    monkeypatch.setattr(module, "_aws", lambda args: (0, json.dumps(answers[args[1]]), ""))
+
+    def fake_aws(args):
+        assert args[1] != "describe-alarms" or "d: AlarmDescription" in " ".join(args)
+        return 0, json.dumps(answers[args[1]]), ""
+
+    monkeypatch.setattr(module, "_aws", fake_aws)
     found = {(f["trigger"], f["kind"]) for f in module.alarm_coverage_findings() + module.trigger_coverage_findings()
              if f["kind"] != "armed-missing-in-aws"}
     assert found == {("muted", "alarm-undeclared-silence"), ("mentions", "alarm-undeclared"),

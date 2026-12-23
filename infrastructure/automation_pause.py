@@ -431,7 +431,8 @@ def _aws(args: list[str]) -> tuple[int, str, str]:
 #: OpenTofu writes this sentence at the end of the description of every alarm and
 #: rule it declares, and compares both with AWS every day, so they need no second
 #: entry in the manifest. Read from the description because the list calls below
-#: already return it; a tag needs another permission and a call per resource.
+#: already return it; a tag needs another permission and a call per resource. A
+#: Scheduler schedule's list row has no description, so it still needs an entry.
 OPENTOFU_MARK = "Declared in OpenTofu."
 
 
@@ -504,7 +505,8 @@ def trigger_coverage_findings(manifest: dict | None = None,
     classified by nousergon-data-PR1635) — nothing would have found a third.
     This closes that: the population is derived from live AWS
     (``_live_triggers()``), never from either block, so a name nobody listed
-    is a finding by construction instead of an omission nobody sees.
+    or declared in OpenTofu (``OPENTOFU_MARK``) is a finding by construction
+    instead of an omission nobody sees.
 
     SCOPE (alpha-engine-config-I9959, made explicit — see
     ``AWS_MANAGED_TRIGGER_PREFIX``): every live EventBridge rule and Scheduler
@@ -1260,9 +1262,9 @@ def main() -> int:
             print("  ✓ every kept trigger exists live and is ENABLED")
             print("  ✓ every declared alarm's ActionsEnabled matches its current justification")
             print("  ✓ every breaching alarm live in CloudWatch is declared in one block "
-                  "or the other")
+                  "or the other, or in OpenTofu")
             print("  ✓ every live ENABLED trigger in the account is declared paused or "
-                  "kept, or is out of scope")
+                  "kept or in OpenTofu, or is out of scope")
             print("  ✓ every paused trigger declares its owning issue, re-exam date "
                   "and release condition")
         for f in findings:
