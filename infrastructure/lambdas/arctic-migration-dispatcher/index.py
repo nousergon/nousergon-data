@@ -131,8 +131,6 @@ IAM_PROFILE = os.environ.get(
 VOLUME_SIZE_GB = int(os.environ.get("ARCTIC_MIGRATION_VOLUME_SIZE_GB", "60"))
 
 MIGRATION_REPO = os.environ.get("ARCTIC_MIGRATION_REPO", "nousergon/nousergon-data")
-CONFIG_REPO = os.environ.get("ARCTIC_MIGRATION_CONFIG_REPO", "nousergon/alpha-engine-config")
-CONFIG_BRANCH = os.environ.get("ARCTIC_MIGRATION_CONFIG_BRANCH", "main")
 GH_PAT_SSM = os.environ.get(
     "ARCTIC_MIGRATION_GH_PAT_SSM", "/alpha-engine/saturday_sf_watch/github_pat"
 )
@@ -251,7 +249,7 @@ def _read_completion_marker(
 
 
 def _schedule_defer_check(
-    fields: dict, generation: int, context,
+    fields: dict, generation: int, context: object,
 ) -> tuple[str | None, str]:
     """Create a ONE-SHOT EventBridge Scheduler schedule that re-invokes this
     same Lambda with ``defer_generation=generation`` after
@@ -342,7 +340,7 @@ def _schedule_defer_check(
 # ---- Deferred-invocation handler (called by the one-shot schedule) ---------
 
 
-def _handle_deferred(fields: dict, defer_generation: int, context) -> dict:
+def _handle_deferred(fields: dict, defer_generation: int, context: object) -> dict[str, object]:
     """Handle a deferred re-invoke: read the completion marker and decide
     whether to launch a fresh box (mutex likely cleared), defer again, or
     escalate to P1 on exhaustion.
@@ -603,7 +601,7 @@ def _publish_lane_start(instance_id: str, market: str, head: int) -> None:
         logger.warning("could not publish the arctic-migration start row", exc_info=True)
 
 
-def handler(event: dict, context) -> dict:
+def handler(event: dict, context: object) -> dict[str, object]:
     """Synchronous handler invoked once per push to nousergon-data main that
     touches migrations/** (`.github/workflows/run-arctic-migrations.yml`'s
     `lambda invoke --invocation-type RequestResponse`). ``event`` carries
