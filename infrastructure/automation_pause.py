@@ -58,7 +58,8 @@ still be justified and must match live state. It is graded for COMPLETENESS by
 ``TreatMissingData=breaching`` can latch ALARM from silence alone, so each one
 must be classified into exactly one of the two blocks — silenced because a
 trigger is paused, or armed because it watches something genuinely running. An
-alarm in NEITHER block is an ``alarm-undeclared`` finding, so a new one cannot be
+alarm in NEITHER block, and not marked as declared in OpenTofu (``OPENTOFU_MARK``),
+is an ``alarm-undeclared`` finding, so a new one cannot be
 born unclassified; an ``armed_alarms`` entry whose live actions are disabled is
 ``armed-but-silenced``, so a detector cannot be muted by hand with no
 declaration saying why. This exists because the original ``paused_alarms`` list
@@ -427,6 +428,17 @@ def _aws(args: list[str]) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
 
 
+#: OpenTofu writes this sentence at the end of the description of every alarm and
+#: rule it declares, and compares both with AWS every day, so they need no second
+#: entry in the manifest. Read from the description because the list calls below
+#: already return it; a tag needs another permission and a call per resource.
+OPENTOFU_MARK = "Declared in OpenTofu."
+
+
+def _in_opentofu(description: str | None) -> bool:
+    return (description or "").endswith(OPENTOFU_MARK)
+
+
 def _live_triggers() -> list[dict]:
     """Every EventBridge rule (default bus) and Scheduler schedule live in the
     account — the enumeration ``trigger_coverage_findings()`` grades for
@@ -469,7 +481,8 @@ def _live_triggers() -> list[dict]:
                     group = row.get("GroupName") or DEFAULT_SCHEDULE_GROUP
                     if group != DEFAULT_SCHEDULE_GROUP:
                         name = f"{group}/{name}"
-                out.append({"surface": surface, "name": name, "state": row.get("State")})
+                out.append({"surface": surface, "name": name, "state": row.get("State"),
+                            "opentofu": _in_opentofu(row.get("Description"))})
             token = page.get("NextToken")
             if not token:
                 break
@@ -521,7 +534,7 @@ def trigger_coverage_findings(manifest: dict | None = None,
             continue
         if state != "ENABLED":
             continue
-        if name in declared:
+        if name in declared or t.get("opentofu"):
             continue
         out.append({
             "trigger": name, "surface": surface, "kind": "trigger-undeclared",
@@ -618,7 +631,7 @@ def _alarm_actions_enabled(name: str) -> bool | None:
 
 
 def _live_alarm_actions() -> dict[str, dict[str, bool]]:
-    """``{alarm name: {"enabled": ActionsEnabled, "breaching": bool}}`` for EVERY live alarm.
+    """``{alarm name: {"enabled", "breaching", "opentofu"}}``, all bool, for EVERY live alarm.
 
     One enumeration, two populations, because the manifest is graded against
     both and two independent scans of the same account can disagree with each
@@ -644,7 +657,7 @@ def _live_alarm_actions() -> dict[str, dict[str, bool]]:
             "cloudwatch", "describe-alarms", "--max-items", "100",
             "--query",
             "{a: MetricAlarms[].{n: AlarmName, e: ActionsEnabled, "
-            "b: TreatMissingData}, t: NextToken}",
+            "b: TreatMissingData, d: AlarmDescription}, t: NextToken}",
             "--output", "json",
         ]
         if token:
@@ -657,25 +670,11 @@ def _live_alarm_actions() -> dict[str, dict[str, bool]]:
             alarms[row["n"]] = {
                 "enabled": bool(row["e"]),
                 "breaching": row.get("b") == "breaching",
+                "opentofu": _in_opentofu(row.get("d")),
             }
         token = page.get("t")
         if not token:
             return alarms
-
-
-def _live_breaching_alarms() -> dict[str, bool]:
-    """``{alarm name: ActionsEnabled}`` for every live alarm that latches on silence."""
-    return {n: v["enabled"] for n, v in _live_alarm_actions().items() if v["breaching"]}
-
-
-def _live_silenced_alarms() -> set[str]:
-    """Every live alarm whose actions are OFF, regardless of missing-data treatment.
-
-    The population `alarm_coverage_findings()` grades for DECLARATION. A muted
-    alarm is indistinguishable from a healthy one on every surface, so the
-    question "is this mute declared" is asked of all of them.
-    """
-    return {n for n, v in _live_alarm_actions().items() if not v["enabled"]}
 
 
 def _set_alarm_actions(name: str, enabled: bool) -> None:
@@ -1011,8 +1010,8 @@ def alarm_coverage_findings() -> list[dict]:
 
     ``alarm_findings()`` above grades the entries that exist. This grades the
     ones that do not: any live alarm with ``TreatMissingData=breaching`` in
-    neither ``paused_alarms`` nor ``armed_alarms``, and any ``armed_alarms``
-    entry that has been silenced or has vanished. Without this, the manifest can
+    neither ``paused_alarms`` nor ``armed_alarms`` and not declared in OpenTofu
+    (``OPENTOFU_MARK``), and any ``armed_alarms`` entry that has been silenced or has vanished. Without this, the manifest can
     only ever be as complete as whatever was firing on the day someone wrote it.
     """
     out: list[dict] = []
@@ -1022,7 +1021,11 @@ def alarm_coverage_findings() -> list[dict]:
     # operator runs the delete it is still live (and still muted); afterwards
     # it is gone. Both states are the declaration holding, not a finding.
     declared_retired = retired_alarm_names()
-    live = _live_breaching_alarms()
+    live_all = _live_alarm_actions()
+    live = {n: v["enabled"] for n, v in live_all.items() if v["breaching"]}
+    silenced = {n for n, v in live_all.items() if not v["enabled"]}
+    # A mute is still a finding on these: only the classification is skipped.
+    in_opentofu = {n for n, v in live_all.items() if v.get("opentofu")}
 
     # ── an UNDECLARED mute, of any alarm (alpha-engine-config-I8047) ────────
     #
@@ -1035,7 +1038,7 @@ def alarm_coverage_findings() -> list[dict]:
     # they never been declared. Codifying those fourteen as declared,
     # self-expiring suppressions is only half the ruling; this is the half that
     # must not weaken, because a mute nobody declared is still the defect.
-    for name in sorted(_live_silenced_alarms() - declared_paused - declared_armed
+    for name in sorted(silenced - declared_paused - declared_armed
                        - declared_retired):
         out.append({
             "trigger": name, "surface": "cloudwatch", "kind": "alarm-undeclared-silence",
@@ -1050,7 +1053,8 @@ def alarm_coverage_findings() -> list[dict]:
             ),
         })
 
-    for name in sorted(set(live) - declared_paused - declared_armed - declared_retired):
+    for name in sorted(set(live) - declared_paused - declared_armed - declared_retired
+                       - in_opentofu):
         out.append({
             "trigger": name, "surface": "cloudwatch", "kind": "alarm-undeclared",
             "detail": (
