@@ -52,11 +52,13 @@ gap-fill that carries the same hole.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import math
 from collections import Counter
+from collections.abc import Iterator
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 
@@ -64,6 +66,11 @@ logger = logging.getLogger(__name__)
 
 #: D19's per-session EOD snapshot (``collectors/daily_closes.py``), indexed by ticker.
 DAILY_CLOSES_PREFIX = "staging/daily_closes/"
+
+#: The persisted polygon corporate-action scan for a session
+#: (``corporate_actions.scan_manifest.KEY_TEMPLATE``): splits and cash dividends
+#: going ex on it. Read only when a hole's two basis factors disagree.
+CORPORATE_ACTION_SCAN_KEY = "corporate_actions/scans/{day}.json"
 
 #: Max relative disagreement between the basis factor measured on the session
 #: before the hole and the one after it. Wider than the vendor-vs-polygon noise
@@ -116,7 +123,7 @@ def _is_missing(exc: Exception) -> bool:
     return code in {"NoSuchKey", "404"} or type(exc).__name__.lstrip("_") == "NoSuchKey"
 
 
-def _index_dates(index) -> list[date]:
+def _index_dates(index: pd.Index) -> list[date]:
     idx = pd.to_datetime(pd.Index(index))
     if getattr(idx, "tz", None) is not None:
         idx = idx.tz_convert("UTC").tz_localize(None)
@@ -139,7 +146,7 @@ class SessionHoleFiller:
         expected_last: date,
         cache_keys: "Any" = None,
         skip: "frozenset[str] | set[str]" = frozenset(),
-    ):
+    ) -> None:
         self._s3 = s3
         self._bucket = bucket
         self._cache_keys = cache_keys  # ticker -> [candidate price-cache keys]
@@ -158,11 +165,12 @@ class SessionHoleFiller:
         recent = self._sessions[-HOLE_ALERT_TRADING_DAYS:]
         self._alert_from = recent[0] if recent else expected_last
         self._daily_closes: dict[date, "pd.DataFrame | None"] = {}
+        self._scans: "dict[date, frozenset[tuple[str, date]] | None]" = {}
         self.filled: dict[str, dict[date, str]] = {}
         self.unfilled: dict[str, dict[date, str]] = {}
 
     # ── detection ────────────────────────────────────────────────────────
-    def holes(self, index) -> list[date]:
+    def holes(self, index: pd.Index) -> list[date]:
         """NYSE sessions strictly inside ``index``'s span that it does not carry."""
         dates = _index_dates(index)
         if len(dates) < 2 or not self._sessions:
@@ -262,7 +270,7 @@ class SessionHoleFiller:
                 return df
         return None
 
-    def _cached_frames(self, ticker: str):
+    def _cached_frames(self, ticker: str) -> Iterator[pd.DataFrame]:
         """Every cache parquet a filled bar may be carried forward from, in order.
 
         First :meth:`_cached_bars` (the current root's copy under a shadow
@@ -305,9 +313,58 @@ class SessionHoleFiller:
                     yield df
                     break
 
+    def _scan_actions(self, session: date) -> "frozenset[tuple[str, date]] | None":
+        """``(cache ticker, ex-date)`` for every split and cash dividend in
+        ``session``'s scan, or None when that scan is absent, unreadable or not
+        marked complete. Memoised. A scan covers a rolling window, so it can name
+        an action dated before its own session.
+        """
+        if session not in self._scans:
+            key = CORPORATE_ACTION_SCAN_KEY.format(day=session.isoformat())
+            actions: "frozenset[tuple[str, date]] | None" = None
+            try:
+                scan = cast(
+                    "dict[str, object]",
+                    json.loads(self._s3.get_object(Bucket=self._bucket, Key=key)["Body"].read()),
+                )
+                if scan.get("complete") is not True:
+                    raise ValueError("scan not marked complete")
+                found: set[tuple[str, date]] = set()
+                for field, date_field in (("splits", "execution_date"), ("dividends_ex", "ex_dividend_date")):
+                    for e in cast("list[dict[str, str]]", scan.get(field) or []):
+                        found.add((str(e.get("ticker")).replace(".", "-"), date.fromisoformat(str(e.get(date_field)))))
+                actions = frozenset(found)
+            except Exception as exc:  # noqa: BLE001 - no usable scan: the hole stays refused, recorded by report()
+                (logger.info if _is_missing(exc) else logger.warning)(
+                    "price_cache hole fill: corporate-action scan s3://%s/%s unusable (%s)",
+                    self._bucket, key, type(exc).__name__,
+                )
+            self._scans[session] = actions
+        return self._scans[session]
+
+    def _side_of_action(self, ticker: str, before: date, hole: date, after: date) -> int | None:
+        """0 when every corporate action between the neighbours goes ex after the
+        hole (the hole shares the earlier neighbour's basis), 1 when every one
+        goes ex on or before it (the later neighbour's basis), else None.
+
+        Evidence must be complete: every session in ``(before, after]`` needs a
+        usable scan, or the answer is None and the hole stays refused.
+        """
+        ex: set[date] = set()
+        for s in (d for d in self._sessions if before < d <= after):
+            actions = self._scan_actions(s)
+            if actions is None:
+                return None
+            ex |= {d for t, d in actions if t == ticker and before < d <= after}
+        if ex and all(e > hole for e in ex):
+            return 0
+        if ex and all(e <= hole for e in ex):
+            return 1
+        return None
+
     # ── fill ─────────────────────────────────────────────────────────────
     def _rescaled_bar(
-        self, fetched: pd.DataFrame, source: pd.DataFrame, hole: date,
+        self, fetched: pd.DataFrame, source: pd.DataFrame, hole: date, ticker: str,
     ) -> "tuple[dict | None, str]":
         """``source``'s bar for ``hole`` on ``fetched``'s basis, or a refusal reason."""
         h = pd.Timestamp(hole)
@@ -318,8 +375,10 @@ class SessionHoleFiller:
         before = fetched.index[fetched.index < h]
         after = fetched.index[fetched.index > h]
         factors: list[float] = []
+        neighbours: list[date] = []
         for ts in (before.max(), after.min()):
             day = pd.Timestamp(ts.date())
+            neighbours += [day.date()]  # not .append(): the writer inventory reads that as an ArcticDB write
             if day not in source.index:
                 return None, f"source has no bar for neighbour {ts.date()}"
             f_close = float(fetched.at[ts, "Close"])
@@ -327,12 +386,20 @@ class SessionHoleFiller:
             if not (math.isfinite(f_close) and math.isfinite(s_close)) or f_close <= 0 or s_close <= 0:
                 return None, f"unusable close on neighbour {ts.date()}"
             factors += [f_close / s_close]
-        if abs(factors[0] / factors[1] - 1.0) > HOLE_FILL_FACTOR_AGREEMENT:
-            return None, (
-                f"basis factors disagree around the hole ({factors[0]:.6f} vs "
-                f"{factors[1]:.6f}) — a corporate action adjacent to it"
-            )
-        k = (factors[0] + factors[1]) / 2.0
+        if abs(factors[0] / factors[1] - 1.0) <= HOLE_FILL_FACTOR_AGREEMENT:
+            k = (factors[0] + factors[1]) / 2.0
+        else:
+            # A split or dividend between the neighbours moves the basis on one
+            # side only: the hole takes the factor of the neighbour on its own
+            # side of the ex-date (alpha-engine-config-I16662, CBSH 2026-11-30
+            # next to its 2026-12-01 5% stock dividend).
+            side = self._side_of_action(ticker, neighbours[0], hole, neighbours[1])
+            if side is None:
+                return None, (
+                    f"basis factors disagree around the hole ({factors[0]:.6f} vs "
+                    f"{factors[1]:.6f}) — a corporate action adjacent to it"
+                )
+            k = factors[side]
         bar = source.loc[h]
         close = float(bar.get("Close", float("nan")))
         if not math.isfinite(close) or close <= 0:
@@ -374,7 +441,7 @@ class SessionHoleFiller:
         # Lazily, and stopping as soon as nothing is pending: a hole the D19
         # file filled costs no cache read, and a hole the current cache filled
         # costs no earlier-root read (``pending`` is read at each resume).
-        def _sources():
+        def _sources() -> Iterator[tuple[str, pd.DataFrame | None]]:
             yield "daily_closes", self._staging_bars(ticker, sorted(sessions_needed))
             if not pending:
                 return
@@ -396,7 +463,7 @@ class SessionHoleFiller:
                 continue
             still: list[date] = []
             for h in pending:
-                row, why = self._rescaled_bar(fetched, source, h)
+                row, why = self._rescaled_bar(fetched, source, h, ticker)
                 if row is None:
                     reasons[h] = f"{name}: {why}"
                     still += [h]

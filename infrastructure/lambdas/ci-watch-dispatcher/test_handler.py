@@ -794,3 +794,18 @@ def test_dispatch_run_id_export_is_shell_safe_and_optional(monkeypatch):
     command = index._bootstrap_command(*args, dispatch_run_id="ledger/it's-safe.json")
     assert "export OVERSEER_DISPATCH_RUN_ID='ledger/it'\"'\"'s-safe.json'" in command
     assert "export OVERSEER_DISPATCH_RUN_ID=''" in index._bootstrap_command(*args)
+
+
+def test_handler_threads_dispatch_run_id_from_payload(monkeypatch):
+    index = _load(monkeypatch)
+    seen = {}
+
+    def _fake_launch(*args, **kwargs):
+        seen.update(kwargs)
+        return {"launched": True}
+
+    monkeypatch.setattr(index, "_launch_ci_watch_spot", _fake_launch)
+    index.handler({"is_drill": "true", "dispatch_run_id": "ledger/k.json"}, None)
+    assert seen["dispatch_run_id"] == "ledger/k.json"
+    index.handler({"is_drill": "true"}, None)
+    assert seen["dispatch_run_id"] == ""

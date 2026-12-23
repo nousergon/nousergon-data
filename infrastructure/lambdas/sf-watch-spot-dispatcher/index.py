@@ -262,6 +262,13 @@ _MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # unchanged. Same shell-safe anchored allowlist discipline as every field
 # above: the value is interpolated into the bootstrap command.
 V2_WEEKLY_PIPELINE = "crucible-v2-weekly"
+# alpha-engine-config-I15802 — a crucible v2 TRADING fault (book late or
+# missing, session failed, held or restarted, reconcile or serve failed) is not
+# a Step Function either. The crucible-v2 dispatcher wakes this playbook for it
+# from the alert the trading box sent, under the same contract as the weekly
+# arc: named by a 32-hex dispatch id, never by an execution ARN.
+V2_TRADING_PIPELINE = "crucible-v2-trading"
+V2_PIPELINES = frozenset({V2_WEEKLY_PIPELINE, V2_TRADING_PIPELINE})
 _DISPATCH_ID_RE = re.compile(r"^[0-9a-f]{8,64}(-r[0-9]{1,2})?$")
 # Matches nothing a caller can send: `_optional` returns "" for an absent
 # field and refuses any present one as malformed.
@@ -305,7 +312,7 @@ def _resolve_event_fields(event: dict[str, Any]) -> dict[str, Any]:  # pyright: 
         run_date = f"{DRILL_RUN_DATE_PREFIX}{datetime.now(timezone.utc):%Y-%m-%d}"
     else:
         run_date = _require(event, "run_date", _RUN_DATE_RE)
-    if pipeline_name == V2_WEEKLY_PIPELINE:
+    if pipeline_name in V2_PIPELINES:
         # No execution ARN exists for this failure, so one in the event is a
         # caller wiring bug, not extra context — refuse it rather than export a
         # value the charter would try to read as a Step Function.
@@ -773,7 +780,7 @@ def _reevaluate_after_defer(fields: dict) -> dict | None:
     A crucible v2 weekly arc (alpha-engine-config-I13712) has no state
     machine to re-check, so it always proceeds: the box's charter reads the
     arc's own manifest first and stands down when the arc already reads ok."""
-    if fields["pipeline_name"] == V2_WEEKLY_PIPELINE:
+    if fields["pipeline_name"] in V2_PIPELINES:
         return None
     state_machine_arn = fields["state_machine_arn"] or _state_machine_arn_from_execution(
         fields["execution_arn"]

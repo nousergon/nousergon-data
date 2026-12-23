@@ -356,9 +356,10 @@ def test_default_paths_resolve_to_the_committed_contract_files():
     assert expectations.default_suffix_map_path().exists()
 
 
-def test_the_committed_exclusions_file_loads_and_has_eight_entries():
+def test_the_committed_exclusions_file_loads_and_has_nine_entries():
     exclusions = expectations.load_exclusions()
-    assert len(exclusions) == 8
+    assert len(exclusions) == 9
+    assert exclusions["PAX4"]["class"] == "non_listed_fund"
     assert exclusions["1299"]["class"] == "unsupported_exchange"
     assert exclusions["912810UJ5"]["class"] == "fixed_income_cusip"
 

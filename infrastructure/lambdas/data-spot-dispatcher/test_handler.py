@@ -1525,6 +1525,42 @@ def test_standalone_comparator_writes_no_live_key(monkeypatch, workload):
     assert "--store s3://alpha-engine-research/data_collection" in cmd
 
 
+def test_dated_arcticdb_rebuild_targets_the_named_week(monkeypatch):
+    """alpha-engine-config-I16662: the repair rebuild must read the named
+    week's constituents, not the box's default date."""
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    resolved, cmd = index._resolve_workload({"workload": "arcticdb-dated", "trading_day": "2026-12-18"})
+    assert resolved == "arcticdb-dated"
+    assert cmd == "python weekly_collector.py --phase 1 --only arcticdb --date 2026-12-18"
+    with pytest.raises(ValueError):
+        index._resolve_workload({"workload": "arcticdb-dated"})
+
+
+def test_dated_alternative_phase_two_writes_the_named_partition(monkeypatch):
+    """alpha-engine-config-I16662: a repair must write the partition D31 reads
+    (`latest_weekly.json`'s date), not the box's default date. The undated key
+    the weekly SF runs stays byte-identical."""
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    resolved, cmd = index._resolve_workload(
+        {"workload": "alternative-phase-two-dated", "trading_day": "2026-12-18"}
+    )
+    assert resolved == "alternative-phase-two-dated"
+    assert cmd == "python weekly_collector.py --phase 2 --date 2026-12-18"
+    assert index._WORKLOADS["alternative-phase-two"] == "python weekly_collector.py --phase 2"
+
+
+@pytest.mark.parametrize("bad_day", [None, "", "2026-13-40", "2026-12-18; rm -rf /"])
+def test_dated_alternative_phase_two_refuses_a_missing_or_bad_date(monkeypatch, bad_day):
+    """Without a valid date the dated key must refuse, never fall back to the
+    box's default date (the partition D31 does not read)."""
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    event = {"workload": "alternative-phase-two-dated"}
+    if bad_day is not None:
+        event["trading_day"] = bad_day
+    with pytest.raises(ValueError):
+        index._resolve_workload(event)
+
+
 # ── alpha-engine-config-I11353: the run log outlives the box ─────────────────
 #
 # The 2026-09-21 shadow-sameday box wrote 1,025,054 bytes to the SSM CloudWatch
@@ -1998,3 +2034,67 @@ def test_stub_registry_names_match_the_real_registry():
     real = importlib.import_module("nousergon_lib.env")
     assert getattr(real, "__file__", None), "nousergon_lib.env is a stub here, not the real module"
     assert set(_REGISTRY_ENV_NAMES) <= set(real.environment_names())
+
+
+# ── alpha-engine-config-I16662: salvage after a failed collection ────────────
+
+
+def _completion(ok, findings=(), manifest=None):
+    return {"completion": {"ok": ok, "failure_mode": findings[0]["mode"] if findings else "",
+                           "findings": list(findings), "summary": "s",
+                           "units": [{"manifest": manifest}]}}
+
+
+def _salvage(monkeypatch, d01, d15):
+    """Run the salvage action with D01/D15 graded as given; return (result, launches)."""
+    index = _index(monkeypatch)
+    graded = {"D01": d01, "D15": d15}
+    monkeypatch.setattr(index, "_completion_check",
+                        lambda event, s3_client=None: graded[event["units"][0]])
+    launches = []
+
+    def _handler(event, context):
+        launches.append(event)
+        return {"data_spot": {"launched": True, "instance_id": "i-s"}}
+
+    monkeypatch.setattr(index, "handler", _handler)
+    result = index._salvage_on_failure(
+        {"collection": "weekly", "started_at": _STARTED, "execution_id": "arn:x"}, s3_client=object(),
+    )["salvage"]
+    return result, launches
+
+
+_MISSING = {"mode": "manifest_missing", "unit": "D15", "key": None, "detail": ""}
+_FAILED = {"mode": "run_not_ok", "unit": "D15", "key": None, "detail": ""}
+_D01_KEY = "data_collection/runs/D01/2026-12-18/01MA6WDFT4Z5STAW00425KDASW.json"
+
+
+def test_a_failed_weekly_salvages_alternative_data_for_d01s_trading_day(monkeypatch):
+    """2026-12-05/12-12: phase one failed after D01 published, so D15 never
+    ran. The salvage launches the DATED phase 2 for D01's trading day, the
+    partition latest_weekly.json names."""
+    result, launches = _salvage(monkeypatch, _completion(True, manifest=_D01_KEY), _completion(False, [_MISSING]))
+    assert result["launched"] is True
+    assert launches == [{"workload": "alternative-phase-two-dated", "trading_day": "2026-12-18",
+                         "pipeline_role": "weekly-salvage", "execution_id": "arn:x"}]
+
+
+@pytest.mark.parametrize(
+    "d01, d15",
+    [
+        (_completion(False, [{**_MISSING, "unit": "D01"}]), _completion(False, [_MISSING])),
+        (_completion(True, manifest=_D01_KEY), _completion(False, [_FAILED])),
+        (_completion(True, manifest=_D01_KEY), _completion(True)),
+    ],
+    ids=["constituents-not-published", "d15-ran-and-failed", "d15-ran-ok"],
+)
+def test_salvage_launches_nothing_unless_inputs_passed_and_outputs_never_ran(monkeypatch, d01, d15):
+    result, launches = _salvage(monkeypatch, d01, d15)
+    assert result["launched"] is False and launches == []
+
+
+def test_a_collection_with_no_salvage_launches_nothing(monkeypatch):
+    index = _index(monkeypatch)
+    monkeypatch.setattr(index, "_completion_check", lambda *a, **k: pytest.fail("graded nothing"))
+    result = index.handler({"action": "salvage-on-failure", "collection": "eod"}, None)
+    assert result["salvage"]["launched"] is False

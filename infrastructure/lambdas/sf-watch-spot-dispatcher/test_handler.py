@@ -1279,6 +1279,61 @@ def test_a_v2_weekly_defer_carries_the_dispatch_id_forward(monkeypatch):
     assert payload["execution_arn"] == ""
 
 
+# ── alpha-engine-config-I15802: a crucible v2 trading fault wakes the same fixer ──
+
+
+def _v2_trading_event(**overrides):
+    # The 12-09 late start: the market-open notice said the book was missing.
+    return _v2_event(**{
+        "pipeline_name": "crucible-v2-trading",
+        "cadence_slug": "crucible_trading",
+        "run_date": "2026-12-09",
+        "failed_state": "book-missing",
+        "cause": "book-missing: *Market OPEN — v2 trading day 2026-12-09 (Wed)*",
+        "failed_state_detail": "❌ No order book for 2026-12-08",
+        "watch_log_key": "consolidated/crucible_trading_sf_watch/2026-12-09.json",
+        **overrides,
+    })
+
+
+def test_a_v2_trading_fault_launches_named_by_its_dispatch_id(monkeypatch):
+    calls = {}
+
+    def _launch(types_, subnets, **kw):
+        calls["extra_tags"] = kw.get("extra_tags")
+        return "i-v2t"
+
+    idx = _load(monkeypatch, launch_impl=_launch, env={"SF_WATCH_DISPATCH_ENABLED": "true"})
+    out = idx.handler(_v2_trading_event(), None)
+    assert out["launched"] is True, out
+    cmd = idx._test_ssm.sent[0]["Parameters"]["commands"][0]
+    assert 'export SF_PIPELINE="crucible-v2-trading"' in cmd
+    assert 'export SF_CADENCE_SLUG="crucible_trading"' in cmd
+    assert f'export SF_DISPATCH_ID="{_V2_DISPATCH_ID}"' in cmd
+    assert 'export SF_EXECUTION_ARN=""' in cmd
+    assert calls["extra_tags"]["sf-watch-pipeline"] == "crucible-v2-trading"
+
+
+@pytest.mark.parametrize("field", ["execution_arn", "state_machine_arn"])
+def test_a_v2_trading_event_carrying_an_arn_is_refused(monkeypatch, field):
+    idx = _load(monkeypatch, env={"SF_WATCH_DISPATCH_ENABLED": "true"})
+    out = idx.handler(_v2_trading_event(**{field: "any-value-at-all"}), None)
+    assert out["launched"] is False and out["reason"] == "invalid_event"
+
+
+def test_a_v2_trading_event_without_a_dispatch_id_is_refused(monkeypatch):
+    idx = _load(monkeypatch, env={"SF_WATCH_DISPATCH_ENABLED": "true"})
+    out = idx.handler(_v2_trading_event(dispatch_id=""), None)
+    assert out["launched"] is False and out["reason"] == "invalid_event"
+
+
+def test_a_deferred_v2_trading_relaunch_never_asks_step_functions(monkeypatch):
+    idx = _load(monkeypatch, env={"SF_WATCH_DISPATCH_ENABLED": "true"})
+    out = idx.handler(_v2_trading_event(defer_generation=1), _FakeContext())
+    assert out["launched"] is True, out
+    assert idx._test_sfn.calls == []
+
+
 def test_a_deferred_relaunch_carries_the_dispatch_run_id_forward(monkeypatch):
     """alpha-engine-config-I7082: the deferred box is the same dispatch, so it
     must still export the router's ledger key rather than an honest null."""

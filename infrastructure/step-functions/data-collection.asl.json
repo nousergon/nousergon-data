@@ -250,10 +250,49 @@
         {
           "ErrorEquals": ["States.ALL"],
           "ResultPath": "$.error",
-          "Next": "NotifyFailure"
+          "Next": "SalvageOnFailure"
         }
       ],
       "Next": "CheckVerifyUnits"
+    },
+    "SalvageOnFailure": {
+      "Type": "Task",
+      "Comment": "alpha-engine-config-I16662. A failed workload stops this ordered Map, so on 2026-12-05 and 12-12 weekly-phase-one's row-loss guard also stopped alternative-phase-two, which reads only the constituents phase 1 had already published; three missed partitions later there was no order book on 12-22. The dispatcher decides from this execution's run manifests whether a declared salvage applies (the weekly: D01 passed and D15 never ran) and, if so, launches it for D01's trading day. Its result is recorded and nothing branches on it: every path still pages the ORIGINAL error and FAILS, so no guard that failed is loosened. A salvage error is caught to the same page.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${DispatcherFunctionArn}",
+        "Payload": {
+          "action": "salvage-on-failure",
+          "collection.$": "$.collection",
+          "started_at.$": "$.started_at",
+          "execution_id.$": "$$.Execution.Id"
+        }
+      },
+      "ResultSelector": {
+        "salvage.$": "$.Payload.salvage"
+      },
+      "ResultPath": "$.salvage",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 10,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.salvage_error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "NotifyFailure"
     },
     "CheckVerifyUnits": {
       "Type": "Choice",

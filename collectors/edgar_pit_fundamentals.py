@@ -937,6 +937,7 @@ def trailing_twelve_months(
 def latest_instant(
     periods: Mapping[tuple[int | None, int], float], *, as_of: int
 ) -> tuple[float, int] | None:
+    """(Instant value, newest period end), or None when missing or older than MAX_PERIOD_AGE_DAYS."""
     points = {end: value for (start, end), value in periods.items() if start is None}
     if not points:
         return None

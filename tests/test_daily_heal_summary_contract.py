@@ -107,6 +107,20 @@ def test_a_refused_heal_validates():
     assert validate_daily_heal_summary(body) == []
 
 
+def test_a_heal_that_tried_days_and_healed_none_fails():
+    """alpha-engine-config-I16662: on 2026-12-22 every day the heal tried
+    failed and it still exited 0. Tried-and-healed-none is `failed` (main()
+    exits 1 on it); a partial heal stays ok."""
+    err = {"date": "2026-10-01", "kind": "missing", "reason": "x"}
+    body = _run(_summary(missing_days=["2026-10-01"], errors=[err]))
+    assert body["status"] == "failed"
+    assert body["collectors"]["universe_gap_heal"]["status"] == "failed"
+    healed = {"date": "2026-09-30", "kind": "missing", "tickers": 9, "weekly_date": "2026-09-26"}
+    partial = _run(_summary(missing_days=["2026-10-01", "2026-09-30"], errors=[err], healed_days=[healed]))
+    assert partial["status"] == "ok"
+    assert _run(_summary())["status"] == "ok"
+
+
 def test_a_crashed_universe_heal_validates():
     """The producer records an unexpected heal exception as status=error; the
     summary is still written and still conforms."""

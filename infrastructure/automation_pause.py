@@ -686,6 +686,7 @@ def _set_alarm_actions(name: str, enabled: bool) -> None:
 
 
 def check() -> list[dict]:
+    """Return a list of findings for disagreements between live state and manifest declarations."""
     findings: list[dict] = []
     for surface, name, reason in paused_entries():
         state = _live_state(surface, name)

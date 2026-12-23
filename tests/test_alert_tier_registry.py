@@ -287,3 +287,15 @@ def test_a_tracked_only_row_still_declares_an_intake_or_a_reason(rows: list[dict
         f"tracked-only rows that are also drain-blind with no declaration: "
         f"{offenders}"
     )
+
+
+def test_measured_producer_failure_streak_pages_without_another_detection_gate(rows):
+    matches = [row for row in rows if row["source"] == "sweep-producer-failure"]
+    assert len(matches) == 1
+    row = matches[0]
+    assert row["severities"] == ["critical"]
+    assert row["tier"] == "page"
+    assert row["chat"] == "critical"
+    assert row["intake"] == "bus"
+    assert row["response"] == "drain-queue"
+    assert row.get("page_after_consecutive", 1) == 1
