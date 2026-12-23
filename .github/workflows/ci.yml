@@ -114,6 +114,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # The release candidate's version is the number of commits since its anchor.
+          fetch-depth: 0
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -168,7 +171,7 @@ jobs:
           if [ -n "${BASE_REF}" ]; then
             fetched=0
             for attempt in 1 2 3; do
-              if git fetch --quiet --depth=1 origin "${BASE_REF}"; then fetched=1; break; fi
+              if git fetch --quiet origin "${BASE_REF}"; then fetched=1; break; fi
               sleep 5
             done
             if [ "${fetched}" -ne 1 ]; then
@@ -321,6 +324,56 @@ jobs:
             fi
           done < <(grep -vE '^\s*#|^\s*$' .github/pip-audit-ignore.txt)
           pip-audit "${IGNORE_ARGS[@]}"
+
+      # A host installs the lock with `pip install --no-deps --require-hashes` (nousergon_lib.host_release),
+      # so this does the same, with only the wheel's address pointed at the local build. On main,
+      # release.yml publishes these files. Every name comes from the channel's metadata.
+      - name: Build the wheel, compile the host lock and install the lock hash-checked
+        id: candidate
+        run: |
+          set -euo pipefail
+          python -m venv --upgrade-deps "$RUNNER_TEMP/channel"
+          "$RUNNER_TEMP/channel/bin/pip" install --quiet --group release-build
+          channel="$RUNNER_TEMP/channel/bin/nousergon-release-channel"
+          meta=$("$channel" metadata)
+          lock=$(jq -r .host_lock <<< "$meta")
+          requirement=$(jq -r .requirement <<< "$meta")
+          mapfile -t extras < <(jq -r '.extras[] | "--extra", .' <<< "$meta")
+          "$channel" ensure-version-anchor
+          python -m pip wheel --quiet --no-deps --wheel-dir dist .
+          "$RUNNER_TEMP/channel/bin/uv" pip compile pyproject.toml "${extras[@]}" \
+            --universal --python-version 3.12 --generate-hashes --no-header -o dist/host-deps.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          view=$("$channel" record dist "$GITHUB_SHA")
+          wheel=$(jq -r .wheel <<< "$view")
+          url=$(jq -r .wheel_url <<< "$view")
+          test "$url" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$(jq -r .tag <<< "$view")/$wheel"
+          test "$(grep -cF "$requirement @ $url " "dist/$lock")" = 1
+          locked=$(< "dist/$lock")
+          printf '%s\n' "${locked/"$requirement @ $url "/"$requirement @ file://$PWD/dist/$wheel "}" > "$RUNNER_TEMP/smoke.lock"
+          python -m venv "$RUNNER_TEMP/host"
+          "$RUNNER_TEMP/host/bin/pip" install --quiet --no-deps --require-hashes -r "$RUNNER_TEMP/smoke.lock"
+          "$RUNNER_TEMP/host/bin/pip" check
+          # pip check ignores extras; resolving them offline fails if any extra's dependency is absent.
+          "$RUNNER_TEMP/host/bin/pip" install --quiet --no-index --dry-run "$requirement"
+          # What the host runs before it starts the jobs, away from the checkout. It prints the wheel's commit.
+          unit="$PWD/infrastructure/systemd/daily-news.service"
+          test "$(cd "$RUNNER_TEMP" && host/bin/python -I -m collectors.box_release_check "$unit")" = "$GITHUB_SHA"
+          {
+            echo "artifact=$(jq -r .ci_artifact <<< "$meta")"
+            echo "manifest=$(jq -r .manifest <<< "$meta")"
+            echo "lock=$lock"
+            echo "wheel=$wheel"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: ${{ steps.candidate.outputs.artifact }}-${{ github.run_attempt }}
+          path: |
+            dist/${{ steps.candidate.outputs.wheel }}
+            dist/${{ steps.candidate.outputs.manifest }}
+            dist/${{ steps.candidate.outputs.lock }}
+          if-no-files-found: error
 
   # Alert (Telegram) ONLY on genuine post-merge breakage of the default
   # branch. PR-branch reds (mid-fix commits, cross-repo lib-tag merge-order

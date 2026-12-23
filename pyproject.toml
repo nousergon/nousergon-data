@@ -1,10 +1,73 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=68", "setuptools-scm>=9.2,<10"]
+build-backend = "setuptools.build_meta"
 
 [project]
-name = "alpha-engine-data"
-version = "0.1.0"
+name = "nousergon-data"
+dynamic = ["version"]
 requires-python = ">=3.11"
+
+[project.optional-dependencies]
+# What a host installs to run `collectors.daily_news` and `collectors.metron_market_data`. The weekly
+# jobs use requirements.txt.
+box = [
+  "boto3>=1.44.23",
+  "pandas>=2.3.3,<3",  # CI tests this repository on 2.x, because ArcticDB holds it there
+  "pyarrow>=26.0.1",
+  "numpy>=2.4.6",
+  "requests>=2.34.2",
+  "feedparser>=6.0.14",
+  "anyio>=4.16.0",
+  "tenacity>=9.2.1",
+  "pyyaml>=6.0.4",
+  "voyageai>=0.6.1",
+  "yfinance>=1.8.0",
+  # github-app: nousergon_lib.host_deploy, which installs this release, also runs from it.
+  "nousergon-lib[rag,contracts,github-app]==0.124.305",
+]
+
+# The release channel's tools: ci.yml and release.yml install them with `pip install --group`.
+[dependency-groups]
+release = ["nousergon-lib==0.124.305"]
+release-build = [{include-group = "release"}, "uv==0.13.17"]
+
+# The wheel holds what the two jobs above import.
+[tool.setuptools]
+py-modules = ["dates", "polygon_client", "run_units"]
+include-package-data = false  # it takes every tracked file, and can't copy the link data_gate/units
+
+[tool.setuptools.packages.find]
+include = ["builders*", "collectors*", "contracts*", "data", "data.*", "data_gate*", "features*", "rag*", "shadow*",
+  "store*", "validators*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.yaml"]
+data_gate = ["code_sha.txt"]
+
+# Every main commit is a release: `data-version/X.Y.Z` anchors the version and each commit after it adds
+# `.postN`. A build with no anchor is 0.0.0, which the release channel refuses to publish.
+[tool.setuptools_scm]
+tag_regex = "^data-version/(?P<version>[0-9]+[.][0-9]+[.][0-9]+)$"
+version_scheme = "post-release"
+local_scheme = "no-local-version"
+fallback_version = "0.0.0"
+# The commit, for the run records of an installed release (run_units.py).
+version_file = "data_gate/code_sha.txt"
+version_file_template = "{scm_version.node}"
+
+[tool.setuptools_scm.scm.git]
+describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--abbrev=40", "--match", "data-version/*"]
+
+# The hash-locked GitHub release that nousergon_lib.host_deploy installs (nousergon_lib.release_channel).
+# ci.yml and release.yml read every name from `nousergon-release-channel metadata`.
+[tool.nousergon-release]
+package = "nousergon-data"
+manifest = "nousergon-data-wheel.json"
+host-lock = "nousergon-data-host.lock"
+tag-prefix = "data-version"
+first-anchor = "0.1.0"
+first-anchor-commit = "8b4a42b0ec00d0de5eda10649c1b65fbc62f5671"
+extras = ["box"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

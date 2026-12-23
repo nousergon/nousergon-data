@@ -136,6 +136,10 @@ path = "requirements-daily-news.txt"
 kind = "requirements"
 
 [[venvs.daily-news.surfaces]]
+path = "pyproject.toml"
+kind = "requirements"
+
+[[venvs.daily-news.surfaces]]
 path = "infrastructure/install-daily-news.sh"
 kind = "bootstrap"
 
