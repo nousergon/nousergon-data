@@ -38,7 +38,7 @@ failure returns a clean JSON verdict, never raises. Callers:
 
 ESCALATION (the consolidation payoff): a non-benign executor verdict — or a
 router-level wiring error (unknown playbook, invalid event, executor invoke
-failure) — files a P1 issue in alpha-engine-config (PAT from SSM) AND pages
+failure) — files a P1 issue in system-ops (PAT from SSM) AND pages
 loudly via ``krepis.alerts.publish`` (severity=critical). Both legs are
 best-effort with the OTHER leg + the returned verdict + CloudWatch logs as
 recording surfaces; on krepis>=0.15.0 the page also lands on the
@@ -94,7 +94,7 @@ REGISTRY_PATH = Path(os.environ.get(
 
 # Escalation targets. The PAT param is the same fleet-standard one every
 # watch-plane component reads (fine-grained, org-wide issues:write).
-ISSUES_REPO = os.environ.get("OVERSEER_ISSUES_REPO", "nousergon/alpha-engine-config")
+ISSUES_REPO = os.environ.get("OVERSEER_ISSUES_REPO", "nousergon/system-ops")
 GH_PAT_SSM = os.environ.get(
     "OVERSEER_GH_PAT_SSM", "/alpha-engine/saturday_sf_watch/github_pat"
 )
