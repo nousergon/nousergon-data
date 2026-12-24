@@ -147,7 +147,7 @@ arcticdb>=6.28.3,<7
 # endpoint probe lift) so this pin and the Lambda pins below stay in
 # lockstep with the rest of the repo's already-bumped v0.124.116 dependents.
 # `github-app` is NOT optional: data_gate/report.py posts the daily update to
-# nousergon/alpha-engine-config through nousergon_lib.gates.tracker, which
+# nousergon/system-ops through nousergon_lib.gates.tracker, which
 # mints an installation token with an RS256 App JWT and therefore needs
 # PyJWT[crypto]. Without it the job reads the whole ladder, renders both
 # documents and dies at the tracker call — measured on GHA run 35247437540,

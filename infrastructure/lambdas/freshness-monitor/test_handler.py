@@ -2527,7 +2527,7 @@ def test_file_escalation_issue_posts_expected_shape(monkeypatch):
         "url": "https://github.com/nousergon/alpha-engine-config/issues/9999",
     }
     assert captured["url"] == "https://api.github.com/repos/nousergon/system-ops/issues"
-    assert captured["body"]["labels"] == ["P1", "gate:operator", "area:infrastructure"]
+    assert captured["body"]["labels"] == ["P1", "gate:operator", "area:alerts"]
     assert "config_scoring_weights" in captured["body"]["title"]
     body = captured["body"]["body"]
     for marker in ("**Summary:**", "**Ask:**", "**Options:**", "**SOTA:**",

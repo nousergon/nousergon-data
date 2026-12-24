@@ -4234,7 +4234,7 @@ def _file_escalation_issue(
                 "title": f"[P1] Freshness monitor: {artifact_id} stale for "
                          f"{miss_runs}+ consecutive sweeps — extended staleness",
                 "body": body,
-                "labels": ["P1", "gate:operator", "area:infrastructure"],
+                "labels": ["P1", "gate:operator", "area:alerts"],
             }).encode("utf-8"),
             method="POST",
             headers={

@@ -183,7 +183,7 @@ def _file_p1(playbook: str, reason: str, detail: str, payload: dict) -> dict:
             data=json.dumps({
                 "title": f"[P1] overseer: {playbook} dispatch failed ({reason})",
                 "body": body,
-                "labels": ["P1", "bug", "area:monitoring"],
+                "labels": ["P1", "bug", "area:alerts"],
             }).encode("utf-8"),
             method="POST",
             headers={
