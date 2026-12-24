@@ -105,12 +105,11 @@ def _no_sleep(monkeypatch):
 
 
 class TestEventValidation:
-    def test_scheduled_mode_defaults_refs_to_main(self):
+    def test_scheduled_mode_defaults_data_ref_to_main(self):
         _install_stubs()
         index = _reload_index()
         result = index.handler({"mode": "scheduled"}, None)
         assert result["launched"] is True
-        assert result["research_ref"] == "main"
         assert result["data_ref"] == "main"
         assert result["run_token"].startswith("sched-")
 
@@ -135,17 +134,16 @@ class TestEventValidation:
         result = index.handler(
             {
                 "mode": "pr",
-                "repo": "nousergon/crucible-research",
+                "repo": "nousergon/nousergon-data",
                 "pr_number": "42",
                 "sha": "abc1234567890abc1234567890abc1234567890",
-                "research_ref": "feat/some-branch",
+                "data_ref": "feat/some-branch",
             },
             None,
         )
         assert result["launched"] is True
-        assert result["run_token"] == "pr-nousergon-crucible-research-42-abc123456789"
-        assert result["research_ref"] == "feat/some-branch"
-        assert result["data_ref"] == "main"
+        assert result["run_token"] == "pr-nousergon-nousergon-data-42-abc123456789"
+        assert result["data_ref"] == "feat/some-branch"
 
     def test_first_run_attempt_keeps_the_bare_token(self):
         # Attempt 1 (and a caller that sends no run_attempt) keeps the key it
@@ -237,7 +235,7 @@ class TestEventValidation:
     def test_malformed_ref_rejected(self):
         _install_stubs()
         index = _reload_index()
-        result = index.handler({"mode": "scheduled", "research_ref": "; rm -rf /"}, None)
+        result = index.handler({"mode": "scheduled", "data_ref": "; rm -rf /"}, None)
         assert result["launched"] is False
         assert result["reason"] == "invalid_event"
 
@@ -407,3 +405,55 @@ class TestStaleMarkerGuard:
         result = index.handler({"mode": "scheduled"}, None)
         assert result["reason"] == "concurrent_skip"
         assert deleted_keys == []
+
+
+class TestBootstrapCommand:
+    """The box is the krepis.spot_bootstrap render of `_bootstrap_spec`: a
+    credential-free clone of this public repo, then canary_probes.sh as the
+    run user. Guards the data-collector move off alpha-engine-config (row 17)."""
+
+    def _index(self):
+        _install_stubs()
+        return _reload_index()
+
+    def _spec(self, index):
+        from datetime import datetime, timezone
+
+        return index._bootstrap_spec(
+            "feature/x", "pr-a-b-1-abc", "pr", datetime(2026, 12, 24, tzinfo=timezone.utc)
+        )
+
+    def test_the_box_runs_this_repos_probes_not_alpha_engine_configs_bootstrap(self):
+        index = self._index()
+        spec = self._spec(index)
+        assert spec.repo_url == "https://github.com/nousergon/nousergon-data.git"
+        cmd = index._bootstrap_command("feature/x", "pr-a-b-1-abc", "pr")
+        assert "canary_replay_spot_bootstrap.sh" not in cmd
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        assert os.path.isfile(os.path.join(repo_root, index.PROBES_SCRIPT))
+        assert spec.privilege_drop.command[1] == f"{index.BOOTSTRAP_CHECKOUT}/{index.PROBES_SCRIPT}"
+
+    def test_the_box_fetches_no_github_credential(self):
+        index = self._index()
+        spec = self._spec(index)
+        assert [secret.env_var for secret in spec.secrets] == ["RAG_DATABASE_URL"]
+        assert spec.privilege_drop.secret_env_vars == ("RAG_DATABASE_URL",)
+
+    def test_the_event_refs_reach_the_probes_as_separate_argv(self):
+        index = self._index()
+        command = self._spec(index).privilege_drop.command
+        assert command[2:] == (
+            "--data-ref", "feature/x",
+            "--run-token", "pr-a-b-1-abc", "--mode", "pr",
+        )
+
+    def test_a_dead_box_still_leaves_a_fail_marker(self):
+        index = self._index()
+        spec = self._spec(index)
+        key = f"s3://{index.MARKER_BUCKET}/tmp/canary/pr-a-b-1-abc.json"
+        assert key in spec.finish_hook and key in spec.record_before_kill
+        assert "\n" not in spec.finish_hook
+        assert index.MARKER_SENTINEL in spec.finish_hook
+        assert spec.pre_exec_hook == f"rm -f {index.MARKER_SENTINEL}"
+        assert ("CANARY_MARKER_SENTINEL", index.MARKER_SENTINEL) in spec.privilege_drop.env
+        assert spec.deadman_seconds > spec.max_runtime_seconds == index.MAX_RUNTIME_SECONDS

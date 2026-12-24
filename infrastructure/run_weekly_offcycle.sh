@@ -6,14 +6,13 @@
 # rehearsals). It reproduces — byte-for-byte — the two production input
 # contracts so an off-cycle run is indistinguishable from the scheduled one:
 #
-#   * `shell` — the Friday rehearsal. Mirrors the input built by the
-#     `alpha-engine-eod-success-friday-shell-trigger` Lambda
-#     (`shell_run=true`, `pipeline_role="shell-run"`). PURELY ADDITIVE — the
-#     shell run boots spots + validates bootstrap/import/clone/lib-pin/wiring
-#     and short-circuits the workloads; it never conflicts with the Saturday
-#     cron, so it is safe to fire any time. On a holiday Friday there is no
-#     EOD success, so the Lambda never fires and this is the ONLY way to get
-#     the rehearsal.
+#   * `shell` — the Friday rehearsal (`shell_run=true`,
+#     `pipeline_role="shell-run"`). PURELY ADDITIVE — the shell run boots
+#     spots + validates bootstrap/import/clone/lib-pin/wiring and
+#     short-circuits the workloads; it never conflicts with the Saturday
+#     cron, so it is safe to fire any time. The Friday EOD-success trigger
+#     Lambda that used to start it automatically is retired, so this is the
+#     only way to get the rehearsal.
 #
 #   * `full` — the canonical weekly run. Mirrors the `alpha-engine-saturday`
 #     EventBridge cron target input (`pipeline_role="weekly"`, no
@@ -44,8 +43,7 @@
 #   bash infrastructure/run_weekly_offcycle.sh status
 #
 # Auth: uses active AWS CLI creds (personal IAM user has enough perms).
-# Deliberately operator-run, not wired into CI — same convention as
-# infrastructure/lambdas/eod-success-friday-shell-trigger/deploy.sh.
+# Deliberately operator-run, not wired into CI.
 
 set -euo pipefail
 
@@ -62,8 +60,8 @@ SF_ARN="arn:aws:states:${REGION}:${ACCOUNT_ID}:stateMachine:${SF_NAME}"
 SATURDAY_RULE="alpha-engine-saturday"
 SATURDAY_RULE_ARN="arn:aws:events:${REGION}:${ACCOUNT_ID}:rule/${SATURDAY_RULE}"
 
-# This MUST match the live cron target + the friday-shell Lambda inputs.
-# Pinned by tests/test_run_weekly_offcycle.py against the CFN / Lambda source.
+# This MUST match the live cron target input.
+# Pinned by tests/test_run_weekly_offcycle.py against the CFN source.
 # NO EC2_INSTANCE_ID (config#2248, root-cause SPOF fix): both builders below
 # used to hardcode the always-on dashboard box id into the same
 # $.ec2_instance_id field all 14 of the weekly SF's downstream sendCommand/

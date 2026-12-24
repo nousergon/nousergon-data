@@ -30,17 +30,7 @@ LITERALS = ("711398986525", "alpha-engine-research")
 # path -> {literal: rationale}. A hit not covered here (and not on a comment
 # line) fails the test. Keep this small and specific — a blanket allowlist
 # defeats the guard it was written for.
-ALLOWLIST: dict[str, dict[str, str]] = {
-    "deploy-eval-judge-spot-dispatcher.yml": {
-        "alpha-engine-research": (
-            "the Lambda FUNCTION NAME "
-            "'alpha-engine-research-eval-judge-spot-dispatcher' shares the "
-            "bucket's name as a naming-convention coincidence, not an S3 "
-            "bucket reference — it names no infrastructure location and is "
-            "not the class this guard defends against."
-        ),
-    },
-}
+ALLOWLIST: dict[str, dict[str, str]] = {}
 
 
 def _code_lines(path: pathlib.Path) -> list[str]:
