@@ -16,7 +16,7 @@ name: Canary Replay
 # dependency structurally impossible.
 #
 # Path list MUST stay in lockstep with what
-# alpha-engine-config/infrastructure/canary_replay_spot_bootstrap.sh's
+# infrastructure/lambdas/canary-replay-dispatcher/box_bootstrap.sh's
 # probe 1 actually exercises: a change to any of these could regress what
 # the Saturday weekly-SF's filing-change-detection step executes.
 #

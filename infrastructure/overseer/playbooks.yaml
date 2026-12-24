@@ -542,7 +542,7 @@ playbooks:
       - {surface: scheduler, name: alpha-engine-ci-watch-canary-drill-weekly}
       - {surface: scheduler, name: alpha-engine-sf-watch-canary-drill-weekly}
     executor_lambda_dir: canary-replay-dispatcher
-    charter: alpha-engine-config/infrastructure/canary_replay_spot_bootstrap.sh
+    charter: nousergon-data/infrastructure/lambdas/canary-replay-dispatcher/box_bootstrap.sh
     concurrency_domain: >-
       Single lane — EC2 tag lock on Name=alpha-engine-canary-replay-spot (one
       canary replay at a time; the deterministic run_token also gives

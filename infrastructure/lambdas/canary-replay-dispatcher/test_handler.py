@@ -407,3 +407,40 @@ class TestStaleMarkerGuard:
         result = index.handler({"mode": "scheduled"}, None)
         assert result["reason"] == "concurrent_skip"
         assert deleted_keys == []
+
+
+class TestBootstrapCommand:
+    """The SSM prelude: credential-free clone of this public repo, then the
+    box bootstrap that lives beside this file. Guards the data-collector move
+    off alpha-engine-config (row 17)."""
+
+    def _command(self) -> str:
+        _install_stubs()
+        index = _reload_index()
+        return index._bootstrap_command("main", "feature/x", "pr-a-b-1-abc", "pr")
+
+    def test_prelude_reads_no_credential(self):
+        cmd = self._command()
+        assert "ssm get-parameter" not in cmd
+        assert "x-access-token" not in cmd
+
+    def test_prelude_clones_this_repo_not_alpha_engine_config(self):
+        cmd = self._command()
+        assert "https://github.com/nousergon/nousergon-data.git" in cmd
+        assert "alpha-engine-config.git" not in cmd
+        assert "canary_replay_spot_bootstrap.sh" not in cmd
+
+    def test_prelude_execs_a_script_that_exists_in_this_repo(self):
+        _install_stubs()
+        index = _reload_index()
+        cmd = index._bootstrap_command("main", "main", "sched-2026w52", "scheduled")
+        assert f"exec bash {index.BOOTSTRAP_SCRIPT} " in cmd
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        assert os.path.isfile(os.path.join(repo_root, index.BOOTSTRAP_SCRIPT))
+
+    def test_prelude_passes_the_box_its_config(self):
+        cmd = self._command()
+        assert "export CANARY_MARKER_BUCKET=alpha-engine-research" in cmd
+        assert "export CANARY_PROMPTS_PAT_SSM=/alpha-engine/saturday_sf_watch/github_pat" in cmd
+        assert '--data-ref "feature/x"' in cmd
+        assert '--run-token "pr-a-b-1-abc"' in cmd

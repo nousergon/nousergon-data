@@ -19,22 +19,20 @@ TWO CALLERS, ONE DISPATCH PATH:
      canary ALWAYS runs all 3 probes together regardless of which repo
      changed — a per-repo PR still exercises the full weekly-critical path.
 
-Mechanism (mirrors ci-watch-dispatcher/index.py's PROVEN async spot-dispatch
-shape via the shared `nousergon_lib.spot_dispatch` primitives — every
+Mechanism (the fleet's async spot-dispatch shape via the shared `nousergon_lib.spot_dispatch` primitives — every
 dispatcher in this fleet is deliberately ASYNC: none bets a gating operation
 on Lambda's 900s hard ceiling under spot-capacity/LLM-latency variance):
   1. `spot_dispatch.launch_with_fallback()` — spot first, on-demand fallback
      on capacity exhaustion across all pools.
   2. Wait for the instance to run + its SSM agent to come Online.
   3. Fire an async, detached `ssm send-command` (AWS-RunShellScript) that
-     fetches the fleet PAT from SSM, clones alpha-engine-config, then
-     `exec`s `infrastructure/canary_replay_spot_bootstrap.sh` (built by a
-     sibling agent in that repo) with the resolved refs/run-token/mode. The
-     box self-terminates (InstanceInitiatedShutdownBehavior=terminate + its
-     own on-box watchdog — config#1472 shape).
+     clones this public repo (no credential) at CANARY_REPLAY_BOOTSTRAP_REF
+     and `exec`s its `box_bootstrap.sh` (beside this file) with the resolved
+     refs/run-token/mode. The box self-terminates
+     (InstanceInitiatedShutdownBehavior=terminate + its own on-box watchdog —
+     config#1472 shape).
 
-DETERMINISTIC run_token (the key divergence from ci-watch-dispatcher's
-random uuid4): the SCHEDULED path derives `sched-{isoyear}w{isoweek:02d}`
+DETERMINISTIC run_token (not a random uuid4): the SCHEDULED path derives `sched-{isoyear}w{isoweek:02d}`
 from the current UTC date, and the PR path derives
 `pr-{repo-with-slash-flattened}-{pr_number}-{sha[:12]}` from the event
 (plus `-a{run_attempt}` when the caller's GHA run attempt is > 1, so a
@@ -58,7 +56,7 @@ never observe a leftover verdict from a previous dispatch; the launched
 verdict also carries `dispatched_at` for a caller that wants an extra,
 independent freshness check on top.
 
-SYNCHRONOUS CONTRACT (mirrors ci-watch-dispatcher): every anticipated
+SYNCHRONOUS CONTRACT: every anticipated
 failure mode — concurrency skip, spot+on-demand launch exhaustion, a
 malformed event, a stale-marker clear failure, a post-launch SSM
 failure — returns a clean, well-formed
@@ -69,11 +67,10 @@ exception (which EventBridge's Thursday caller then retries, the correct
 behavior for a scheduled invocation).
 
 IAM PROFILE — deliberately NOT the shared trading-executor or dashboard
-profile. Uses `alpha-engine-canary-replay-executor-profile` (a sibling
-agent in alpha-engine-config), because the per-PR trigger path means this
+profile. Uses `alpha-engine-canary-replay-executor-profile`, because the per-PR trigger path means this
 box is reachable from PR content a contributor (not just a scheduled
 trigger) can influence — blast-radius isolation matters more here than for
-ci-watch/sf-watch.
+scheduled-only lanes.
 
 Managed OUTSIDE CloudFormation (same as every sibling dispatcher):
 operator-deployed via `deploy.sh --bootstrap`. Merging the PR has ZERO live
@@ -136,23 +133,33 @@ CANARY_REPLAY_TAG_NAME = "alpha-engine-canary-replay-spot"
 CANARY_REPLAY_RUN_TOKEN_TAG_KEY = "canary-replay-run-token"
 MARKER_BUCKET = os.environ.get("CANARY_REPLAY_MARKER_BUCKET", "alpha-engine-research")
 
+# The box runs box_bootstrap.sh from a credential-free clone of this public
+# repo at BOOTSTRAP_REF (main: a PR's own canary never runs that PR's
+# bootstrap as root, and branches cut before the script existed keep working).
+CANARY_REPLAY_BOOTSTRAP_REPO = os.environ.get(
+    "CANARY_REPLAY_BOOTSTRAP_REPO", "nousergon/nousergon-data"
+)
+CANARY_REPLAY_BOOTSTRAP_REF = os.environ.get("CANARY_REPLAY_BOOTSTRAP_REF", "main")
+BOOTSTRAP_SCRIPT = "infrastructure/lambdas/canary-replay-dispatcher/box_bootstrap.sh"
+# The one private read left on the box: crucible-research's prompt_loader
+# reads research prompts from a sibling checkout named alpha-engine-config.
+# The box clones CANARY_REPLAY_PROMPTS_REPO into that directory with the PAT
+# below; repointing the prompt source is an env change, not a code change.
+CANARY_REPLAY_PROMPTS_REPO = os.environ.get(
+    "CANARY_REPLAY_PROMPTS_REPO", "nousergon/alpha-engine-config"
+)
 CANARY_REPLAY_GH_PAT_SSM = os.environ.get(
     "CANARY_REPLAY_GH_PAT_SSM", "/alpha-engine/saturday_sf_watch/github_pat"
 )
-CANARY_REPLAY_CONFIG_REPO = os.environ.get(
-    "CANARY_REPLAY_CONFIG_REPO", "nousergon/alpha-engine-config"
-)
-CANARY_REPLAY_CONFIG_BRANCH = os.environ.get("CANARY_REPLAY_CONFIG_BRANCH", "main")
 # Nominal probe runtime ~5-10 min; generous headroom without the fleet's
 # usual 2h dispatcher-level ceiling — this box's own work is small and
-# bounded, unlike groom/ci-watch/sf-watch. Matches
-# canary_replay_spot_bootstrap.sh's own MAX_RUNTIME_SECONDS default.
+# bounded. Matches box_bootstrap.sh's own MAX_RUNTIME_SECONDS default.
 MAX_RUNTIME_SECONDS = int(os.environ.get("CANARY_REPLAY_MAX_RUNTIME_SECONDS", "2400"))
 SSM_ONLINE_BUDGET_SEC = int(os.environ.get("CANARY_REPLAY_SSM_ONLINE_BUDGET_SEC", "180"))
 CW_LOG_GROUP = os.environ.get("CANARY_REPLAY_CW_LOG_GROUP", "/alpha-engine/canary-replay-spot")
 
 # Defense-in-depth allowlists for event fields embedded verbatim into the SSM
-# shell command below (mirrors ci-watch-dispatcher's _REPO_RE/_SHA_RE). These
+# shell command below. These
 # come from a GHA job (not raw external user input), but the same cheap
 # regex check rules out shell-metacharacter injection outright.
 _REF_RE = re.compile(r"^[A-Za-z0-9_./-]{1,200}$")
@@ -240,27 +247,26 @@ def _resolve_event_fields(event: dict) -> tuple[str, str, str, str]:
 
 
 def _bootstrap_command(research_ref: str, data_ref: str, run_token: str, mode: str) -> str:
-    """The async SSM RunShellScript body: fetch PAT, clone config, exec
-    canary_replay_spot_bootstrap.sh (built by a sibling agent in
-    alpha-engine-config). Any prelude failure shuts the box down so a
-    botched launch never idles (mirrors ci-watch-dispatcher's prelude
-    fail() trap exactly)."""
+    """The async SSM RunShellScript body: install git, clone this public repo
+    (no credential), exec box_bootstrap.sh. Any prelude failure shuts the box
+    down so a botched launch never idles."""
     return f"""set -uo pipefail
 export AWS_DEFAULT_REGION={REGION}
 export HOME=/root
 fail() {{ echo "[canary-replay-prelude] FATAL: $1"; shutdown -h now; exit 1; }}
 dnf install -y -q git python3.12 python3.12-pip >/dev/null 2>&1 \
   || fail "runtime install (git/python3.12) failed"
-PAT=$(aws ssm get-parameter --name {CANARY_REPLAY_GH_PAT_SSM} --with-decryption \
-  --query Parameter.Value --output text --region {REGION} 2>/dev/null) || fail "PAT read failed"
-[ -n "$PAT" ] || fail "PAT empty"
 git config --global --add safe.directory '*' || true
-rm -rf /home/ec2-user/alpha-engine-config
-git clone --depth 1 --branch {CANARY_REPLAY_CONFIG_BRANCH} \
-  "https://x-access-token:${{PAT}}@github.com/{CANARY_REPLAY_CONFIG_REPO}.git" \
-  /home/ec2-user/alpha-engine-config || fail "clone failed"
-cd /home/ec2-user/alpha-engine-config
-exec bash infrastructure/canary_replay_spot_bootstrap.sh \
+rm -rf /home/ec2-user/canary-bootstrap
+git clone --depth 1 --branch {CANARY_REPLAY_BOOTSTRAP_REF} \
+  "https://github.com/{CANARY_REPLAY_BOOTSTRAP_REPO}.git" \
+  /home/ec2-user/canary-bootstrap || fail "clone failed"
+cd /home/ec2-user/canary-bootstrap
+export CANARY_MARKER_BUCKET={MARKER_BUCKET}
+export CANARY_PROMPTS_REPO={CANARY_REPLAY_PROMPTS_REPO}
+export CANARY_PROMPTS_PAT_SSM={CANARY_REPLAY_GH_PAT_SSM}
+export MAX_RUNTIME_SECONDS={MAX_RUNTIME_SECONDS}
+exec bash {BOOTSTRAP_SCRIPT} \
   --research-ref "{research_ref}" --data-ref "{data_ref}" \
   --run-token "{run_token}" --mode "{mode}"
 """
