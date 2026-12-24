@@ -70,7 +70,11 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from arcticdb.version_store.library import Library  # pyright: ignore[reportMissingTypeStubs] -- arcticdb ships no type information
+    from nousergon_lib.run_manifest import UnitRun
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # infrastructure/lambdas/flow_doctor_telegram.py is the fleet's ONE Telegram
@@ -114,7 +118,7 @@ GUARDED_PIPELINES: tuple[str, ...] = (
     "ne-postclose-trading-pipeline",
 )
 
-DIGEST_REPO = "nousergon/alpha-engine-config"
+DIGEST_REPO = "nousergon/system-ops"
 
 
 class MutexProbeError(RuntimeError):
@@ -142,7 +146,7 @@ class MigrationRunError(RuntimeError):
 # ── Mutex probe ───────────────────────────────────────────────────────────
 
 
-def _stepfunctions_client(region: str):
+def _stepfunctions_client(region: str) -> Any:  # pyright: ignore[reportExplicitAny] -- boto3 clients carry no static type here
     import boto3
 
     return boto3.client("stepfunctions", region_name=region)
@@ -175,7 +179,7 @@ def running_pipeline_executions(
 # ── Migration application ────────────────────────────────────────────────
 
 
-def resolve_current_version(meta_lib) -> int:
+def resolve_current_version(meta_lib: Library) -> int:
     """Mirrors migrations/README.md's documented runner snippet: an absent
     stamp reads as BASELINE_SCHEMA_VERSION, never an error."""
     from store.schema_version import BASELINE_SCHEMA_VERSION, read_schema_version
@@ -184,7 +188,7 @@ def resolve_current_version(meta_lib) -> int:
     return BASELINE_SCHEMA_VERSION if stamp is None else stamp
 
 
-def apply_pending(pending: list[Any], universe_lib, meta_lib) -> list[int]:
+def apply_pending(pending: list[Any], universe_lib: Library, meta_lib: Library) -> list[int]:
     """Apply every migration in ``pending`` STRICTLY IN ORDER: run() then
     verify(), one migration at a time. Returns the list of migration numbers
     successfully applied. Raises MigrationRunError (never continues to the
@@ -344,9 +348,19 @@ def run(args: argparse.Namespace, run_ctx: Any = None) -> int:
     from migrations import pending_migrations
     from store.arctic_store import get_schema_meta_lib, get_universe_lib
 
-    def _record(**kwargs) -> None:
+    def _record(
+        *,
+        guard: str,
+        mode: str,
+        verdict: str,
+        detail: str,
+        value: float | None = None,
+        baseline: float | None = None,
+    ) -> None:
         if run_ctx is not None:
-            run_ctx.record_guard(**kwargs)
+            run_ctx.record_guard(
+                guard, mode=mode, verdict=verdict, detail=detail, value=value, baseline=baseline
+            )
 
     def _record_marker(written: bool, migrations_applied: int) -> None:
         """Record the completion marker as an output ONLY if its PUT landed.
@@ -645,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     # `code_sha` is the merge sha this box was cloned at rather than a measured
     # `git rev-parse` — the box's checkout IS that sha, and naming it makes the
     # record independent of whether git is callable from this working directory.
-    def _body(run_ctx) -> int:
+    def _body(run_ctx: UnitRun) -> int:
         rc = run(args, run_ctx)
         if rc != 0:
             # The manifest records `failed` with this reason; `recorded_entry`

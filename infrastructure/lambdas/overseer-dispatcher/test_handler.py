@@ -289,3 +289,33 @@ def test_invoke_error_uses_payload_dispatch_run_id_for_ledger(index_mod):
     index.handler({"playbook": "ci-watch", "payload": {}}, None)
     sent = json.loads(lam.invoke.call_args.kwargs["Payload"])
     assert index._write_ledger.call_args.args[0] == sent["dispatch_run_id"]
+
+
+def test_p1_files_in_system_ops_by_default(index_mod, monkeypatch):
+    """A P1 filed in an archived repo is lost: the default target is system-ops."""
+    _index, fake_boto3 = index_mod
+    monkeypatch.delenv("OVERSEER_ISSUES_REPO", raising=False)
+    sys.modules.pop("index", None)
+    fresh = importlib.import_module("index")
+    ssm = MagicMock()
+    ssm.get_parameter.return_value = {"Parameter": {"Value": "pat"}}
+    fake_boto3.client.return_value = ssm
+    captured = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"html_url": "u"}'
+
+    def _urlopen(req, timeout):
+        captured["url"] = req.full_url
+        return _Resp()
+
+    monkeypatch.setattr(fresh.urllib.request, "urlopen", _urlopen)
+    assert fresh._file_p1("ci-watch", "r", "d", {}) == {"filed": True, "url": "u"}
+    assert captured["url"] == "https://api.github.com/repos/nousergon/system-ops/issues"
