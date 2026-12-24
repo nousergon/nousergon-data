@@ -57,12 +57,10 @@ _LAMBDAS = Path(__file__).resolve().parents[1] / "infrastructure" / "lambdas"
 #: allowlist without an owner is where the next fork hides.
 _NOT_OURS_THIS_ROUND = {
     # ── Overseer plane (alpha-engine-config-I7374). A concurrent agent owns
-    # the substrate these five share; cutting them over from here would
-    # conflict with that work mid-flight. Same defect class, different owner.
+    # the substrate these share; cutting them over from here would conflict
+    # with that work mid-flight. Same defect class, different owner.
+    # (canary-replay-dispatcher cleared: it renders krepis.spot_bootstrap.)
     "alert-drain-dispatcher",
-    "canary-replay-dispatcher",
-    "ci-watch-dispatcher",
-    "scheduled-groom-dispatcher",
     "sf-watch-spot-dispatcher",
     # ── thinktank-spot-dispatcher is a PRELUDE, not a bootstrap: it execs
     # crucible-research's own `thinktank_spot_bootstrap.sh`, which lives in

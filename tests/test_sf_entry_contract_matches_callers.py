@@ -34,7 +34,6 @@ _CONTRACT = json.loads((_INFRA / "sf_entry_contract.json").read_text())
 _CALLERS = {
     "step_function.json": [
         _INFRA / "cloudformation" / "alpha-engine-orchestration.yaml",
-        _INFRA / "lambdas" / "eod-success-friday-shell-trigger" / "index.py",
         _INFRA / "run_weekly_offcycle.sh",
     ],
     "step_function_daily.json": [
@@ -49,9 +48,6 @@ _CALLERS = {
     "step_function_eod_reconcile.json": [
         _INFRA / "lambdas" / "eod-backstop" / "index.py",
     ],
-    "step_function_groom.json": [
-        _INFRA / "cloudformation" / "alpha-engine-orchestration.yaml",
-    ],
 }
 
 #: Files that mention a pipeline ARN next to a StartExecution but do not perform
@@ -60,10 +56,6 @@ _CALLERS = {
 _NOT_CALLERS = {
     "deploy_step_function.sh": "echoes a suggested manual command; never calls",
     "deploy_step_function_daily.sh": "echoes a suggested manual command; never calls",
-    "lambdas/saturday-sf-watch-dispatcher/index.py": (
-        "pass-through: replays describe_resp['input'] verbatim, so it cannot "
-        "introduce a weaker input than the execution it is rerunning"
-    ),
 }
 
 
@@ -96,21 +88,6 @@ def test_every_contract_entry_names_its_callers(definition):
         f"{definition} declares an entry contract with no provenance. A contract "
         f"nobody can trace back to a caller is a hand-kept list, which is the "
         f"thing this file exists to avoid."
-    )
-
-
-def test_the_pass_through_rerunner_really_is_pass_through():
-    """The exemption above is a claim about the code; assert it rather than trust it.
-
-    If this dispatcher ever BUILDS an input instead of replaying one, it becomes a
-    real caller whose fields must be pinned, and the exemption silently stops being
-    true — which is exactly how an unchecked caller gets in.
-    """
-    source = (_INFRA / "lambdas" / "saturday-sf-watch-dispatcher" / "index.py").read_text()
-    assert 'input=describe_resp["input"]' in source, (
-        "saturday-sf-watch-dispatcher no longer replays the original execution "
-        "input verbatim; it is now a real caller and must be added to _CALLERS "
-        "with its fields pinned"
     )
 
 

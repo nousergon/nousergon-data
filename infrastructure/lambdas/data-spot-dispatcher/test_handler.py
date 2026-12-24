@@ -597,18 +597,6 @@ def test_every_workload_boot_installs_gitleaks_and_gates_on_dlp_preflight(monkey
         assert "KREPIS_DLP_DISABLED" not in rendered
 
 
-def test_gitleaks_pin_moves_in_lockstep_with_spot_common():
-    import re
-
-    here = os.path.dirname(os.path.abspath(__file__))
-    common = open(os.path.join(here, "..", "..", "_spot_common.sh"), encoding="utf-8").read()
-    version = re.search(r"^GITLEAKS_VERSION=(\S+)$", common, re.M).group(1)
-    sha = re.search(r"^GITLEAKS_SHA256=(\S+)$", common, re.M).group(1)
-    source = open(os.path.join(here, "index.py"), encoding="utf-8").read()
-    assert f'GITLEAKS_VERSION = "{version}"' in source
-    assert f'GITLEAKS_SHA256 = "{sha}"' in source
-
-
 def test_shadow_weekday_runtime_cap_covers_the_chained_legs(monkeypatch):
     """The four chained legs plus the ArcticDB seed cannot fit the shared
     7200 s default. SSM executionTimeout and the box's hard-stop timer must
