@@ -499,11 +499,10 @@ playbooks:
 
   canary-replay:
     description: >-
-      Saturday-replay canary (alpha-engine-config#2246): replays the 3 bug
-      classes the Friday dry-preflight is structurally blind to (filing-change
-      detection, held-thesis-update, structured-output-retry) against LIVE
-      data on a Thursday schedule AND per-PR (crucible-research/nousergon-data,
-      `canary:replay` label). Inventory-only here (alpha-engine-config-I2906):
+      Saturday-replay canary (alpha-engine-config#2246): replays the
+      filing-change-detection path the Friday dry-preflight is structurally
+      blind to against LIVE data on a Thursday schedule AND per-PR
+      (nousergon-data, `canary:replay` label). Inventory-only here (alpha-engine-config-I2906):
       this Lambda is invoked DIRECTLY by its own Thursday EventBridge rule
       (`alpha-engine-canary-replay-thursday`, classic rule->Lambda target, NOT
       through the overseer-dispatcher router) and synchronously by the GHA

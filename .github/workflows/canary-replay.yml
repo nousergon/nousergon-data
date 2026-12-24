@@ -17,15 +17,13 @@ name: Canary Replay
 #
 # Path list MUST stay in lockstep with what
 # infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh's
-# probe 1 actually exercises: a change to any of these could regress what
+# probe actually exercises: a change to any of these could regress what
 # the Saturday weekly-SF's filing-change-detection step executes.
 #
 # Thin GHA shim on this PUBLIC repo (free/unmetered hosted runner) — the
 # actual probe workload runs on EC2 spot, dispatched via
-# alpha-engine-canary-replay-dispatcher (this repo). Brian's binding
-# ruling: the canary ALWAYS runs all 3 probes together regardless of which
-# repo's PR triggered it, so this shim supplies ITS OWN branch as data_ref
-# and lets research_ref default to main on the dispatcher side.
+# alpha-engine-canary-replay-dispatcher (this repo). This shim supplies
+# ITS OWN branch as data_ref.
 #
 # Fork PRs have no OIDC trust to this account — configure-aws-credentials
 # fails cleanly and the job exits 0 rather than failing a check a fork
