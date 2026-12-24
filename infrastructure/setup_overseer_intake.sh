@@ -14,29 +14,27 @@
 #      Overseer alert-drain (phase 3, alpha-engine-config-I2824) consumes.
 #      14-day retention: the drain runs on a schedule, not a poller.
 #   3. Rule on the custom bus: source=nousergon.krepis → intake queue.
-#   4. Rule on the DEFAULT bus: CloudWatch alarm state-change → ALARM →
-#      intake queue. This covers every CW alarm (deadman alarms, backstop
-#      alarms, disk alarms) with ZERO code — CloudWatch emits these events
-#      natively; no Lambda/SNS hop and no IAM on the emitting side.
 #
-# Gap identified in alpha-engine-config-I2908: every CW alarm + every
-# krepis-published alert now hits the bus, but an entire class of alerts
+# The default-bus CloudWatch-alarm tap (`overseer-intake-cw-alarm-state`)
+# was retired: it had been disabled since 2026-08-07 with the rest of the
+# response plane, and nothing reads its events.
+#
+# Gap identified in alpha-engine-config-I2908: every krepis-published alert
+# now hits the bus, but an entire class of alerts
 # never touches either krepis chokepoint — native Step-Functions sns:publish
-# ASL states + raw boto3 sns.publish() call sites. Section 6 below bridges
+# ASL states + raw boto3 sns.publish() call sites. Section 5 below bridges
 # that gap via an SNS-to-EventBridge forwarder Lambda subscribed to the
 # ``alpha-engine-alerts`` topic.
 #
 # Deliberately NOT here (epic invariant 3, alpha-engine-config-I2821): the
 # alpha-engine-alarm-backstop SNS topic and its CW alarms are untouched — the
 # last-resort backstop must never route THROUGH the bus/queue machinery it
-# watches. The default-bus rule above is an ADDITIVE tap on alarm state
-# changes; SNS delivery of every alarm is unchanged.
+# watches; SNS delivery of every alarm is unchanged.
 #
 # Evaluation of other topics per alpha-engine-config-I2908:
 # - alpha-engine-alarm-backstop: NOT forwarded — the backstop is independent
 #   by design, and routing it through the bus it watches would violate epic
-#   I2821 invariant 3. CW alarm state-changes already reach the bus via the
-#   default-bus rule above. (Decision: leave UNforwarded.)
+#   I2821 invariant 3. (Decision: leave UNforwarded.)
 # - alpha-engine-watchdog-alerts: FORWARDED via the same alpha-engine-alerts
 #   forwarder Lambda IF its messages arrive on the alpha-engine-alerts topic;
 #   if it uses a separate SNS topic as its notification surface, it would
@@ -87,7 +85,6 @@ BUS_NAME="nousergon-alerts"
 QUEUE_NAME="nousergon-overseer-intake"
 DLQ_NAME="nousergon-overseer-intake-dlq"
 ALERT_RULE_NAME="overseer-intake-alert-events"
-CW_ALARM_RULE_NAME="overseer-intake-cw-alarm-state"
 RETENTION_SECONDS=1209600  # 14 days (SQS maximum)
 MAX_RECEIVE_COUNT=5
 # VisibilityTimeout (alpha-engine-config-I2904): the SQS default is 30s.
@@ -179,22 +176,8 @@ run events put-targets --region "$REGION" \
   --targets "Id=overseer-intake-queue,Arn=${QUEUE_ARN}" > /dev/null
 echo "rule ${ALERT_RULE_NAME}: target ${QUEUE_NAME}"
 
-# ── 4. Rule on the DEFAULT bus: CW alarm → ALARM state → queue ──────────────
-run events put-rule --region "$REGION" \
-  --name "$CW_ALARM_RULE_NAME" \
-  --state ENABLED \
-  --description "Overseer intake: every CloudWatch alarm transition to ALARM (additive tap; SNS alarm delivery unchanged) — EXCLUDES watch-plane alarms (alpha-engine-watch-plane-*) which route exclusively via the independent backstop SNS (alpha-engine-config-I4476)" \
-  --event-pattern '{"source":["aws.cloudwatch"],"detail-type":["CloudWatch Alarm State Change"],"detail":{"state":{"value":["ALARM"]},"alarmName":[{"anything-but":{"prefix":"alpha-engine-watch-plane-"}}]}}' > /dev/null
-echo "rule ${CW_ALARM_RULE_NAME}: upserted on default bus"
-
-run events put-targets --region "$REGION" \
-  --rule "$CW_ALARM_RULE_NAME" \
-  --targets "Id=overseer-intake-queue,Arn=${QUEUE_ARN}" > /dev/null
-echo "rule ${CW_ALARM_RULE_NAME}: target ${QUEUE_NAME}"
-
-# ── 5. Queue policy: allow EventBridge (scoped to the two rules) ────────────
+# ── 4. Queue policy: allow EventBridge (scoped to the alert rule) ───────────
 ALERT_RULE_ARN="arn:aws:events:${REGION}:${ACCOUNT_ID}:rule/${BUS_NAME}/${ALERT_RULE_NAME}"
-CW_RULE_ARN="arn:aws:events:${REGION}:${ACCOUNT_ID}:rule/${CW_ALARM_RULE_NAME}"
 POLICY=$(cat <<JSON
 {
   "Version": "2012-10-17",
@@ -205,7 +188,7 @@ POLICY=$(cat <<JSON
       "Principal": {"Service": "events.amazonaws.com"},
       "Action": "sqs:SendMessage",
       "Resource": "${QUEUE_ARN}",
-      "Condition": {"ArnEquals": {"aws:SourceArn": ["${ALERT_RULE_ARN}", "${CW_RULE_ARN}"]}}
+      "Condition": {"ArnEquals": {"aws:SourceArn": ["${ALERT_RULE_ARN}"]}}
     }
   ]
 }
@@ -224,7 +207,7 @@ echo "== Done. Bus=${BUS_ARN}"
 echo "== Queue=${QUEUE_ARN} DLQ=${DLQ_ARN}"
 echo "== Emitter IAM: run ./infrastructure/attach_overseer_put_events_policy.sh next."
 
-# ── 6. SNS forwarder: alpha-engine-alerts → nousergon-alerts bus ──────────
+# ── 5. SNS forwarder: alpha-engine-alerts → nousergon-alerts bus ──────────
 # (alpha-engine-config-I2908) — bridges the gap where native Step-Functions
 # sns:publish ASL states and raw boto3 sns.publish() call sites bypass both
 # krepis chokepoints and never reach the overseer bus. The forwarder Lambda
