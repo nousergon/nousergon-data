@@ -3,38 +3,32 @@
 
 WHY: the Friday dry-preflight is structurally blind to every bug class that
 fails Saturday's live run — `--preflight-only`/`--dry-run` never execute
-`rag.pipelines.filing_change_detection` (data) or the real held-thesis-
-update / qual-analyst / structured-output-retry paths (research) against
-live data. This canary actually replays those 3 paths, on a schedule AND
-per-PR, so a regression is caught before Saturday instead of during it.
+`rag.pipelines.filing_change_detection` against live data. This canary
+replays that path, on a schedule AND per-PR, so a regression is caught
+before Saturday instead of during it. (The two research probes it once also
+ran guarded V1 research paths that no longer run weekly; they were removed.)
 
 TWO CALLERS, ONE DISPATCH PATH:
   1. EventBridge (Thursday cron) invokes this Lambda directly with
-     `{"mode": "scheduled"}` — `research_ref`/`data_ref` default to `main`.
-  2. A thin GHA shim on `crucible-research`/`nousergon-data` (gated by the
-     `canary:replay` label) invokes this Lambda SYNCHRONOUSLY with
-     `{"mode": "pr", "research_ref": ..., "data_ref": ..., "pr_number": ...}`
-     — whichever repo's PR triggered the run supplies its own branch ref;
-     the OTHER repo defaults to `main`. Brian's binding ruling on #2246: the
-     canary ALWAYS runs all 3 probes together regardless of which repo
-     changed — a per-repo PR still exercises the full weekly-critical path.
+     `{"mode": "scheduled"}` — `data_ref` defaults to `main`.
+  2. A thin GHA shim on `nousergon-data` (gated by the `canary:replay`
+     label) invokes this Lambda SYNCHRONOUSLY with
+     `{"mode": "pr", "data_ref": ..., "pr_number": ...}`.
 
-Mechanism (mirrors ci-watch-dispatcher/index.py's PROVEN async spot-dispatch
-shape via the shared `nousergon_lib.spot_dispatch` primitives — every
+Mechanism (the fleet's async spot-dispatch shape via the shared `nousergon_lib.spot_dispatch` primitives — every
 dispatcher in this fleet is deliberately ASYNC: none bets a gating operation
 on Lambda's 900s hard ceiling under spot-capacity/LLM-latency variance):
   1. `spot_dispatch.launch_with_fallback()` — spot first, on-demand fallback
      on capacity exhaustion across all pools.
   2. Wait for the instance to run + its SSM agent to come Online.
   3. Fire an async, detached `ssm send-command` (AWS-RunShellScript) that
-     fetches the fleet PAT from SSM, clones alpha-engine-config, then
-     `exec`s `infrastructure/canary_replay_spot_bootstrap.sh` (built by a
-     sibling agent in that repo) with the resolved refs/run-token/mode. The
-     box self-terminates (InstanceInitiatedShutdownBehavior=terminate + its
-     own on-box watchdog — config#1472 shape).
+     runs the krepis.spot_bootstrap render of `_bootstrap_spec`: a clone of
+     this public repo (no credential), then `canary_probes.sh` (beside this
+     file) as the run user with the resolved refs/run-token/mode. The box
+     self-terminates (InstanceInitiatedShutdownBehavior=terminate + the
+     rendered watchdog, hard timeout and dead-man — config#1472 shape).
 
-DETERMINISTIC run_token (the key divergence from ci-watch-dispatcher's
-random uuid4): the SCHEDULED path derives `sched-{isoyear}w{isoweek:02d}`
+DETERMINISTIC run_token (not a random uuid4): the SCHEDULED path derives `sched-{isoyear}w{isoweek:02d}`
 from the current UTC date, and the PR path derives
 `pr-{repo-with-slash-flattened}-{pr_number}-{sha[:12]}` from the event
 (plus `-a{run_attempt}` when the caller's GHA run attempt is > 1, so a
@@ -58,7 +52,7 @@ never observe a leftover verdict from a previous dispatch; the launched
 verdict also carries `dispatched_at` for a caller that wants an extra,
 independent freshness check on top.
 
-SYNCHRONOUS CONTRACT (mirrors ci-watch-dispatcher): every anticipated
+SYNCHRONOUS CONTRACT: every anticipated
 failure mode — concurrency skip, spot+on-demand launch exhaustion, a
 malformed event, a stale-marker clear failure, a post-launch SSM
 failure — returns a clean, well-formed
@@ -69,11 +63,10 @@ exception (which EventBridge's Thursday caller then retries, the correct
 behavior for a scheduled invocation).
 
 IAM PROFILE — deliberately NOT the shared trading-executor or dashboard
-profile. Uses `alpha-engine-canary-replay-executor-profile` (a sibling
-agent in alpha-engine-config), because the per-PR trigger path means this
+profile. Uses `alpha-engine-canary-replay-executor-profile`, because the per-PR trigger path means this
 box is reachable from PR content a contributor (not just a scheduled
 trigger) can influence — blast-radius isolation matters more here than for
-ci-watch/sf-watch.
+scheduled-only lanes.
 
 Managed OUTSIDE CloudFormation (same as every sibling dispatcher):
 operator-deployed via `deploy.sh --bootstrap`. Merging the PR has ZERO live
@@ -83,6 +76,7 @@ EventBridge rule are wired.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -90,6 +84,13 @@ import time
 from datetime import datetime, timezone
 
 import boto3
+from krepis.spot_bootstrap import (
+    PrivilegeDrop,
+    RunLog,
+    SpotBootstrapSpec,
+    SsmSecret,
+    render_bootstrap,
+)
 from nousergon_lib import spot_dispatch
 from nousergon_lib.spot_dispatch import (
     SpotLaunchError,  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
@@ -136,23 +137,34 @@ CANARY_REPLAY_TAG_NAME = "alpha-engine-canary-replay-spot"
 CANARY_REPLAY_RUN_TOKEN_TAG_KEY = "canary-replay-run-token"
 MARKER_BUCKET = os.environ.get("CANARY_REPLAY_MARKER_BUCKET", "alpha-engine-research")
 
-CANARY_REPLAY_GH_PAT_SSM = os.environ.get(
-    "CANARY_REPLAY_GH_PAT_SSM", "/alpha-engine/saturday_sf_watch/github_pat"
+# The box is provisioned by krepis.spot_bootstrap (see `_bootstrap_spec`): a
+# credential-free clone of this public repo at BOOTSTRAP_REF (main: a PR's own
+# canary never runs that PR's copy of the box workload, and branches cut before
+# the script existed keep working), then PROBES_SCRIPT as RUN_USER.
+CANARY_REPLAY_BOOTSTRAP_REPO = os.environ.get(
+    "CANARY_REPLAY_BOOTSTRAP_REPO", "nousergon/nousergon-data"
 )
-CANARY_REPLAY_CONFIG_REPO = os.environ.get(
-    "CANARY_REPLAY_CONFIG_REPO", "nousergon/alpha-engine-config"
+CANARY_REPLAY_BOOTSTRAP_REF = os.environ.get("CANARY_REPLAY_BOOTSTRAP_REF", "main")
+RUN_USER = "ec2-user"
+WORK_ROOT = f"/home/{RUN_USER}"
+BOOTSTRAP_CHECKOUT = f"{WORK_ROOT}/canary-bootstrap"
+PROBES_SCRIPT = "infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh"
+MARKER_SENTINEL = f"{WORK_ROOT}/.canary-marker-written"
+RAG_DATABASE_URL_SSM = os.environ.get(
+    "CANARY_REPLAY_RAG_DATABASE_URL_SSM", "/alpha-engine/RAG_DATABASE_URL"
 )
-CANARY_REPLAY_CONFIG_BRANCH = os.environ.get("CANARY_REPLAY_CONFIG_BRANCH", "main")
 # Nominal probe runtime ~5-10 min; generous headroom without the fleet's
 # usual 2h dispatcher-level ceiling — this box's own work is small and
-# bounded, unlike groom/ci-watch/sf-watch. Matches
-# canary_replay_spot_bootstrap.sh's own MAX_RUNTIME_SECONDS default.
+# bounded. It is both the SSM executionTimeout and the box's hard cap.
 MAX_RUNTIME_SECONDS = int(os.environ.get("CANARY_REPLAY_MAX_RUNTIME_SECONDS", "2400"))
+# Dead-man failsafe, armed before anything can fail; above the hard cap.
+DEADMAN_SECONDS = int(os.environ.get("CANARY_REPLAY_DEADMAN_SECONDS", "25200"))
+SHUTDOWN_DELAY_SECONDS = 60
 SSM_ONLINE_BUDGET_SEC = int(os.environ.get("CANARY_REPLAY_SSM_ONLINE_BUDGET_SEC", "180"))
 CW_LOG_GROUP = os.environ.get("CANARY_REPLAY_CW_LOG_GROUP", "/alpha-engine/canary-replay-spot")
 
 # Defense-in-depth allowlists for event fields embedded verbatim into the SSM
-# shell command below (mirrors ci-watch-dispatcher's _REPO_RE/_SHA_RE). These
+# shell command below. These
 # come from a GHA job (not raw external user input), but the same cheap
 # regex check rules out shell-metacharacter injection outright.
 _REF_RE = re.compile(r"^[A-Za-z0-9_./-]{1,200}$")
@@ -215,20 +227,19 @@ def _pr_run_token(repo: str, pr_number: str, sha: str, run_attempt: str = "1") -
     return token
 
 
-def _resolve_event_fields(event: dict) -> tuple[str, str, str, str]:
+def _resolve_event_fields(event: dict) -> tuple[str, str, str]:
     """Validate the caller's payload; raises _InvalidEvent on any
     missing/malformed field (caught once, at the handler, and converted to a
     clean launched:false — see module docstring's synchronous contract).
 
-    Returns (mode, research_ref, data_ref, run_token).
+    Returns (mode, data_ref, run_token).
     """
     mode = _require(event, "mode", _MODE_RE)
-    research_ref = _optional(event, "research_ref", _REF_RE, default="main")
     data_ref = _optional(event, "data_ref", _REF_RE, default="main")
 
     if mode == "scheduled":
         run_token = _scheduled_run_token(datetime.now(timezone.utc))
-        return mode, research_ref, data_ref, run_token
+        return mode, data_ref, run_token
 
     # mode == "pr"
     repo = _require(event, "repo", _REPO_RE)
@@ -236,34 +247,90 @@ def _resolve_event_fields(event: dict) -> tuple[str, str, str, str]:
     sha = _require(event, "sha", _SHA_RE)
     run_attempt = _optional(event, "run_attempt", _RUN_ATTEMPT_RE, default="1")
     run_token = _pr_run_token(repo, pr_number, sha, run_attempt)
-    return mode, research_ref, data_ref, run_token
+    return mode, data_ref, run_token
 
 
-def _bootstrap_command(research_ref: str, data_ref: str, run_token: str, mode: str) -> str:
-    """The async SSM RunShellScript body: fetch PAT, clone config, exec
-    canary_replay_spot_bootstrap.sh (built by a sibling agent in
-    alpha-engine-config). Any prelude failure shuts the box down so a
-    botched launch never idles (mirrors ci-watch-dispatcher's prelude
-    fail() trap exactly)."""
-    return f"""set -uo pipefail
-export AWS_DEFAULT_REGION={REGION}
-export HOME=/root
-fail() {{ echo "[canary-replay-prelude] FATAL: $1"; shutdown -h now; exit 1; }}
-dnf install -y -q git python3.12 python3.12-pip >/dev/null 2>&1 \
-  || fail "runtime install (git/python3.12) failed"
-PAT=$(aws ssm get-parameter --name {CANARY_REPLAY_GH_PAT_SSM} --with-decryption \
-  --query Parameter.Value --output text --region {REGION} 2>/dev/null) || fail "PAT read failed"
-[ -n "$PAT" ] || fail "PAT empty"
-git config --global --add safe.directory '*' || true
-rm -rf /home/ec2-user/alpha-engine-config
-git clone --depth 1 --branch {CANARY_REPLAY_CONFIG_BRANCH} \
-  "https://x-access-token:${{PAT}}@github.com/{CANARY_REPLAY_CONFIG_REPO}.git" \
-  /home/ec2-user/alpha-engine-config || fail "clone failed"
-cd /home/ec2-user/alpha-engine-config
-exec bash infrastructure/canary_replay_spot_bootstrap.sh \
-  --research-ref "{research_ref}" --data-ref "{data_ref}" \
-  --run-token "{run_token}" --mode "{mode}"
-"""
+def _marker_key(run_token: str) -> str:
+    return f"tmp/canary/{run_token}.json"
+
+
+def _fail_marker_command(run_token: str, run_log_uri: str, detail: str) -> str:
+    """One shell line that writes a synthetic FAIL marker unless the probes
+    already wrote this run's marker (they touch MARKER_SENTINEL after the
+    upload; a local file needs no S3 read grant). Without it a poller waits
+    out its whole budget for a marker that never comes. Never fails."""
+    payload = json.dumps({
+        "run_id": run_token,
+        "overall_status": "FAIL",
+        "probes": [],
+        "detail": detail,
+        "run_log_s3_uri": run_log_uri,
+    })
+    target = f"s3://{MARKER_BUCKET}/{_marker_key(run_token)}"
+    return (
+        f"[ -e {MARKER_SENTINEL} ] || "
+        f"{{ printf '%s' '{payload}' | aws s3 cp - {target} "
+        f"--content-type application/json --region {REGION} >/dev/null 2>&1 "
+        f"&& echo '[canary-replay] wrote synthetic FAIL marker: {detail}'; }} || true"
+    )
+
+
+def _bootstrap_spec(data_ref: str, run_token: str, mode: str,
+                    now: datetime) -> SpotBootstrapSpec:
+    """The canary box, rendered by krepis.spot_bootstrap (the fleet's spot
+    bootstrap): dead-man, SSM watchdog, hard timeout, python3.12, run-log
+    shipping, SSM secrets, privilege drop and delayed self-terminate."""
+    run_log_uri = (
+        f"s3://{MARKER_BUCKET}/overseer/run_logs/canary-replay/"
+        f"{now:%Y/%m/%d}/{run_token}.log"
+    )
+    return SpotBootstrapSpec(
+        repo_url=f"https://github.com/{CANARY_REPLAY_BOOTSTRAP_REPO}.git",
+        checkout=BOOTSTRAP_CHECKOUT,
+        branch=CANARY_REPLAY_BOOTSTRAP_REF,
+        region=REGION,
+        max_runtime_seconds=MAX_RUNTIME_SECONDS,
+        deadman_seconds=DEADMAN_SECONDS,
+        unit_prefix="canary-replay",
+        run_log=RunLog(local_path=f"/var/log/canary-replay-{run_token}.log", s3_uri=run_log_uri),
+        secrets=(
+            SsmSecret("RAG_DATABASE_URL", RAG_DATABASE_URL_SSM, required=True, via_file=True),
+        ),
+        shutdown_delay_seconds=SHUTDOWN_DELAY_SECONDS,
+        finish_hook='[ "$rc" -eq 0 ] || ' + _fail_marker_command(
+            run_token, run_log_uri, "box exited non-zero before writing a marker"),
+        record_before_kill=_fail_marker_command(run_token, run_log_uri, "box killed by a timer"),
+        # A sentinel left by an earlier run would suppress this run's FAIL marker.
+        pre_exec_hook=f"rm -f {MARKER_SENTINEL}",
+        privilege_drop=PrivilegeDrop(
+            user=RUN_USER,
+            command=(
+                "bash", f"{BOOTSTRAP_CHECKOUT}/{PROBES_SCRIPT}",
+                "--data-ref", data_ref,
+                "--run-token", run_token, "--mode", mode,
+            ),
+            env=(
+                ("HOME", WORK_ROOT),
+                ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                ("AWS_DEFAULT_REGION", REGION),
+                ("CANARY_MARKER_BUCKET", MARKER_BUCKET),
+                ("CANARY_WORK_ROOT", WORK_ROOT),
+                ("CANARY_MARKER_SENTINEL", MARKER_SENTINEL),
+                ("CANARY_RUN_LOG_S3_URI", run_log_uri),
+            ),
+            secret_env_vars=("RAG_DATABASE_URL",),
+            chown=(BOOTSTRAP_CHECKOUT,),
+            secret_file_prefix="canary-secret-env",
+        ),
+    )
+
+
+def _bootstrap_command(data_ref: str, run_token: str, mode: str) -> str:
+    """The async SSM RunShellScript body. Event fields reach it only after
+    their allowlists (`_resolve_event_fields`)."""
+    return render_bootstrap(
+        _bootstrap_spec(data_ref, run_token, mode, datetime.now(timezone.utc))
+    )
 
 
 def _launch_instance(run_token: str) -> tuple[str, str]:
@@ -296,12 +363,11 @@ def _wait_ssm_online(instance_id: str) -> None:
     )
 
 
-def _send_bootstrap(instance_id: str, research_ref: str, data_ref: str,
-                    run_token: str, mode: str) -> str:
+def _send_bootstrap(instance_id: str, data_ref: str, run_token: str, mode: str) -> str:
     """Fire the async, detached SSM command that runs the canary + self-terminates."""
     return spot_dispatch.send_async_command(
         instance_id,
-        _bootstrap_command(research_ref, data_ref, run_token, mode),
+        _bootstrap_command(data_ref, run_token, mode),
         comment=f"canary-replay ({mode}, token {run_token[:24]})",
         region=REGION,
         cw_log_group=CW_LOG_GROUP,
@@ -359,12 +425,12 @@ def _clear_stale_marker(run_token: str) -> None:
     trust to be freshly reported.
     """
     boto3.client("s3", region_name=REGION).delete_object(
-        Bucket=MARKER_BUCKET, Key=f"tmp/canary/{run_token}.json"
+        Bucket=MARKER_BUCKET, Key=_marker_key(run_token)
     )
 
 
-def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
-                               run_token: str) -> dict:
+def _launch_canary_replay_spot(mode: str, data_ref: str,
+                               run_token: str) -> dict[str, object]:
     """Launch + bootstrap the canary box. SYNCHRONOUS contract: every
     anticipated failure mode returns a clean, well-formed launched:false
     rather than raising — see module docstring."""
@@ -374,6 +440,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
 
     dedupe_degraded = False
     dedupe_probe_error = ""
+    existing: list[str]
     try:
         existing = _running_canary_instance_ids(run_token)
     except SpotProbeError as exc:
@@ -399,7 +466,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
         # freshness floor stays 0 and it accepts the live box's own marker.
         return {"launched": False, "reason": "concurrent_skip",
                 "existing_instance_ids": existing, "run_token": run_token,
-                "marker_key": f"tmp/canary/{run_token}.json"}
+                "marker_key": _marker_key(run_token)}
 
     try:
         _clear_stale_marker(run_token)
@@ -426,7 +493,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
 
     try:
         _wait_ssm_online(instance_id)
-        command_id = _send_bootstrap(instance_id, research_ref, data_ref, run_token, mode)
+        command_id = _send_bootstrap(instance_id, data_ref, run_token, mode)
     except Exception as exc:  # noqa: BLE001 — converted to a clean launched:false
         _terminate_instance(instance_id)
         logger.error("canary-replay post-launch step failed for %s: %s: %s",
@@ -437,21 +504,20 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
 
     logger.info(
         "canary-replay dispatched: instance=%s market=%s command=%s mode=%s "
-        "research_ref=%s data_ref=%s run_token=%s dedupe_degraded=%s",
-        instance_id, market, command_id, mode, research_ref, data_ref, run_token,
+        "data_ref=%s run_token=%s dedupe_degraded=%s",
+        instance_id, market, command_id, mode, data_ref, run_token,
         dedupe_degraded,
     )
-    verdict = {
+    verdict: dict[str, object] = {
         "launched": True,
         "reason": "launched",
         "instance_id": instance_id,
         "market": market,
         "command_id": command_id,
         "mode": mode,
-        "research_ref": research_ref,
         "data_ref": data_ref,
         "run_token": run_token,
-        "marker_key": f"tmp/canary/{run_token}.json",
+        "marker_key": _marker_key(run_token),
         # config-I2753 defense-in-depth: the primary fix is
         # _clear_stale_marker() above, but a caller that independently
         # wants to double-check freshness (belt-and-suspenders against any
@@ -468,7 +534,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
 def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """Entrypoint for both callers — see module docstring. `event` carries
     `{"mode": "scheduled"}` (EventBridge Thursday cron) or
-    `{"mode": "pr", "repo", "pr_number", "sha", "research_ref"?, "data_ref"?}`
+    `{"mode": "pr", "repo", "pr_number", "sha", "data_ref"?}`
     (GHA per-PR shim, synchronous invoke).
 
     Returns {"launched": bool, "reason": str, "run_token": str, ...} — the
@@ -480,13 +546,13 @@ def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 
     """
     event = event or {}
     try:
-        mode, research_ref, data_ref, run_token = _resolve_event_fields(event)
+        mode, data_ref, run_token = _resolve_event_fields(event)
     except _InvalidEvent as exc:
         logger.error("invalid canary-replay event: %s", exc)
         return {"launched": False, "reason": "invalid_event", "error": str(exc)}
 
     logger.info(
-        "canary-replay trigger: mode=%s research_ref=%s data_ref=%s run_token=%s",
-        mode, research_ref, data_ref, run_token,
+        "canary-replay trigger: mode=%s data_ref=%s run_token=%s",
+        mode, data_ref, run_token,
     )
-    return _launch_canary_replay_spot(mode, research_ref, data_ref, run_token)
+    return _launch_canary_replay_spot(mode, data_ref, run_token)

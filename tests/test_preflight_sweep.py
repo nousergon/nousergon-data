@@ -1610,7 +1610,8 @@ def test_a_stale_dedicated_box_acknowledgement_fails_the_run(tmp_path: Any) -> N
 # ── A retired stage is not run, and is never silent (alpha-engine-config-I13374) ─
 
 
-#: Brian 2026-11-07 (Backtester) and 2026-11-10 ("Retire all 8").
+#: Brian 2026-11-07 (Backtester) and 2026-11-10 ("Retire all 8"), plus the
+#: v1 data stages whose launchers were deleted (alpha-engine-config-I10655).
 RETIRED_STAGES = (
     "Backtester",
     "ParityParallel.PitParityLookahead",
@@ -1621,6 +1622,8 @@ RETIRED_STAGES = (
     "EvaluatorOptimize",
     "PredictorBacktest",
     "PortfolioOptimizerBacktest",
+    "ResearchPredictorParallel.DataPhase2",
+    "ResearchPredictorParallel.RAGIngestion",
 )
 
 

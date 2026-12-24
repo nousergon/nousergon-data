@@ -9,10 +9,11 @@ way to learn the guard fired. The hand-off is now:
 1. ``weekly_collector.py --guard-skip-record PATH`` writes the guard's reason
    to PATH iff the mode reported ``status=skipped`` (and removes PATH
    otherwise, so a leftover can never excuse a run that executed).
-2. The v1 launcher that staged the record and passed it to
-   ``krepis.stage_coverage assert --not-applicable-reason``
-   (``spot_morning_enrich.sh``) is deleted: no state machine ran it, and the
-   dispatcher's ``morning-enrich`` workload does not pass the flag.
+2. The v1 launcher (``infrastructure/spot_morning_enrich.sh``) staged that
+   record and passed the reason to ``krepis.stage_coverage assert
+   --not-applicable-reason``. That launcher had no caller and was deleted
+   with the v1 DataPhase2/RAGIngestion stages; this file now pins only the
+   collector half.
 """
 
 from __future__ import annotations

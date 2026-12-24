@@ -5,10 +5,10 @@
   "note": "Shrink-only ceiling of S-46 findings per SF definition per rule. Never raise an entry; lower it with `python3 validators/sf_entrypoint_lint.py --update` when a finding is removed.",
   "totals": {
     "task-undeclared-entrypoint": 1,
-    "task-not-an-entrypoint": 140,
+    "task-not-an-entrypoint": 136,
     "task-inline-shell-logic": 13,
-    "choice-beyond-outcome": 163,
-    "files": 6
+    "choice-beyond-outcome": 156,
+    "files": 5
   },
   "files": {
     "infrastructure/step-functions/data-collection.asl.json": {
@@ -35,10 +35,6 @@
       "task-not-an-entrypoint": 29,
       "task-inline-shell-logic": 3,
       "choice-beyond-outcome": 18
-    },
-    "infrastructure/step_function_groom.json": {
-      "task-not-an-entrypoint": 4,
-      "choice-beyond-outcome": 7
     }
   }
 }

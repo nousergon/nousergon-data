@@ -27,9 +27,6 @@ import re
 
 _REPO_ROOT = pathlib.Path(__file__).parent.parent
 _WEEKLY = _REPO_ROOT / "infrastructure" / "step_function.json"
-_WATCH_DEPLOY = (
-    _REPO_ROOT / "infrastructure" / "lambdas" / "saturday-sf-watch-dispatcher" / "deploy.sh"
-)
 
 
 def _definition() -> dict:
@@ -79,14 +76,3 @@ def test_global_timeout_clears_longest_legitimate_composition():
         "global ceiling above 24h stops being a same-day hang signal"
     )
 
-
-def test_timed_out_routes_into_sf_watch():
-    """The ceiling is only load-bearing because TIMED_OUT lands in sf-watch:
-    the dispatcher's EventBridge EVENT_PATTERN must match TIMED_OUT for the
-    weekly pipeline."""
-    deploy = _WATCH_DEPLOY.read_text()
-    match = re.search(r'"status":\s*\[([^\]]*)\]', deploy)
-    assert match, "EVENT_PATTERN status list not found in sf-watch deploy.sh"
-    statuses = {s.strip().strip('"') for s in match.group(1).split(",")}
-    assert "TIMED_OUT" in statuses
-    assert "ne-weekly-freshness-pipeline" in deploy

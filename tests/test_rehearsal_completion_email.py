@@ -12,15 +12,15 @@ workload script the launcher sends over SSM.
 Pinned here:
   * ``send_step_email`` sends nothing under a ``rehearsal-*`` RUN_TOKEN, logs
     the would-be email instead, and returns True (nothing failed);
-  * production execution names, and no RUN_TOKEN at all, still send;
-  * the RAG and DataPhase2 launchers forward RUN_TOKEN into the workload.
+  * production execution names, and no RUN_TOKEN at all, still send.
+
+The v1 RAG and DataPhase2 launchers that forwarded RUN_TOKEN into the
+workload were deleted with those v1 stages.
 """
 
 from __future__ import annotations
 
 import logging
-import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -28,7 +28,6 @@ import pytest
 import emailer
 
 ROOT = Path(__file__).resolve().parent.parent
-INFRA = ROOT / "infrastructure"
 
 _RESULTS = {
     "phase": "RAG",
@@ -101,49 +100,6 @@ def test_rehearsal_execution_reads_the_prefix():
     assert emailer.rehearsal_execution({"RUN_TOKEN": " rehearsal-x "}) == "rehearsal-x"
     assert emailer.rehearsal_execution({"RUN_TOKEN": ""}) is None
     assert emailer.rehearsal_execution({}) is None
-
-
-# ── launcher → workload forwarding ───────────────────────────────────────────
-
-
-def _run_token_export_block() -> str:
-    text = (INFRA / "_spot_common.sh").read_text()
-    m = re.search(r"^if \[ -n \"\$\{RUN_TOKEN:-\}\" \]; then\n.*?^fi\n", text, re.S | re.M)
-    assert m, "_spot_common.sh no longer defines _RUN_TOKEN_EXPORT the way this test reads it"
-    return m.group(0)
-
-
-@pytest.mark.parametrize("token", ["rehearsal-2026-10-16-2", "weird token; $(touch /nonexistent)"])
-def test_spot_common_export_line_round_trips_the_token(token):
-    """The line _spot_common.sh builds, run on the worker, re-creates RUN_TOKEN exactly."""
-    script = _run_token_export_block() + 'bash -c "${_RUN_TOKEN_EXPORT}"\'printf %s "$RUN_TOKEN"\''
-    out = subprocess.run(
-        ["bash", "-c", script], env={"RUN_TOKEN": token, "PATH": "/usr/bin:/bin"},
-        capture_output=True, text=True, check=True,
-    )
-    assert out.stdout == token
-
-
-def _heredoc(path: Path, opener: str, terminator: str) -> str:
-    text = path.read_text()
-    start = text.index(opener)
-    end = text.index("\n" + terminator + "\n", start)
-    return text[start:end]
-
-
-def test_rag_ingestion_workload_carries_the_run_token():
-    body = _heredoc(INFRA / "spot_rag_ingestion.sh", 'run_ssm "rag-ingestion"', "WORKLOAD")
-    assert "${_RUN_TOKEN_EXPORT}" in body
-    assert body.index("${_RUN_TOKEN_EXPORT}") < body.index("run_weekly_ingestion.sh"), (
-        "RUN_TOKEN must be exported before the ingestion (and its completion email) runs"
-    )
-
-
-def test_data_phase2_workload_carries_the_run_token():
-    body = _heredoc(INFRA / "spot_data_weekly.sh", 'run_ssm "phase2-only"', "PHASE2_ONLY")
-    line = "export RUN_TOKEN=$(printf '%q' \"${RUN_TOKEN:-}\")"
-    assert line in body
-    assert body.index(line) < body.index("weekly_collector.py --phase 2")
 
 
 def test_rag_completion_email_goes_through_send_step_email():

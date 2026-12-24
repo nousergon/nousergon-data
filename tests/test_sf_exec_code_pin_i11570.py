@@ -6,18 +6,16 @@ command, whose first line was ``git -C /home/ec2-user/alpha-engine-data pull
 ``dafacc5 -> 6d2460d`` (PR1927) in the middle of the execution, and one
 execution ran two code SHAs. Its outputs could not be tied to either.
 
-The fix has two halves, and this module pins both:
+The fix had two halves; this module pins the first:
 
 1. **Launcher box.** Every weekly-SF stage syncs its checkouts through
    ``infrastructure/exec_code_pin.sh <execution name> <checkout>``. The first
    call per (execution, checkout) pulls main and records the SHA; every later
    call in the same execution — the next stage, a re-issue, a parallel
    sibling — checks that SHA out and never pulls.
-2. **Spot worker.** MorningEnrich / DataPhase1 / RAGIngestion launch a worker
-   that clones ``--branch main`` on every launch, so a re-issue's worker would
-   still land on newer code. ``_spot_common.sh::bootstrap_spot`` now checks the
-   worker out at the launcher's pin, read via ``$RUN_TOKEN`` (the execution
-   name ``krepis.ssm_log_capture`` hands its child).
+2. **Spot worker.** ``_spot_common.sh::bootstrap_spot`` checked the v1
+   MorningEnrich / DataPhase1 / RAGIngestion worker out at the launcher's
+   pin. That file was deleted with the v1 DataPhase2/RAGIngestion stages.
 """
 
 from __future__ import annotations
@@ -36,7 +34,6 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _INFRA = _REPO_ROOT / "infrastructure"
 _SF_PATH = _INFRA / "step_function.json"
 _HELPER = _INFRA / "exec_code_pin.sh"
-_SPOT_COMMON = _INFRA / "_spot_common.sh"
 
 _BOX_HELPER = "/home/ec2-user/alpha-engine-data/infrastructure/exec_code_pin.sh"
 _LOCK = "/home/ec2-user/.ae-git-sync.lock"
@@ -468,53 +465,3 @@ def test_a_corrupt_mirror_fails_loud(box):
     assert r.returncode != 0
     assert "not a 40-hex SHA" in r.stderr
 
-
-# ── 2. spot worker: _spot_common.sh ─────────────────────────────────────────
-
-
-def _function_source(name: str) -> str:
-    text = _SPOT_COMMON.read_text()
-    m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.M | re.S)
-    assert m, f"{name}() not found in _spot_common.sh"
-    return m.group(0)
-
-
-def _worker_pin(tmp_path: Path, *, run_token: str | None, branch: str = "main") -> subprocess.CompletedProcess:
-    script = (
-        "set -euo pipefail\n"
-        + _function_source("_exec_code_pin_sha")
-        + '_exec_code_pin_sha\n'
-    )
-    env = {"PATH": os.environ["PATH"], "AE_EXEC_PIN_ROOT": str(tmp_path), "BRANCH": branch}
-    if run_token is not None:
-        env["RUN_TOKEN"] = run_token
-    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
-
-
-def test_worker_reads_the_launchers_pin_via_run_token(tmp_path):
-    sha = "a" * 40
-    (tmp_path / "exec-1").mkdir()
-    (tmp_path / "exec-1" / "alpha-engine-data").write_text(sha + "\n")
-    r = _worker_pin(tmp_path, run_token="exec-1")
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == sha
-    # No pin for this execution (laptop run, older launcher) -> no pin.
-    assert _worker_pin(tmp_path, run_token="exec-2").stdout.strip() == ""
-    assert _worker_pin(tmp_path, run_token=None).stdout.strip() == ""
-    # An explicit --branch is an operator asking for that branch: honour it.
-    assert _worker_pin(tmp_path, run_token="exec-1", branch="feature").stdout.strip() == ""
-
-
-def test_worker_is_pinned_inside_bootstrap_before_deps():
-    """bootstrap_spot() must end by pinning the worker checkout, so
-    install_deps (always called right after it) installs requirements.txt from
-    the pinned tree, and an in-stage relaunch (_spot_relaunch.sh re-execs the
-    launcher) re-pins the replacement worker."""
-    body = _function_source("bootstrap_spot")
-    assert body.rstrip().splitlines()[-2].strip() == "pin_worker_checkout"
-    pin = _function_source("pin_worker_checkout")
-    assert "checkout -q --detach" in pin
-    assert "exit 1" in pin, "a worker that cannot reach the pin must fail, not run main"
-    for launcher in ("spot_rag_ingestion.sh",):
-        text = (_INFRA / launcher).read_text()
-        assert text.index("\nbootstrap_spot\n") < text.index("\ninstall_deps\n"), launcher
