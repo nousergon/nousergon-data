@@ -224,22 +224,27 @@ class TestHandler(unittest.TestCase):
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
-    def test_every_message_is_sent_as_plain_text(self, mock_boto, mock_urlopen):
-        """Telegram answered HTTP 400 to every message with an unescaped "-" while
-        parse_mode was set, and messages that are no alarm were dropped."""
+    def test_messages_are_sent_as_plain_text(self, mock_boto, mock_urlopen):
+        """Telegram refused all 83 alarms from August to December 2026, because
+        parse_mode was set and "-" was not escaped."""
         mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "12345"}}
         mock_urlopen.return_value.__enter__.return_value.read.return_value = b'{"ok": true}'
-        for message, sent in {
-            json.dumps({"kind": "x", "message": "AWS account 1: ConsoleLogin (a-b.c)"}): "AWS account 1: ConsoleLogin (a-b.c)",
-            json.dumps({"other": 1}): '{"other": 1}',
-            "[1]": "[1]",
-            "plain - text.": "plain - text.",
-        }.items():
+        text = "AWS account 1: ConsoleLogin (a-b.c)"
+        result = index.handler({"Records": [{"Sns": {"Message": json.dumps({"message": text})}}]}, None)
+        self.assertEqual(result["sent"], 1)
+        payload = json.loads(mock_urlopen.call_args[0][0].data)
+        self.assertEqual(payload["text"], text)
+        self.assertNotIn("parse_mode", payload)
+
+    @patch("index.urllib.request.urlopen")
+    @patch("index.boto3.client")
+    def test_text_with_its_own_telegram_leg_is_skipped(self, mock_boto, mock_urlopen):
+        """Job pages reach Telegram from the job itself; here they would come twice."""
+        mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "12345"}}
+        for message in ("[page] a job failed", "[1]", '{"other": 1}'):
             result = index.handler({"Records": [{"Sns": {"Message": message}}]}, None)
-            self.assertEqual(result["sent"], 1)
-            payload = json.loads(mock_urlopen.call_args[0][0].data)
-            self.assertEqual(payload["text"], sent)
-            self.assertNotIn("parse_mode", payload)
+            self.assertEqual(result["results"][0]["status"], "skipped")
+        mock_urlopen.assert_not_called()
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
@@ -271,10 +276,10 @@ class TestHandler(unittest.TestCase):
     @patch("index._send_telegram", return_value=None)
     @patch("index.boto3.client")
     def test_a_message_that_did_not_arrive_is_an_error(self, mock_boto, mock_send):
-        """304 messages failed unseen: the handler returned "ok" with 0 sent."""
+        """The handler returned "ok" with 0 sent, so nobody saw it for four months."""
         mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "1"}}
         with self.assertRaisesRegex(RuntimeError, "refused 1 of 1"):
-            index.handler({"Records": [{"Sns": {"Message": "x"}}]}, None)
+            index.handler({"Records": [{"Sns": {"Message": '{"message": "x"}'}}]}, None)
 
 
 class TestHermeticImportGuard(unittest.TestCase):

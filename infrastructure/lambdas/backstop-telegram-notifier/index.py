@@ -15,8 +15,9 @@ independent channel, and a message it cannot deliver is an error of the function
 Design:
   - urllib only — zero pip dependencies, zero 3rd-party packages
   - Bot token read from SSM at EVERY invoke (no cached credentials)
-  - SNS → Lambda direct subscription (no EventBridge, no DLQ); the root-activity
-    topic subscribes it too, so messages that are no alarm are forwarded as well
+  - SNS → Lambda direct subscription (no EventBridge, no DLQ)
+  - Forwards alarms, and JSON that has a ``message`` text. Any other text is logged
+    and skipped: its publisher has its own Telegram leg, so it would arrive twice
   - A failed send raises, so it counts in the function's Errors metric
   - No dedup, no rate-limiting beyond SNS native batching
 """
@@ -190,26 +191,24 @@ def _format_alarm_message(sns_message: dict) -> str:
     return "\n".join(lines)
 
 
-def _text(message: str) -> str:
-    """An alarm is laid out for reading; any other message is sent as it came
-    (its ``message`` field, when it is JSON that has one). Always plain text:
-    Telegram refuses a whole message for one unescaped character."""
+def _text(message: str) -> str | None:
+    """The text to send, or ``None`` for a message that is not for this channel."""
     try:
         body = json.loads(message)
     except ValueError:
-        return message[:4000]
-    if isinstance(body, dict) and "AlarmName" in body:
+        return None
+    if not isinstance(body, dict):
+        return None
+    if "AlarmName" in body:
         return _format_alarm_message(body)
-    if isinstance(body, dict) and body.get("message"):
-        return str(body["message"])[:4000]
-    return message[:4000]
+    return str(body["message"])[:4000] if body.get("message") else None
 
 
 def handler(event: dict, context) -> dict:  # noqa: ARG001
-    """SNS-triggered handler: forward every message to Telegram.
+    """SNS-triggered handler: forward alarms to Telegram.
 
-    Accepts the SNS event shape (``Records[].Sns``) and forwards each unique
-    SNS message to the configured Telegram chat.
+    Accepts the SNS event shape (``Records[].Sns``) and forwards each alarm to
+    the configured Telegram chat, as plain text.
 
     Returns a summary dict with per-record outcomes. A message that did not
     arrive is an error of the function: Lambda tries twice more, and the
@@ -241,6 +240,10 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001
         message_id = str(sns_info.get("MessageId", "?"))
 
         text = _text(message_str)
+        if text is None:
+            logger.info("SNS message %s is not for this channel — skipping", message_id)
+            results.append({"message_id": message_id, "status": "skipped"})
+            continue
         resp = _send_telegram(bot_token, chat_id, text, thread_id)
         if resp and resp.get("ok"):
             sent_count += 1
@@ -251,6 +254,7 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001
             results.append({"message_id": message_id, "status": "failed", "error": err_desc})
 
     logger.info("backstop-telegram: %d/%d sent", sent_count, len(results))
-    if sent_count < len(results):
-        raise RuntimeError(f"Telegram refused {len(results) - sent_count} of {len(results)} messages")
+    failed = sum(r["status"] == "failed" for r in results)
+    if failed:
+        raise RuntimeError(f"Telegram refused {failed} of {len(results)} messages")
     return {"status": "ok", "sent": sent_count, "total": len(results), "results": results}
