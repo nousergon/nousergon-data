@@ -48,7 +48,6 @@ _KREPIS_PIN_RE = re.compile(r"^krepis>=([0-9]+\.[0-9]+\.[0-9]+)\s*$", re.MULTILI
 _KREPIS_FLOOR_REQUIRED = (
     "sf-telegram-notifier",
     "pipeline-watchdog",
-    "saturday-integrity-sentinel",
     "freshness-monitor",
 )
 

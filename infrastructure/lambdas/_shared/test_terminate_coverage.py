@@ -24,8 +24,6 @@ from _shared.terminate_coverage import (  # noqa: E402
 _EXPECTED_LAUNCHERS = frozenset(
     {
         "data-spot-dispatcher",
-        "scheduled-groom-dispatcher",
-        "ci-watch-dispatcher",
         "sf-watch-spot-dispatcher",
         "canary-replay-dispatcher",
         "alert-drain-dispatcher",
@@ -41,11 +39,6 @@ _EXPECTED_LAUNCHERS = frozenset(
         # user-data, so there is no launch→bootstrap window to terminate in;
         # plus a 2.5h watchdog sized above the job unit's timeout.
         "thinktank-spot-dispatcher",
-        # alpha-engine-config-I9329 — dedicated spot box for EvalJudgeProcess
-        # (bootstrap-only launcher; SF polls bootstrap then sends the run).
-        # Terminates on failure in the launch→bootstrap window plus a watchdog
-        # sized above the bootstrap SSM timeout.
-        "eval-judge-spot-dispatcher",
     }
 )
 

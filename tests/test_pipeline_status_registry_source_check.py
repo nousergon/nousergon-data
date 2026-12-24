@@ -23,16 +23,9 @@ The walk/filter logic below is copied verbatim (not reinvented) from
 crucible-dashboard's ``_walk_substantive_task_states`` so the two checks
 can never quietly disagree on what counts as "substantive."
 
-Coverage note (beyond dashboard-test parity): the dashboard test only
-walks Saturday / Weekday / EOD. This repo also owns
-``infrastructure/step_function_groom.json`` (the groom-pipeline SF), which
-the dashboard test has never covered. The groom SF currently has several
-substantive states with no registry entry at all (pre-existing gap, not
-introduced by this PR) — asserting on it here would fail on unrelated,
-already-existing drift rather than catching new drift, so it is walked and
-reported via a non-asserting visibility test, pending a separate
-registry-population pass for the groom pipeline. The 3 dashboard-covered
-files (Saturday/Weekday/EOD) ARE asserted on hard, per this issue's scope.
+Coverage note: the 3 dashboard-covered files (Saturday/Weekday/EOD) are
+asserted on hard, per this issue's scope. (The groom-dispatch SF that was
+walked for visibility only was deleted with its state machine.)
 """
 
 from __future__ import annotations
@@ -128,9 +121,6 @@ _SF_JSON_FILES = [
     ("EOD", REPO_ROOT / "infrastructure" / "step_function_eod.json"),
 ]
 
-# Not covered by crucible-dashboard's test at all. Walked + reported below
-# for visibility, not asserted on hard (see module docstring coverage note).
-_GROOM_SF_JSON = REPO_ROOT / "infrastructure" / "step_function_groom.json"
 
 
 def _walk_substantive_task_states(states: dict, found: set) -> set:
@@ -241,30 +231,6 @@ def test_wait_companions_in_json_are_in_wait_grouping(
         f"otherwise the wait companion will render as its own row instead "
         f"of rolling up."
     )
-
-
-def test_groom_sf_registry_coverage_visibility() -> None:
-    """Non-blocking visibility check for the groom-pipeline SF (never
-    covered by crucible-dashboard's test). Reports current registry
-    coverage rather than asserting, since the groom SF has pre-existing
-    unregistered substantive states this PR does not attempt to fix (that
-    is a separate registry-population pass, tracked outside config#2480's
-    scope). Fails only if the file goes missing entirely (a repo-layout
-    regression), not on registry gaps."""
-    assert _GROOM_SF_JSON.exists(), f"groom SF JSON not found at {_GROOM_SF_JSON}"
-
-    substantive = _all_substantive_states(_GROOM_SF_JSON)
-    substantive -= set(WAIT_GROUPING.keys())
-    missing = substantive - set(STATE_TO_ARCHIVE_PAGE.keys())
-
-    if missing:
-        print(
-            f"\ngroom SF (step_function_groom.json) has {len(missing)} "
-            f"substantive Task state(s) not yet in STATE_TO_ARCHIVE_PAGE: "
-            f"{sorted(missing)} — pre-existing gap, not asserted on here "
-            f"(dashboard test never covered groom either). See this test "
-            f"file's module docstring."
-        )
 
 
 # ── The provenance qualifier's own tests (alpha-engine-config-I9116) ─────────
