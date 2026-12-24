@@ -39,19 +39,6 @@ class TestFormatAlarmMessage(unittest.TestCase):
         self.assertIn("OK", text)
         self.assertIn("Errors", text)
 
-    def test_ok_state_shows_resolved(self):
-        msg = {
-            "AlarmName": "test-alarm",
-            "OldStateValue": "ALARM",
-            "NewStateValue": "OK",
-            "NewStateReason": "OK back to normal",
-            "Region": "us-east-1",
-            "Trigger": {},
-        }
-        text = index._format_alarm_message(msg)
-        self.assertIn("RESOLVED", text)
-        self.assertIn("OK", text)
-
     def test_long_reason_is_truncated(self):
         msg = {
             "AlarmName": "test-alarm",
@@ -238,10 +225,11 @@ class TestHandler(unittest.TestCase):
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
-    def test_text_with_its_own_telegram_leg_is_skipped(self, mock_boto, mock_urlopen):
+    def test_job_pages_and_alarms_that_end_are_skipped(self, mock_boto, mock_urlopen):
         """Job pages reach Telegram from the job itself; here they would come twice."""
         mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "12345"}}
-        for message in ("[page] a job failed", "[1]", '{"other": 1}'):
+        alarm_over = json.dumps({"AlarmName": "a", "NewStateValue": "OK"})
+        for message in (alarm_over, "[page] a job failed", "[1]", '{"other": 1}'):
             result = index.handler({"Records": [{"Sns": {"Message": message}}]}, None)
             self.assertEqual(result["results"][0]["status"], "skipped")
         mock_urlopen.assert_not_called()

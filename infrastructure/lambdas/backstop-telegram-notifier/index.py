@@ -16,7 +16,7 @@ Design:
   - urllib only — zero pip dependencies, zero 3rd-party packages
   - Bot token read from SSM at EVERY invoke (no cached credentials)
   - SNS → Lambda direct subscription (no EventBridge, no DLQ)
-  - Forwards alarms, and JSON that has a ``message`` text. Any other text is logged
+  - Forwards alarms that start, and JSON that has a ``message`` text. Any other text is logged
     and skipped: its publisher has its own Telegram leg, so it would arrive twice
   - A failed send raises, so it counts in the function's Errors metric
   - No dedup, no rate-limiting beyond SNS native batching
@@ -147,18 +147,8 @@ def _format_alarm_message(sns_message: _Message) -> str:
     reason = sns_message.get("NewStateReason", "")
     region = sns_message.get("Region", REGION)
 
-    # Emoji based on severity
-    state_emoji = {
-        "ALARM": "🔴",
-        "OK": "🟢",
-        "INSUFFICIENT_DATA": "⚪",
-    }
-    emoji = state_emoji.get(new_state, "🔔")
-
     lines = [
-        f"{emoji} BACKSTOP: {alarm_name}"
-        if new_state == "ALARM"
-        else f"{emoji} BACKSTOP RESOLVED: {alarm_name}",
+        f"🔴 BACKSTOP: {alarm_name}",
         f"State: {old_state} → {new_state}",
     ]
 
@@ -189,27 +179,21 @@ def _format_alarm_message(sns_message: _Message) -> str:
 
     # Every Telegram message says what is being fixed automatically
     # (nous-ergon-ops observability-policy § Notification — auto-fix line).
-    if new_state == "ALARM":
-        lines.append(
-            "Auto-fix: alpha-engine-overseer-backstop-responder makes one "
-            "bounded recovery attempt for this alarm and reports it in its own "
-            "message; tonight's nightly sweep (7pm PT) picks up what is left."
-        )
-    else:
-        lines.append("Auto-fix: none needed (resolved).")
+    lines.append(
+        "Auto-fix: alpha-engine-overseer-backstop-responder makes one "
+        "bounded recovery attempt for this alarm and reports it in its own "
+        "message; tonight's nightly sweep (7pm PT) picks up what is left."
+    )
 
     # The resolution half (observability-policy §7.4b; Brian, 2026-10-24): what
     # will END the problem. This Lambda posts to the Bot API directly, so it
     # writes the line itself, in krepis.telegram.DEFAULT_RESOLUTION's wording.
-    if new_state == "ALARM":
-        lines.append(
-            "Resolution: the responder's own message says whether its recovery "
-            "ended it. If not, none is tracked yet: tonight's nightly sweep (7pm PT) "
-            "files an issue that lists the options and a recommended fix, and later "
-            "alerts name it."
-        )
-    else:
-        lines.append("Resolution: none needed (resolved).")
+    lines.append(
+        "Resolution: the responder's own message says whether its recovery "
+        "ended it. If not, none is tracked yet: tonight's nightly sweep (7pm PT) "
+        "files an issue that lists the options and a recommended fix, and later "
+        "alerts name it."
+    )
 
     return "\n".join(lines)
 
@@ -223,8 +207,8 @@ def _text(message: str) -> str | None:
     if not isinstance(body, dict):
         return None
     body = cast(_Message, body)
-    if "AlarmName" in body:
-        return _format_alarm_message(body)
+    if "AlarmName" in body:  # only the start of an alarm: one message per incident
+        return _format_alarm_message(body) if body.get("NewStateValue") == "ALARM" else None
     text = body.get("message")
     return str(text)[:4000] if text else None
 
