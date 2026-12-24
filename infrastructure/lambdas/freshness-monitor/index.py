@@ -322,7 +322,7 @@ def _escalation_threshold(spec: ArtifactSpec) -> int:
     return 1
 
 
-ISSUES_REPO = os.environ.get("ISSUES_REPO", "nousergon/alpha-engine-config")
+ISSUES_REPO = os.environ.get("ISSUES_REPO", "nousergon/system-ops")
 # Same SSM param overseer-dispatcher already reads (IAM-reuse convention) —
 # no new secret, just a new grant on the existing parameter.
 GH_PAT_SSM = os.environ.get(

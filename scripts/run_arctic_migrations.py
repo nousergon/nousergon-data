@@ -114,7 +114,7 @@ GUARDED_PIPELINES: tuple[str, ...] = (
     "ne-postclose-trading-pipeline",
 )
 
-DIGEST_REPO = "nousergon/alpha-engine-config"
+DIGEST_REPO = "nousergon/system-ops"
 
 
 class MutexProbeError(RuntimeError):
