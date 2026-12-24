@@ -1123,3 +1123,74 @@ def test_the_workflow_settles_on_push_only(mod):
     assert "github.event_name == 'push' && '300' || '0'" in text, (
         "scheduled runs race no deploy; only a push grades a change its own "
         "on-merge deploy is still applying")
+
+
+# ── a trigger declared in the system-ops registry (ops/registry/components/) ──
+#
+# Measured 2026-12-23: `nousergon-krepis-edge-exposure` and
+# `nousergon-sf-recovery-dispatcher-drill` were reported `undeclared-enabled`
+# because the reconciler read only the frozen `observability.d/` copy, and in
+# the system-ops format a rule is declared on the row of the function it targets.
+
+def _drill_trigger() -> dict:
+    return {"surface": "events", "name": "fn-drill", "state": "ENABLED"}
+
+
+_FN_ARN = "arn:aws:lambda:us-east-1:000000000000:function:fn"
+
+
+def test_a_rule_whose_target_is_registered_only_in_the_components_prefix_is_not_undeclared(
+        mod, monkeypatch):
+    published = {
+        mod.REGISTRY_PREFIX: {"other.yaml": "component_id: other\nlifecycle: in-service\n"},
+        mod.COMPONENTS_PREFIX: {"fn.yaml": (
+            "component_id: fn-component\nsubstrate: lambda\n"
+            "origin: aws:lambda:fn\nlifecycle: in-service\n")},
+    }
+    monkeypatch.setattr(mod, "_fetch_registry_from_s3", lambda prefix: published[prefix])
+    rows = mod.load_registry()
+    noted: list[dict] = []
+    findings = mod.reconcile(
+        manifest=_manifest(), rows=rows, triggers=[_drill_trigger()],
+        targets_of=lambda t: [_FN_ARN], sf_invoked=set(),
+        invocations_of=lambda cid: 1, alarm_actions_of=lambda n: None, noted=noted,
+    )
+    assert findings == []
+    assert [(n["kind"], n["id"]) for n in noted] == [("declared-by-target", "fn-drill")]
+
+
+def test_the_components_prefix_wins_a_repeated_component_id(mod, monkeypatch):
+    """The frozen copy must not override the maintained one: a component
+    retired in system-ops would otherwise still read in-service here."""
+    published = {
+        mod.REGISTRY_PREFIX: {"fn.yaml": "component_id: fn\nlifecycle: in-service\n"},
+        mod.COMPONENTS_PREFIX: {"fn.yaml": "component_id: fn\nlifecycle: retired\n"},
+    }
+    monkeypatch.setattr(mod, "_fetch_registry_from_s3", lambda prefix: published[prefix])
+    assert mod.load_registry()["fn"]["lifecycle"] == "retired"
+
+
+def test_a_failed_read_of_the_components_prefix_raises_rather_than_reading_as_no_rows(
+        mod, monkeypatch):
+    def fetch(prefix: str) -> dict:
+        if prefix == mod.COMPONENTS_PREFIX:
+            raise RuntimeError("aws s3 sync of the published registry: AccessDenied")
+        return {"other.yaml": "component_id: other\nlifecycle: in-service\n"}
+    monkeypatch.setattr(mod, "_fetch_registry_from_s3", fetch)
+    with pytest.raises(RuntimeError, match="AccessDenied"):
+        mod.load_registry()
+
+
+@pytest.mark.parametrize("rows", [
+    {},                                                     # target unregistered
+    {"fn": _row("fn", lifecycle="retired", substrate="lambda")},  # target declared off
+])
+def test_a_rule_whose_target_is_not_an_in_service_component_is_still_undeclared(mod, rows):
+    noted: list[dict] = []
+    findings = mod.reconcile(
+        manifest=_manifest(), rows=rows, triggers=[_drill_trigger()],
+        targets_of=lambda t: [_FN_ARN], sf_invoked=set(),
+        invocations_of=lambda cid: 1, alarm_actions_of=lambda n: None, noted=noted,
+    )
+    assert ("undeclared-enabled", "fn-drill") in [(f["kind"], f["trigger"]) for f in findings]
+    assert noted == []

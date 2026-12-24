@@ -13,7 +13,9 @@ until this module nothing compared them:
      observability.d/*.yaml``, read here from the copy
      ``observability-registry-publish.yml`` syncs to
      ``s3://alpha-engine-research/ops/registry/observability.d/`` on every merge
-     that changes it. Each row declares a ``lifecycle`` — ``in-service`` or one
+     that changes it, merged with the system-ops registry at
+     ``s3://alpha-engine-research/ops/registry/components/`` (see
+     ``COMPONENTS_PREFIX``). Each row declares a ``lifecycle`` — ``in-service`` or one
      of the three non-service states (``disabled``/``deprecated``/``retired``),
      which ``observability-policy.md`` §8.3 requires be DECLARED, never inferred.
   3. Live AWS — the actual ``State`` of every EventBridge rule and EventBridge
@@ -155,6 +157,14 @@ _live_alarm_actions = cast(
 REGION = _ap.REGION
 REGISTRY_BUCKET = "alpha-engine-research"
 REGISTRY_PREFIX = "ops/registry/observability.d/"
+#: The registry system-ops publishes, one short row per component (component_id,
+#: owning_repo, substrate, origin such as ``aws:lambda:<name>``, lifecycle,
+#: cadence_minutes, alerts). The ``observability.d/`` copy above is frozen: its
+#: publisher lives in an archived repository. Both are read and merged; on a
+#: repeated component_id this one wins, because it is the copy still maintained.
+COMPONENTS_PREFIX = "ops/registry/components/"
+#: Read in this order; a later prefix's row replaces an earlier one's.
+REGISTRY_PREFIXES = (REGISTRY_PREFIX, COMPONENTS_PREFIX)
 
 #: `observability_registry.py::LIFECYCLE_NEEDS_REASON` — the three states that
 #: declare a component is not expected to run. Duplicated as a literal rather
@@ -517,45 +527,56 @@ def trigger_targets(trigger: JsonDict) -> list[str]:
 def load_registry(local_dir: Path | None = None) -> dict[str, JsonDict]:
     """component_id -> row, from S3 (or a local directory, for tests).
 
-    Reads the SAME copy the console reads. A local checkout of
+    From S3 it reads every prefix in `REGISTRY_PREFIXES` and merges them, the
+    later prefix winning on a repeated component_id. A row declared only in the
+    system-ops registry is still a declaration: reading one prefix reported
+    such triggers `undeclared-enabled`. A failed read of EITHER prefix raises;
+    it is never "that prefix has no rows", which would bring the same false
+    findings back silently.
+
+    Reads the SAME copies the console reads. A local checkout of
     `nous-ergon-ops/governance/observability.d/` is deliberately NOT the default:
     this runs in CI for `nousergon-data`, where that checkout does not exist, and
     an optional local path that silently wins when present is how two readers of
     "the registry" end up grading different content.
     """
     if local_dir is not None:
-        blobs = {p.name: p.read_text(encoding="utf-8") for p in sorted(local_dir.glob("*.yaml"))}
+        sources = [{p.name: p.read_text(encoding="utf-8")
+                    for p in sorted(local_dir.glob("*.yaml"))}]
     else:
-        blobs = _fetch_registry_from_s3()
+        sources = [_fetch_registry_from_s3(prefix) for prefix in REGISTRY_PREFIXES]
     rows: dict[str, JsonDict] = {}
-    for name, text in blobs.items():
-        raw_row = cast(object, yaml.safe_load(text))
-        if not isinstance(raw_row, dict):
-            raise RuntimeError(f"registry object {name} has no component_id")
-        row = cast(JsonDict, raw_row)
-        component_id = row.get("component_id")
-        if not isinstance(component_id, str) or not component_id:
-            raise RuntimeError(f"registry object {name} has no component_id")
-        rows[component_id] = row
+    for blobs in sources:
+        for name, text in blobs.items():
+            raw_row = cast(object, yaml.safe_load(text))
+            if not isinstance(raw_row, dict):
+                raise RuntimeError(f"registry object {name} has no component_id")
+            row = cast(JsonDict, raw_row)
+            component_id = row.get("component_id")
+            if not isinstance(component_id, str) or not component_id:
+                raise RuntimeError(f"registry object {name} has no component_id")
+            rows[component_id] = row
     if not rows:
+        where = ", ".join(f"s3://{REGISTRY_BUCKET}/{p}" for p in REGISTRY_PREFIXES)
         raise RuntimeError(
-            f"the published registry at s3://{REGISTRY_BUCKET}/{REGISTRY_PREFIX} is "
+            f"the published registry at {where} is "
             "empty — grading a trigger's declaration against an empty registry "
             "would report every component as undeclared, so this raises instead"
         )
     return rows
 
 
-def _fetch_registry_from_s3() -> dict[str, str]:
+def _fetch_registry_from_s3(prefix: str) -> dict[str, str]:
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         proc = subprocess.run(
-            ["aws", "s3", "sync", f"s3://{REGISTRY_BUCKET}/{REGISTRY_PREFIX}", tmp,
+            ["aws", "s3", "sync", f"s3://{REGISTRY_BUCKET}/{prefix}", tmp,
              "--exclude", "*", "--include", "*.yaml", "--region", REGION],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"aws s3 sync of the published registry: {proc.stderr.strip()}")
+            raise RuntimeError(f"aws s3 sync of the published registry "
+                               f"s3://{REGISTRY_BUCKET}/{prefix}: {proc.stderr.strip()}")
         return {p.name: p.read_text(encoding="utf-8")
                 for p in sorted(Path(tmp).glob("*.yaml"))}
 
@@ -580,16 +601,41 @@ def _rows_for_target(rows: dict[str, JsonDict], arn: str) -> list[JsonDict]:
     (`:live`, a version) stripped, because a row is about the function, not
     about an alias of it.
     """
+    row = rows.get(_resource_name(arn))
+    return [row] if row else []
+
+
+def _resource_name(arn: str) -> str:
+    """The resource name at the tail of an ARN, a Lambda's alias or version
+    qualifier stripped. Empty for something that is not an ARN."""
     if not arn or ":" not in arn:
-        return []
+        return ""
     tail = arn.split(":")
     if "function" in tail:
         idx = tail.index("function")
-        name = tail[idx + 1] if len(tail) > idx + 1 else ""
-    else:
-        name = tail[-1]
-    row = rows.get(name)
-    return [row] if row else []
+        return tail[idx + 1] if len(tail) > idx + 1 else ""
+    return tail[-1]
+
+
+def _owners_of_targets(rows: dict[str, JsonDict], arns: list[str]) -> list[str]:
+    """The in-service components that account for a trigger through its targets.
+
+    In the system-ops registry a trigger is not its own row: a rule belongs to
+    the row of the function it invokes. So a trigger named in no register is
+    still declared when EVERY target resolves to a registered, in-service row,
+    matched on the row's component_id or its ``origin: aws:lambda:<name>``.
+    Returns those component ids, or ``[]`` when the trigger has no targets or
+    any target is unregistered or declared off: then nothing accounts for it.
+    """
+    owners: list[str] = []
+    for arn in arns:
+        name = _resource_name(arn)
+        row = rows.get(name) or next(
+            (r for r in rows.values() if r.get("origin") == f"aws:lambda:{name}"), None)
+        if not name or row is None or _declares_off(row):
+            return []
+        owners.append(str(row["component_id"]))
+    return owners
 
 
 # ── the reconciliation ───────────────────────────────────────────────────────
@@ -640,7 +686,18 @@ def reconcile(
     m = manifest if manifest is not None else _ap.load_manifest()
     reg = rows if rows is not None else load_registry()
     trigs = triggers if triggers is not None else live_triggers()
-    targets_of = targets_of or trigger_targets
+    read_targets = targets_of or trigger_targets
+    # One target read per trigger, shared by direction A (lazily, only for an
+    # undeclared candidate) and directions C and E (every trigger).
+    _target_map: dict[tuple[str, str, str], list[str]] = {}
+
+    def _targets(t: JsonDict) -> list[str]:
+        key = (str(t["surface"]), str(t.get("group") or ""), str(t["name"]))
+        if key not in _target_map:
+            _target_map[key] = read_targets(t)
+        return _target_map[key]
+
+    targets_of = _targets
     sf_live = sf_invoked if sf_invoked is not None else sf_invoked_functions()
     since = window_start(m)
     invocations_of = invocations_of or (lambda cid: lambda_invocations(cid, since=since))
@@ -753,6 +810,20 @@ def reconcile(
                             "accountable is the dispatcher that minted it, which has its own "
                             "registry row. Excluded from the verdict, listed here so the "
                             "exclusion is visible rather than rediscovered."
+                        ),
+                    })
+                    continue
+                owners = _owners_of_targets(reg, targets_of(t))
+                if owners:
+                    noted.append({
+                        "id": declared_name, "kind": "declared-by-target",
+                        "detail": (
+                            "live State=ENABLED and named in no register, but every "
+                            f"target it has is a registered in-service component "
+                            f"({', '.join(sorted(set(owners)))}). In the system-ops "
+                            "registry a trigger is declared on the row of the function "
+                            "it invokes, not as a row of its own. Excluded from the "
+                            "verdict, listed here so the exclusion is visible."
                         ),
                     })
                     continue
@@ -1070,8 +1141,8 @@ def render_markdown(findings: list[JsonDict], checked: int, registry_rows: int,
         ("Declared gaps — alarms deliberately silenced by the pause", gaps or [],
          "Expected to be non-empty for the duration of the pause. These do NOT affect "
          "the verdict; they render so a declared gap is never invisible."),
-        ("Excluded — runtime one-shots that delete themselves", noted or [],
-         "Not declarable and not findings. Listed so the exclusion is auditable."),
+        ("Excluded — not graded, and why", noted or [],
+         "Not findings. Each line says why it is excluded, so the exclusion is auditable."),
     ):
         if not rows:
             continue
