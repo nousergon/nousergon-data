@@ -131,6 +131,10 @@ class _Message(TypedDict, total=False):
     message: str
 
 
+class _Event(TypedDict, total=False):
+    Records: list[dict[str, dict[str, str]]]
+
+
 def _format_alarm_message(sns_message: _Message) -> str:
     """Build a compact Telegram message from a CloudWatch alarm SNS payload.
 
@@ -225,7 +229,7 @@ def _text(message: str) -> str | None:
     return str(text)[:4000] if text else None
 
 
-def handler(event: dict, context: object) -> dict:  # noqa: ARG001
+def handler(event: _Event, context: object) -> dict[str, object]:  # noqa: ARG001
     """SNS-triggered handler: forward alarms to Telegram.
 
     Accepts the SNS event shape (``Records[].Sns``) and forwards each alarm to
