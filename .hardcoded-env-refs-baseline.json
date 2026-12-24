@@ -4,11 +4,11 @@
   "tracker": "alpha-engine-config-I12492",
   "note": "Shrink-only ceiling of hard-coded account/bucket literals per file. Never raise an entry; lower it with `python3 hardcoded_env_refs.py --repo . --update` when a literal is removed.",
   "totals": {
-    "account_hits": 739,
-    "account_files": 184,
-    "bucket_hits": 931,
-    "bucket_files": 419,
-    "files": 517
+    "account_hits": 645,
+    "account_files": 166,
+    "bucket_hits": 893,
+    "bucket_files": 404,
+    "files": 495
   },
   "files": {
     ".github/workflows/alert-class-pr-guard.yml": {
@@ -177,7 +177,7 @@
       "bucket": 3
     },
     "data_gate/config/simulate_roles.generated.json": {
-      "account": 5
+      "account": 4
     },
     "data_gate/config/writer_identities.yaml": {
       "account": 1,
@@ -278,7 +278,7 @@
       "bucket": 2
     },
     "infrastructure/data_collection_stack.py": {
-      "bucket": 2
+      "bucket": 1
     },
     "infrastructure/deploy-infrastructure.sh": {
       "bucket": 2
@@ -382,17 +382,6 @@
     "infrastructure/lambdas/changelog-incident-mirror/test_handler.py": {
       "account": 1
     },
-    "infrastructure/lambdas/ci-watch-dispatcher/deploy.sh": {
-      "account": 1,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/ci-watch-dispatcher/iam-policy.json": {
-      "account": 16,
-      "bucket": 3
-    },
-    "infrastructure/lambdas/ci-watch-dispatcher/index.py": {
-      "bucket": 1
-    },
     "infrastructure/lambdas/collection-readiness-probe/deploy.sh": {
       "account": 1
     },
@@ -419,7 +408,7 @@
       "bucket": 3
     },
     "infrastructure/lambdas/data-spot-dispatcher/index.py": {
-      "bucket": 10
+      "bucket": 4
     },
     "infrastructure/lambdas/data-spot-dispatcher/sf-execution-iam-policy.json": {
       "account": 2
@@ -465,20 +454,6 @@
     },
     "infrastructure/lambdas/eod_artifact_verification.py": {
       "bucket": 2
-    },
-    "infrastructure/lambdas/eval-judge-spot-dispatcher/deploy.sh": {
-      "account": 2
-    },
-    "infrastructure/lambdas/eval-judge-spot-dispatcher/iam-policy.json": {
-      "account": 12,
-      "bucket": 3
-    },
-    "infrastructure/lambdas/eval-judge-spot-dispatcher/index.py": {
-      "account": 1,
-      "bucket": 3
-    },
-    "infrastructure/lambdas/eval-judge-spot-dispatcher/test_handler.py": {
-      "bucket": 1
     },
     "infrastructure/lambdas/expense-collector/deploy.sh": {
       "account": 1,
@@ -585,39 +560,6 @@
     "infrastructure/lambdas/preopen-deploy-readiness-probe/index.py": {
       "account": 1,
       "bucket": 1
-    },
-    "infrastructure/lambdas/saturday-sf-watch-dispatcher/deploy.sh": {
-      "account": 3,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/saturday-sf-watch-dispatcher/iam-policy.json": {
-      "account": 16,
-      "bucket": 2
-    },
-    "infrastructure/lambdas/saturday-sf-watch-dispatcher/index.py": {
-      "bucket": 1
-    },
-    "infrastructure/lambdas/saturday-sf-watch-dispatcher/test_handler.py": {
-      "account": 6,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/scheduled-groom-dispatcher/deploy.sh": {
-      "account": 1
-    },
-    "infrastructure/lambdas/scheduled-groom-dispatcher/iam-policy.json": {
-      "account": 25,
-      "bucket": 7
-    },
-    "infrastructure/lambdas/scheduled-groom-dispatcher/index.py": {
-      "account": 1,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/scheduled-groom-dispatcher/sf-execution-iam-policy.json": {
-      "account": 2,
-      "bucket": 2
-    },
-    "infrastructure/lambdas/scheduled-groom-dispatcher/test_handler.py": {
-      "account": 2
     },
     "infrastructure/lambdas/sf-telegram-notifier/deploy.sh": {
       "account": 3
@@ -1285,12 +1227,6 @@
     "tests/test_grade_published_outputs.py": {
       "bucket": 1
     },
-    "tests/test_groom_dispatcher_engagement_iam_grants.py": {
-      "bucket": 1
-    },
-    "tests/test_groom_sf_iam_lambda_grants.py": {
-      "account": 1
-    },
     "tests/test_guard_commissioning_empty_fresh.py": {
       "bucket": 1
     },
@@ -1615,7 +1551,7 @@
     },
     "tests/test_workflow_account_id_literal_guard.py": {
       "account": 1,
-      "bucket": 2
+      "bucket": 1
     },
     "tests/test_write_targets_pinned.py": {
       "bucket": 1

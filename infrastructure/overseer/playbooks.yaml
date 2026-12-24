@@ -157,7 +157,9 @@ playbooks:
       sf-watch.yml ci-watch-dispatch job -> this router).
     tier: T2
     routed: true
-    enabled: true
+    # Disabled: the executor's repository code was deleted (data-collector
+    # move, row 18); its Lambda awaits separate deletion. The router declines.
+    enabled: false
     model: deepseek-v4-pro   # config-I3293 — registry-declared, router-injected
     # config-#5286 — ci-watch uses concurrent_skip on collision (no retry),
     # not defer-not-drop: a second commit failing CI independently must get its
@@ -364,7 +366,9 @@ playbooks:
       needs no dedicated check either.
     tier: T2
     routed: false
-    enabled: true
+    # Disabled: the executor is retired and its repository code was deleted
+    # (data-collector move, row 19); its Lambda awaits separate deletion.
+    enabled: false
     executor_function: alpha-engine-scheduled-groom-dispatcher
     # Model is complexity-tiered per issue (Haiku=low / Sonnet=mid+high), set
     # per-run by groom_driver — deliberately NOT the router-injected `model:`
@@ -477,11 +481,10 @@ playbooks:
 
   canary-replay:
     description: >-
-      Saturday-replay canary (alpha-engine-config#2246): replays the 3 bug
-      classes the Friday dry-preflight is structurally blind to (filing-change
-      detection, held-thesis-update, structured-output-retry) against LIVE
-      data on a Thursday schedule AND per-PR (crucible-research/nousergon-data,
-      `canary:replay` label). Inventory-only here (alpha-engine-config-I2906):
+      Saturday-replay canary (alpha-engine-config#2246): replays the
+      filing-change-detection path the Friday dry-preflight is structurally
+      blind to against LIVE data on a Thursday schedule AND per-PR
+      (nousergon-data, `canary:replay` label). Inventory-only here (alpha-engine-config-I2906):
       this Lambda is invoked DIRECTLY by its own Thursday EventBridge rule
       (`alpha-engine-canary-replay-thursday`, classic rule->Lambda target, NOT
       through the overseer-dispatcher router) and synchronously by the GHA
@@ -507,7 +510,7 @@ playbooks:
           carries no AWS trigger state, so its arming cannot be read from
           EventBridge.
     executor_lambda_dir: canary-replay-dispatcher
-    charter: alpha-engine-config/infrastructure/canary_replay_spot_bootstrap.sh
+    charter: nousergon-data/infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh
     concurrency_domain: >-
       Single lane — EC2 tag lock on Name=alpha-engine-canary-replay-spot (one
       canary replay at a time; the deterministic run_token also gives

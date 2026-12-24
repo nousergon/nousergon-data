@@ -19,8 +19,7 @@
     ],
     "callers": [
       "infrastructure/cloudformation/alpha-engine-orchestration.yaml :: SaturdayTrigger Input",
-      "infrastructure/run_weekly_offcycle.sh :: shell + full inputs",
-      "infrastructure/lambdas/saturday-sf-watch-dispatcher/index.py :: fast-path rerun (PASS-THROUGH: replays describe_resp['input'] verbatim, so it can never weaken the contract)"
+      "infrastructure/run_weekly_offcycle.sh :: shell + full inputs"
     ],
     "notes": [
       "ec2_instance_id is DELIBERATELY absent (alpha-engine-config#2248): the cadence",

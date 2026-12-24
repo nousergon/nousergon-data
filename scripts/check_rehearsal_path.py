@@ -68,7 +68,6 @@ WEEKLY_CRITICAL_GLOBS: tuple[str, ...] = (
     # here or in WEEKLY_SF_LAMBDAS_NOT_CRITICAL below, pinned by
     # tests/test_rehearsal_path_guard_lockstep.py.
     "infrastructure/lambdas/weekly-freshness-spot-dispatcher/**",
-    "infrastructure/lambdas/eval-judge-spot-dispatcher/**",
     "infrastructure/lambdas/weekly-preflight/**",
     "infrastructure/lambdas/substrate-health-gate/**",
     "infrastructure/lambdas/weekly-run-scope/**",
