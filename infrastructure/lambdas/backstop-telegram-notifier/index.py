@@ -10,13 +10,14 @@ Shares zero code and zero non-IAM infrastructure with the smart forwarder paths
 Designed per alpha-engine-config-I2899 invariant 3: the backstop must never
 involve an agent, a queue, or anything that can fail non-obviously. The email
 leg (the primary backstop channel) is unaffected — this is an ADDITIONAL
-independent channel whose own errors are acceptable-silent.
+independent channel, and a message it cannot deliver is an error of the function.
 
 Design:
   - urllib only — zero pip dependencies, zero 3rd-party packages
   - Bot token read from SSM at EVERY invoke (no cached credentials)
-  - SNS → Lambda direct subscription (no EventBridge, no DLQ)
-  - Errors are logged + swallowed — the email leg remains the canonical backstop
+  - SNS → Lambda direct subscription (no EventBridge, no DLQ); the root-activity
+    topic subscribes it too, so messages that are no alarm are forwarded as well
+  - A failed send raises, so it counts in the function's Errors metric
   - No dedup, no rate-limiting beyond SNS native batching
 """
 
@@ -76,7 +77,6 @@ def _send_telegram(
     payload: dict[str, object] = {
         "chat_id": chat_id,
         "text": text,
-        "parse_mode": "MarkdownV2",
         "disable_web_page_preview": True,
     }
     if thread_id:
@@ -111,17 +111,6 @@ def _send_telegram(
         return None
 
 
-def _escape_markdown(text: str) -> str:
-    """Escape Telegram MarkdownV2 special characters in ``text``.
-
-    MarkdownV2 requires escaping: _ * [ ] ( ) ~ ` > # + - = | { } . !
-    """
-    special = r"_*[]()~`>#+-=|{}.!"
-    for ch in special:
-        text = text.replace(ch, f"\\{ch}")
-    return text
-
-
 def _format_alarm_message(sns_message: dict) -> str:
     """Build a compact Telegram message from a CloudWatch alarm SNS payload.
 
@@ -143,18 +132,17 @@ def _format_alarm_message(sns_message: dict) -> str:
     emoji = state_emoji.get(new_state, "🔔")
 
     lines = [
-        f"{emoji} *BACKSTOP: {alarm_name}*"
+        f"{emoji} BACKSTOP: {alarm_name}"
         if new_state == "ALARM"
-        else f"{emoji} *BACKSTOP RESOLVED: {alarm_name}*",
-        f"State: {old_state} → **{new_state}**",
+        else f"{emoji} BACKSTOP RESOLVED: {alarm_name}",
+        f"State: {old_state} → {new_state}",
     ]
 
     if reason:
-        # Escape markdown and truncate — reasons can be very long
-        escaped = _escape_markdown(reason)
-        if len(escaped) > 600:
-            escaped = escaped[:597] + "..."
-        lines.append(f"Reason: {escaped}")
+        # Reasons can be very long
+        if len(reason) > 600:
+            reason = reason[:597] + "..."
+        lines.append(f"Reason: {reason}")
 
     # Extract metric info from trigger
     trigger = sns_message.get("Trigger", {})
@@ -163,9 +151,9 @@ def _format_alarm_message(sns_message: dict) -> str:
     if metric:
         dims = trigger.get("Dimensions", [])
         dim_str = " ".join(
-            f"`{d['value']}`" for d in dims if isinstance(d, dict) and d.get("value")
+            str(d["value"]) for d in dims if isinstance(d, dict) and d.get("value")
         )
-        lines.append(f"Metric: {_escape_markdown(namespace)} / {_escape_markdown(metric)} {dim_str}")
+        lines.append(f"Metric: {namespace} / {metric} {dim_str}")
 
     # Console link
     encoded_name = alarm_name.replace(" ", "+")
@@ -173,58 +161,69 @@ def _format_alarm_message(sns_message: dict) -> str:
         f"https://{region}.console.aws.amazon.com/cloudwatch/home"
         f"?region={region}#alarmsV2:alarm/{encoded_name}"
     )
-    lines.append(f"[AWS Console]({console_url})")
+    lines.append(f"AWS Console: {console_url}")
 
     # Every Telegram message says what is being fixed automatically
     # (nous-ergon-ops observability-policy § Notification — auto-fix line).
     if new_state == "ALARM":
         lines.append(
-            "*Auto-fix:* alpha-engine-overseer-backstop-responder makes one "
+            "Auto-fix: alpha-engine-overseer-backstop-responder makes one "
             "bounded recovery attempt for this alarm and reports it in its own "
             "message; tonight's nightly sweep (7pm PT) picks up what is left."
         )
     else:
-        lines.append("*Auto-fix:* none needed (resolved).")
+        lines.append("Auto-fix: none needed (resolved).")
 
     # The resolution half (observability-policy §7.4b; Brian, 2026-10-24): what
     # will END the problem. This Lambda posts to the Bot API directly, so it
     # writes the line itself, in krepis.telegram.DEFAULT_RESOLUTION's wording.
     if new_state == "ALARM":
         lines.append(
-            "*Resolution:* the responder's own message says whether its recovery "
+            "Resolution: the responder's own message says whether its recovery "
             "ended it. If not, none is tracked yet: tonight's nightly sweep (7pm PT) "
             "files an issue that lists the options and a recommended fix, and later "
             "alerts name it."
         )
     else:
-        lines.append("*Resolution:* none needed (resolved).")
+        lines.append("Resolution: none needed (resolved).")
 
     return "\n".join(lines)
 
 
+def _text(message: str) -> str:
+    """An alarm is laid out for reading; any other message is sent as it came
+    (its ``message`` field, when it is JSON that has one). Always plain text:
+    Telegram refuses a whole message for one unescaped character."""
+    try:
+        body = json.loads(message)
+    except ValueError:
+        return message[:4000]
+    if isinstance(body, dict) and "AlarmName" in body:
+        return _format_alarm_message(body)
+    if isinstance(body, dict) and body.get("message"):
+        return str(body["message"])[:4000]
+    return message[:4000]
+
+
 def handler(event: dict, context) -> dict:  # noqa: ARG001
-    """SNS-triggered handler: forward every backstop alarm to Telegram.
+    """SNS-triggered handler: forward every message to Telegram.
 
     Accepts the SNS event shape (``Records[].Sns``) and forwards each unique
     SNS message to the configured Telegram chat.
 
-    Returns a summary dict with per-record outcomes. Errors are logged and
-    returned — never raised — so a transient Telegram failure does not cause
-    SNS redrive (the email leg remains independent).
+    Returns a summary dict with per-record outcomes. A message that did not
+    arrive is an error of the function: Lambda tries twice more, and the
+    Errors metric counts it (the email leg is independent).
     """
-    records = event.get("Records", [])
-    if not records:
+    records = event.get("Records")
+    if records is None:
         # Direct invoke or test payload without Records array — try as a
         # single SNS message body or bare alarm payload.
         records = [{"Sns": {"Message": json.dumps(event)}}]
 
     # Read secrets at invoke time (no cached credentials).
-    try:
-        bot_token = _ssm_parameter(SSM_BOT_TOKEN_PATH)
-        chat_id = _ssm_parameter(SSM_CHAT_ID_PATH)
-    except Exception as exc:  # noqa: BLE001
-        logger.error("Failed to read SSM parameters: %s", exc)
-        return {"status": "error", "reason": f"SSM read failed: {exc}", "sent": 0}
+    bot_token = _ssm_parameter(SSM_BOT_TOKEN_PATH)
+    chat_id = _ssm_parameter(SSM_CHAT_ID_PATH)
 
     # Thread ID is optional — read it best-effort
     thread_id: str | None = None
@@ -241,20 +240,7 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001
         message_str = str(sns_info.get("Message", "{}"))
         message_id = str(sns_info.get("MessageId", "?"))
 
-        try:
-            alarm = json.loads(message_str)
-        except (ValueError, TypeError) as exc:
-            logger.warning("Non-JSON SNS message %s: %s", message_id, exc)
-            results.append({"message_id": message_id, "status": "skipped", "reason": "non-json"})
-            continue
-
-        # Skip non-alarm messages (e.g. SNS subscription confirmation)
-        if "AlarmName" not in alarm:
-            logger.info("SNS message %s is not a CloudWatch alarm — skipping", message_id)
-            results.append({"message_id": message_id, "status": "skipped", "reason": "not-an-alarm"})
-            continue
-
-        text = _format_alarm_message(alarm)
+        text = _text(message_str)
         resp = _send_telegram(bot_token, chat_id, text, thread_id)
         if resp and resp.get("ok"):
             sent_count += 1
@@ -265,4 +251,6 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001
             results.append({"message_id": message_id, "status": "failed", "error": err_desc})
 
     logger.info("backstop-telegram: %d/%d sent", sent_count, len(results))
+    if sent_count < len(results):
+        raise RuntimeError(f"Telegram refused {len(results) - sent_count} of {len(results)} messages")
     return {"status": "ok", "sent": sent_count, "total": len(results), "results": results}

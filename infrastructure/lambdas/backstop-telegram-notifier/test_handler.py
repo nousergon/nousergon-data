@@ -16,18 +16,6 @@ from unittest.mock import MagicMock, patch
 import index  # noqa: E402 — the handler itself must not import these either
 
 
-class TestEscapeMarkdown(unittest.TestCase):
-    """MarkdownV2 escaping is deterministic — just string transforms."""
-
-    def test_escapes_special_chars(self):
-        result = index._escape_markdown("hello_world [test] (yep)")
-        self.assertEqual(result, r"hello\_world \[test\] \(yep\)")
-
-    def test_noop_on_clean_text(self):
-        result = index._escape_markdown("just plain text 123")
-        self.assertEqual(result, "just plain text 123")
-
-
 class TestFormatAlarmMessage(unittest.TestCase):
     """_format_alarm_message builds the Telegram text from an SNS alarm body."""
 
@@ -236,29 +224,22 @@ class TestHandler(unittest.TestCase):
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
-    def test_handler_skips_non_alarm(self, mock_boto, mock_urlopen):
-        ssm_mock = MagicMock()
-        ssm_mock.get_parameter.side_effect = [
-            {"Parameter": {"Value": "fake-bot-token"}},
-            {"Parameter": {"Value": "12345"}},
-        ]
-        mock_boto.return_value = ssm_mock
-
-        event = {
-            "Records": [
-                {
-                    "Sns": {
-                        "MessageId": "test-2",
-                        "Message": json.dumps({"notification": "subscription-confirmation"}),
-                    }
-                }
-            ]
-        }
-
-        result = index.handler(event, None)
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["sent"], 0)
-        self.assertEqual(result["results"][0]["status"], "skipped")
+    def test_every_message_is_sent_as_plain_text(self, mock_boto, mock_urlopen):
+        """Telegram answered HTTP 400 to every message with an unescaped "-" while
+        parse_mode was set, and messages that are no alarm were dropped."""
+        mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "12345"}}
+        mock_urlopen.return_value.__enter__.return_value.read.return_value = b'{"ok": true}'
+        for message, sent in {
+            json.dumps({"kind": "x", "message": "AWS account 1: ConsoleLogin (a-b.c)"}): "AWS account 1: ConsoleLogin (a-b.c)",
+            json.dumps({"other": 1}): '{"other": 1}',
+            "[1]": "[1]",
+            "plain - text.": "plain - text.",
+        }.items():
+            result = index.handler({"Records": [{"Sns": {"Message": message}}]}, None)
+            self.assertEqual(result["sent"], 1)
+            payload = json.loads(mock_urlopen.call_args[0][0].data)
+            self.assertEqual(payload["text"], sent)
+            self.assertNotIn("parse_mode", payload)
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
@@ -278,15 +259,22 @@ class TestHandler(unittest.TestCase):
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
-    def test_handler_ssm_failure_returns_error(self, mock_boto, mock_urlopen):
+    def test_handler_ssm_failure_raises(self, mock_boto, mock_urlopen):
         ssm_mock = MagicMock()
         ssm_mock.get_parameter.side_effect = Exception("SSM unavailable")
         mock_boto.return_value = ssm_mock
 
         event = {"Records": [{"Sns": {"MessageId": "test-3", "Message": "{}"}}]}
-        result = index.handler(event, None)
-        self.assertEqual(result["status"], "error")
-        self.assertIn("SSM", result["reason"])
+        with self.assertRaisesRegex(Exception, "SSM unavailable"):
+            index.handler(event, None)
+
+    @patch("index._send_telegram", return_value=None)
+    @patch("index.boto3.client")
+    def test_a_message_that_did_not_arrive_is_an_error(self, mock_boto, mock_send):
+        """304 messages failed unseen: the handler returned "ok" with 0 sent."""
+        mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "1"}}
+        with self.assertRaisesRegex(RuntimeError, "refused 1 of 1"):
+            index.handler({"Records": [{"Sns": {"Message": "x"}}]}, None)
 
 
 class TestHermeticImportGuard(unittest.TestCase):
