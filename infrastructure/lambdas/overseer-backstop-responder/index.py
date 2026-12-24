@@ -668,7 +668,7 @@ def _resolution_line(outcome: dict) -> str:
             "and a second firing inside the cooldown escalates to a person.")
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda contract
     now = _utcnow()
     # Default ALARM: an event we could not parse is treated as an incident, not
     # silently downgraded to a recovery. Failing toward the loud side is the
