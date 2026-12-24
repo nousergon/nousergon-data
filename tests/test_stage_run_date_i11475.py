@@ -19,9 +19,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 HELPER = REPO / "infrastructure" / "_stage_window.sh"
 LAUNCHERS = (
-    "spot_data_phase1.sh",
     "spot_data_weekly.sh",
-    "spot_morning_enrich.sh",
     "spot_rag_ingestion.sh",
 )
 

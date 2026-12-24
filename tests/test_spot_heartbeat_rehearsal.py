@@ -87,7 +87,7 @@ def test_production_heartbeat_is_unchanged(tmp_path, token):
 
 def test_every_stage_launcher_still_calls_the_shared_function():
     """The guard lives in the shared function, so it covers every stage that calls it."""
-    for name in ("spot_rag_ingestion.sh", "spot_data_phase1.sh", "spot_morning_enrich.sh"):
+    for name in ("spot_rag_ingestion.sh",):
         text = (ROOT / "infrastructure" / name).read_text()
         assert re.search(r"^emit_heartbeat$", text, re.M), f"{name} no longer calls emit_heartbeat"
         assert "Heartbeat" not in text, (

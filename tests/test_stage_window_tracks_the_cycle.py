@@ -373,16 +373,6 @@ def test_morning_enrich_is_deliberately_not_declared() -> None:
     fix scoped by "runs the collector" rather than "auto-skips" would have
     swept it in and deleted a working detector."""
     assert _auto_skipping_phases(_dispatch_functions()["morning_enrich"]) == []
-    assert FLAG not in (INFRA / "spot_morning_enrich.sh").read_text()
-
-
-def test_data_phase1_is_declared_and_uses_the_resolver() -> None:
-    text = (INFRA / "spot_data_phase1.sh").read_text()
-    assert re.search(rf"^{FLAG}=1$", text, re.MULTILINE)
-    assert "resolve_stage_window_start DataPhase1" in text
-    assert '--stage DataPhase1 --window-start "$_STAGE_WINDOW_START"' not in text, (
-        "DataPhase1 still asserts against the RAW execution window"
-    )
 
 
 def test_data_phase2_is_declared_and_uses_the_resolver() -> None:

@@ -450,11 +450,7 @@ def test_spot_launch_arms_the_exit_trap_before_launching() -> None:
     body = body[: body.index("\n# ── Staging teardown")]
     assert "trap on_exit EXIT" in body
     assert body.index("trap on_exit EXIT") < body.index("-m krepis.ec2_spot launch")
-    for stage in (
-        "spot_morning_enrich.sh",
-        "spot_data_phase1.sh",
-        "spot_rag_ingestion.sh",
-    ):
+    for stage in ("spot_rag_ingestion.sh",):
         stage_text = (_INFRA / stage).read_text()
         launch_at = stage_text.index("\nspot_launch ")
         assert "trap on_exit EXIT" not in stage_text[launch_at:], (

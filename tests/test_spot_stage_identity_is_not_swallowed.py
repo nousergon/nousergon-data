@@ -49,16 +49,6 @@ _COMMON = _INFRA / "_spot_common.sh"
 #: for the default invocation (no flags). The expected values here are the
 #: ASSERTION — they are what each stage's own prologue asks for.
 _STAGES = {
-    "spot_morning_enrich.sh": {
-        "_SPOT_NAME": "morning-enrich",
-        "_SSM_SLUG": "spot-morning-enrich",
-        "_PROCESS_NAME": "morning-enrich",
-    },
-    "spot_data_phase1.sh": {
-        "_SPOT_NAME": "data-phase1",
-        "_SSM_SLUG": "spot-data-phase1",
-        "_PROCESS_NAME": "data-phase1",
-    },
     "spot_rag_ingestion.sh": {
         "_SPOT_NAME": "rag-ingestion",
         "_SSM_SLUG": "spot-rag-ingestion",

@@ -339,20 +339,6 @@ def test_every_resolving_launcher_records_its_first_entry(path: Path) -> None:
         )
 
 
-def test_data_phase1_records_its_entry_after_the_dry_paths_and_before_the_workload() -> (
-    None
-):
-    text = (INFRA / "spot_data_phase1.sh").read_text()
-    record = text.index('record_stage_entry DataPhase1 "${EXECUTION_RUN_DATE:-}"')
-    assert text.index('if [ "$PREFLIGHT_ONLY" = "1" ]; then') < record, (
-        "a --preflight-only run writes nothing and must not open the window"
-    )
-    assert text.index('if [ "$MODE" = "smoke-only" ]; then') < record
-    assert record < text.index('run_ssm "phase1"'), (
-        "recorded after the workload, a command that dies mid-workload leaves no entry"
-    )
-
-
 def test_data_phase2_records_its_entry_before_the_workload_and_never_on_preflight() -> (
     None
 ):

@@ -9,20 +9,15 @@ way to learn the guard fired. The hand-off is now:
 1. ``weekly_collector.py --guard-skip-record PATH`` writes the guard's reason
    to PATH iff the mode reported ``status=skipped`` (and removes PATH
    otherwise, so a leftover can never excuse a run that executed).
-2. The spot workload copies that record to the run's S3 staging prefix.
-3. The launcher reads it back and passes the reason to
-   ``krepis.stage_coverage assert --not-applicable-reason``, which records a
-   non-finding ``COVERED_NO_OUTPUT`` carrying it instead of ``STALE``.
+2. The v1 launcher that staged the record and passed it to
+   ``krepis.stage_coverage assert --not-applicable-reason``
+   (``spot_morning_enrich.sh``) is deleted: no state machine ran it, and the
+   dispatcher's ``morning-enrich`` workload does not pass the flag.
 """
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
 import weekly_collector
-
-LAUNCHER = Path(__file__).resolve().parent.parent / "infrastructure" / "spot_morning_enrich.sh"
 
 _REASON = (
     "stale_overwrite (polygon target=2026-09-22, ArcticDB SPY last=2026-09-23) — polygon's "
@@ -88,29 +83,3 @@ def test_main_writes_the_record_from_the_run_result(monkeypatch, tmp_path):
     monkeypatch.setattr(weekly_collector, "get_flow_doctor", lambda: None)
     weekly_collector.main()
     assert record.read_text().strip() == _REASON
-
-
-def test_the_launcher_hands_the_record_to_the_coverage_assertion():
-    body = LAUNCHER.read_text()
-    # The workload asks for the record and stages it under this run's prefix.
-    assert "--morning-enrich --guard-skip-record /tmp/morning_enrich_guard_skip.txt" in body
-    assert '_GUARD_SKIP_KEY="${_S3_STAGING}/stage_guard/MorningEnrich.txt"' in body
-    assert 'aws s3 cp /tmp/morning_enrich_guard_skip.txt "${_GUARD_SKIP_KEY}"' in body
-    # The launcher reads it back and passes it on the ONE assertion line,
-    # which stays observe-mode and loud-guarded.
-    (line,) = [
-        ln for ln in body.splitlines()
-        if "krepis.stage_coverage assert --stage MorningEnrich" in ln
-    ]
-    assert '${_GUARD_SKIP_ARGS[@]+"${_GUARD_SKIP_ARGS[@]}"}' in line
-    assert "--enforce" not in line
-    assert "|| echo" in line and ">&2" in line
-    assert "_GUARD_SKIP_ARGS=(--not-applicable-reason \"$_GUARD_SKIP_REASON\")" in body
-
-
-def test_staging_the_record_can_never_fail_the_stage():
-    """The observer must not kill the stage it observes: a failed copy is a
-    loud WARNING, never an exit under the workload's `set -eo pipefail`."""
-    body = LAUNCHER.read_text()
-    (line,) = [ln for ln in body.splitlines() if "aws s3 cp /tmp/morning_enrich_guard_skip.txt" in ln]
-    assert re.search(r"\|\| echo \"WARNING: .*\" >&2$", line.strip()), line

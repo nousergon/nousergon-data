@@ -22,11 +22,10 @@ script (``exit 1`` reachable from the same conditional), before the
 workload/deps step that would otherwise be the first thing to discover a
 missing scanner.
 
-Four covered substrates, three shapes:
+Two covered substrates, two shapes:
 
-- ``spot_data_phase1.sh``, ``spot_morning_enrich.sh``, ``spot_rag_ingestion.sh``
-  all source ``_spot_common.sh`` and call its ``install_gitleaks_dlp()``
-  after ``install_deps``.
+- ``spot_rag_ingestion.sh`` sources ``_spot_common.sh`` and calls its
+  ``install_gitleaks_dlp()`` after ``install_deps``.
 - ``spot_data_weekly.sh`` does NOT source ``_spot_common.sh`` (see its own
   header) and carries an inline copy of the same block in its own
   ``run_ssm`` dispatch, directly after its ``deps`` step.
@@ -43,11 +42,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _INFRA = _REPO_ROOT / "infrastructure"
 
 _SPOT_COMMON = _INFRA / "_spot_common.sh"
-_CALLERS_VIA_SPOT_COMMON = (
-    "spot_data_phase1.sh",
-    "spot_morning_enrich.sh",
-    "spot_rag_ingestion.sh",
-)
+_CALLERS_VIA_SPOT_COMMON = ("spot_rag_ingestion.sh",)
 _STANDALONE_CALLER = "spot_data_weekly.sh"
 
 #: A pinned gitleaks version whose downloaded tarball is verified against a

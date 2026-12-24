@@ -515,6 +515,6 @@ def test_worker_is_pinned_inside_bootstrap_before_deps():
     pin = _function_source("pin_worker_checkout")
     assert "checkout -q --detach" in pin
     assert "exit 1" in pin, "a worker that cannot reach the pin must fail, not run main"
-    for launcher in ("spot_morning_enrich.sh", "spot_data_phase1.sh", "spot_rag_ingestion.sh"):
+    for launcher in ("spot_rag_ingestion.sh",):
         text = (_INFRA / launcher).read_text()
         assert text.index("\nbootstrap_spot\n") < text.index("\ninstall_deps\n"), launcher

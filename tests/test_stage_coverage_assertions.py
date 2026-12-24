@@ -233,7 +233,7 @@ def test_preflight_only_paths_exit_before_the_assertion() -> None:
     """`--preflight-only` is a dry pass that writes nothing by design.
     Asserting on it would report a miss for every stage, every Friday — and a
     detector that cries wolf weekly is a detector that gets muted."""
-    for script in ("spot_morning_enrich.sh", "spot_data_phase1.sh", "spot_rag_ingestion.sh"):
+    for script in ("spot_rag_ingestion.sh",):
         body = _script(script)
         assertion_at = body.index(f"{CLI_MODULE} assert")
         preflight_exit = body.index('if [ "$PREFLIGHT_ONLY" = "1" ]')
