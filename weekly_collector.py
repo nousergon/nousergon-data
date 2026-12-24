@@ -149,10 +149,12 @@ def load_config(path: str = "config.yaml") -> _ResultDict:
     """Load config.yaml, experiment-package first (config#1042).
 
     Search order mirrors features/feature_engineer.py::_load_feature_cfg_overrides:
-    experiments/$ALPHA_ENGINE_EXPERIMENT_ID/data/config.yaml (default experiment
-    ``reference``) first, then the legacy top-level alpha-engine-config/data/config.yaml,
-    then the repo-local fallback (``path``). The experiment-package layer was already
-    live in feature_engineer; this closes the gap that file's docstring references.
+    under the config root, experiments/$ALPHA_ENGINE_EXPERIMENT_ID/data/config.yaml
+    (default experiment ``reference``) first, then data/config.yaml, then the
+    repo-local fallback (``path``). The config root is ``$NOUSERGON_CONFIG_ROOT``
+    when set: the data-spot box installs the private config repo's collector
+    config (system-ops ``nousergon-data/collection.yaml``) there as
+    ``data/config.yaml`` and exports the variable.
 
     Delegates to the canonical nousergon-lib resolver (resolve_experiment_config,
     alpha-engine-config#1157). The data ``Path(path)`` tail is preserved verbatim
@@ -175,9 +177,9 @@ def _load_chronic_polygon_gaps(config: _ResultDict) -> list[str]:
     Empty list when the config section is missing or malformed: the
     chronic-gap self-heal step then becomes a no-op, preserving the
     pre-PR strict ``polygon_only`` behavior. Adding/removing a ticker
-    requires a deliberate edit to ``data/config.yaml`` in the
-    alpha-engine-config repo (private), surfaced by drift detection if
-    polygon coverage recovers for an entry.
+    requires a deliberate edit to the collector config in the private
+    config repo (system-ops ``nousergon-data/collection.yaml``), surfaced by
+    drift detection if polygon coverage recovers for an entry.
     """
     section = config.get("chronic_polygon_gaps") or {}
     tickers = section.get("tickers") or {}
@@ -3031,7 +3033,7 @@ def _detect_chronic_gap_constituents_drift(
             "chronic-gap constituents drift detected: %d chronic_polygon_gaps "
             "ticker(s) no longer in current constituents (%s, weekly=%s): %s. "
             "These will be SKIPPED by self-heal — prune from "
-            "alpha-engine-config/data/config.yaml chronic_polygon_gaps.tickers "
+            "the collector config (system-ops nousergon-data/collection.yaml) chronic_polygon_gaps.tickers "
             "to silence this WARN.",
             len(dropped), bucket, weekly_date, dropped,
         )

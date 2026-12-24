@@ -153,13 +153,8 @@ NOT_SF_INVOKED_GRANDFATHERED: frozenset[str] = frozenset(
     {
         "alpha-engine-alerts-forwarder",
         "backstop-telegram-notifier",
-        "canary-replay-liveness-probe",
         "changelog-cloudwatch-mirror",
         "changelog-incident-mirror",
-        "eod-success-friday-shell-trigger",
-        "friday-shell-run-report",
-        "saturday-integrity-sentinel",
-        "sweep-artifact-monitor",
     }
 )
 
