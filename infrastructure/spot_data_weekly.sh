@@ -818,9 +818,13 @@ export AWS_DEFAULT_REGION=us-east-1
 export KREPIS_EXEC_CONTEXT=ec2
 export KREPIS_LITELLM_PROXY_URL=https://router.nousergon.ai:8443
 export KREPIS_ROUTER_CREDENTIAL_SECRET=ROUTER_CONSUMER_DATA
-export KREPIS_APPCONFIG_APPLICATION=alpha-engine
-export KREPIS_APPCONFIG_CONFIG_PROFILE=llm-model-registry
-export KREPIS_APPCONFIG_ENVIRONMENT=production
+# The model registry krepis.router resolves flow-doctor's diagnosis group from:
+# the copy published daily for the Director and the crucible-v2 boxes. A failed
+# fetch costs the diagnosis (krepis then names the missing file), never the step.
+export LLM_MODEL_REGISTRY_PATH=/tmp/llm-routing/LLM_MODEL_REGISTRY.yaml
+mkdir -p /tmp/llm-routing
+[ -s "$LLM_MODEL_REGISTRY_PATH" ] || aws s3 cp --only-show-errors s3://alpha-engine-research/director/LLM_MODEL_REGISTRY.yaml "$LLM_MODEL_REGISTRY_PATH" \
+    || echo "WARN: model registry fetch failed; flow-doctor diagnosis will not resolve" >&2
 if ! command -v python3.12 >/dev/null 2>&1; then
     echo "ERROR: python3.12 not found on this spot — the bootstrap installs and asserts it. Refusing to fall back to the AMI python3: requirements.txt is resolved against 3.12 and the wheels differ (alpha-engine-config-I7372)." >&2
     exit 1

@@ -1364,15 +1364,9 @@ def _bootstrap_spec(
             "KREPIS_ROUTER_CREDENTIAL_SECRET": os.environ.get(
                 "DATA_SPOT_ROUTER_CREDENTIAL_SECRET", "ROUTER_CONSUMER_DATA"
             ),
-            "KREPIS_APPCONFIG_APPLICATION": os.environ.get(
-                "DATA_SPOT_APPCONFIG_APPLICATION", "alpha-engine"
-            ),
-            "KREPIS_APPCONFIG_CONFIG_PROFILE": os.environ.get(
-                "DATA_SPOT_APPCONFIG_CONFIG_PROFILE", "llm-model-registry"
-            ),
-            "KREPIS_APPCONFIG_ENVIRONMENT": os.environ.get(
-                "DATA_SPOT_APPCONFIG_ENVIRONMENT", "production"
-            ),
+            # The registry krepis.router resolves groups from: a local copy
+            # of MODEL_REGISTRY_URI, fetched by the tail before the collector.
+            "LLM_MODEL_REGISTRY_PATH": MODEL_REGISTRY_PATH,
             **run_log_exports,
         },
     )
@@ -1384,6 +1378,15 @@ def _bootstrap_spec(
 #: evidence for live at ``data_collection/runs/…``, and the daily report's
 #: log-resolution row (`data_gate.report`) lists one prefix, not two.
 RUN_LOG_BUCKET = _per_env("DATA_COLLECTION_RUN_LOG_BUCKET", "alpha-engine-research")
+
+#: The LLM model registry the box's krepis.router reads (flow-doctor's
+#: diagnosis resolves its `low` group from it). This is the copy published
+#: daily for the Director and the crucible-v2 boxes, which fetch it the same way.
+MODEL_REGISTRY_URI = os.environ.get(
+    "DATA_SPOT_MODEL_REGISTRY_URI",
+    "s3://alpha-engine-research/director/LLM_MODEL_REGISTRY.yaml",
+)
+MODEL_REGISTRY_PATH = "/opt/llm-routing/LLM_MODEL_REGISTRY.yaml"
 RUN_LOG_PREFIX = os.environ.get("DATA_COLLECTION_RUN_LOG_PREFIX", "data_collection/logs")
 
 #: The env var the box exports and ``run_units.resolve_log_location()`` reads,
@@ -1674,6 +1677,11 @@ python3.12 -m venv .venv || fail "venv create failed"
 source .venv/bin/activate
 pip install --upgrade pip -q || fail "pip upgrade failed"
 pip install -q -r requirements.txt || fail "deps install failed"
+# The model registry for flow-doctor's diagnosis. A failed fetch costs the
+# diagnosis (krepis then names the missing file), never the collection.
+mkdir -p "$(dirname {MODEL_REGISTRY_PATH})"
+aws s3 cp --only-show-errors {MODEL_REGISTRY_URI} {MODEL_REGISTRY_PATH} \\
+  || echo "[data-spot] model registry fetch failed: {MODEL_REGISTRY_URI}; diagnosis will not resolve" >&2
 # gitleaks + DLP preflight boot gate, for EVERY workload (alpha-engine-config-I10370,
 # I10866). Same pin, same asset, same gate as _spot_common.sh::install_gitleaks_dlp.
 # Without it, flow-doctor's diagnosis fails closed with "gitleaks binary not found
