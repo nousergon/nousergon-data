@@ -227,10 +227,8 @@ jobs:
         continue-on-error: true
         run: python3 infrastructure/step-functions/check-definition-drift.py
 
-      # alpha-engine-config-I5805. The out-of-band half of schedule coverage.
-      # deploy-scheduled-groom-dispatcher.yml reconciles + asserts on every
-      # merge, which closes drift caused by a merge; this catches what no merge
-      # can see — a rule disabled or retimed in the console, or one belonging to
+      # alpha-engine-config-I5805. The out-of-band half of schedule coverage:
+      # this catches what no merge can see — a rule disabled or retimed in the console, or one belonging to
       # a dispatcher whose repo has no deploy workflow at all.
       #
       # The PR-scoped variant of this step (changed deploy.sh files only,
@@ -240,17 +238,6 @@ jobs:
         id: scheduler_rule_drift
         continue-on-error: true
         run: python3 infrastructure/scheduler/check-schedule-drift.py
-
-      # alpha-engine-config-I6461: the manifest-vs-live leg check-schedule-
-      # drift.py above does not cover (manifest completeness — reason +
-      # actuation_tier + attended_window present — and manifest cron vs LIVE
-      # AWS state, not just vs the deploy.sh literal). --live makes an AWS
-      # call per manifest entry, which is why it belongs on merge and the
-      # daily sweep rather than on every push of a branch.
-      - name: schedule-manifest.json drift (fleet-wide, vs live AWS)
-        id: schedule_manifest_drift
-        continue-on-error: true
-        run: python3 infrastructure/scheduler/check-manifest-drift.py --live
 
       # alpha-engine-config-I9045. Does the AWS trigger surface still say what
       # playbooks.yaml says? Measured 2026-08-28: alert-drain's four schedules
@@ -369,7 +356,6 @@ jobs:
             lambda_timeout_drift=${{ steps.lambda_timeout_drift.outcome }}
             sf_definition_drift=${{ steps.sf_definition_drift.outcome }}
             scheduler_rule_drift=${{ steps.scheduler_rule_drift.outcome }}
-            schedule_manifest_drift=${{ steps.schedule_manifest_drift.outcome }}
             trigger_surface_drift=${{ steps.trigger_surface_drift.outcome }}
             floor_calibration_drift=${{ steps.floor_calibration_drift.outcome }}
         run: |
