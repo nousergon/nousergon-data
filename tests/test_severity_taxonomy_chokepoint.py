@@ -196,16 +196,6 @@ _REGISTRY: dict[str, dict[str, list[dict]]] = {
             },
         ],
     },
-    "infrastructure/lambdas/saturday-integrity-sentinel/index.py": {
-        "_notify": [
-            {
-                "event_class": "Saturday integrity check result (go/no-go) — severity/silent dynamic per outcome",
-                "severity": "dynamic (caller-chosen: info/warning/error)",
-                "silent": "dynamic (caller-chosen, depends on go/no-go result)",
-                "citation": "reconciled from live code 2026-07-31 — pending taxonomy entry",
-            },
-        ],
-    },
     "infrastructure/lambdas/pipeline-watchdog/index.py": {
         # config-I2412: the preopen buffer canary routes every watchdog alert
         # (stuck-SF, buffer warn/alert, missed-open) through this factored-out

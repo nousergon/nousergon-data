@@ -106,7 +106,6 @@ jobs:
             weekly_critical:
               - 'rag/pipelines/**'
               - 'infrastructure/lambdas/canary-replay-dispatcher/**'
-              - 'infrastructure/lambdas/canary-replay-liveness-probe/**'
               - '.github/workflows/canary-replay.yml'
               # alpha-engine-config-I6688 deliverable 2: the changes most
               # likely to break a live Saturday (the SF definition itself,

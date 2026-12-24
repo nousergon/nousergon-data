@@ -48,8 +48,6 @@ playbooks:
     attempt_ceiling: 3
     drill_isolation: true
     wake:
-      - "eventbridge:alpha-engine-saturday-sf-watch-failed (fleet SF terminal failure -> triage Lambda -> router, M2)"
-      - "eventbridge:alpha-engine-sf-watch-spot-interruption + alpha-engine-sf-watch-instance-terminated (reclaim/relaunch)"
       - "eventbridge:crucible-v2-bootstrap-death-redispatch (a crucible v2 `weekly` box shut down with a failed exit record -> crucible-v2-dispatcher -> router, pipeline crucible-v2-weekly, alpha-engine-config-I13712)"
       - "eventbridge:crucible-v2-trading-fault-wake on bus nousergon-alerts (a trading fault the trading box or crucible's alerts.sweep sent to Telegram: book late or missing, session failed/held/restarted, reconcile or serve failed -> crucible-v2-dispatcher -> router, pipeline crucible-v2-trading, alpha-engine-config-I15802)"
     cadence: "event-driven only — no scheduled wake"
@@ -61,20 +59,6 @@ playbooks:
     # is the consumer; `surface` must match automation_pause.py's vocabulary
     # ("events" / "scheduler" are different APIs, not aliases).
     triggers:
-      - {surface: events, name: alpha-engine-saturday-sf-watch-failed}
-      - {surface: events, name: alpha-engine-sf-watch-spot-interruption}
-      - {surface: events, name: alpha-engine-sf-watch-instance-terminated}
-      # Found by trigger_surface_drift.py on its first live run
-      # (alpha-engine-config-I9045). This schedule dispatches
-      # {"playbook": "sf-watch", "payload": {"is_drill": "true", ...}} through
-      # the router — a real wake path for THIS playbook — and it was declared
-      # only under canary-replay, whose triggers list it because the drill is
-      # canary-replay's instrument. Both are true and both belong here: the
-      # ci-watch drill twin is already declared on both sides, which is what
-      # made the asymmetry visible. Being drill-only does not exempt it —
-      # `drill_isolation` governs how a drill run is graded, not whether the
-      # thing that starts it is a trigger.
-      - {surface: scheduler, name: alpha-engine-sf-watch-canary-drill-weekly}
       # alpha-engine-config-I13712. A crucible v2 weekly arc is not a Step
       # Function, so no SF status-change rule sees it fail. The crucible-v2
       # stack's EXISTING EC2 shutting-down rule already routes every
@@ -193,7 +177,6 @@ playbooks:
           job, then the router. GitHub Actions carries no AWS trigger state, so
           this leg is outside the 2026-08-07 AWS pause entirely and its arming
           cannot be read from EventBridge.
-      - {surface: scheduler, name: alpha-engine-ci-watch-canary-drill-weekly}
     executor_function: alpha-engine-ci-watch-dispatcher
     executor_lambda_dir: ci-watch-dispatcher
     # signature_repeat_skip (config#2862): a signature marker for (repo,
@@ -397,12 +380,11 @@ playbooks:
     # coverage test's documented-sibling exemption applies.
     cadence: "3x daily fixed crons (+ a weekly Sunday slot) + end-of-SF sweep leg — covered by the dispatcher's own 5-min lane-death + trigger-health reconciler liveness probe (config-I5229/I4988), not a run_window check"
     triggers:
-      - {surface: scheduler, name: alpha-engine-scheduled-groom-0400-daily}
-      - {surface: scheduler, name: alpha-engine-scheduled-groom-1200-daily}
-      - {surface: scheduler, name: alpha-engine-scheduled-groom-2000-daily}
-      - {surface: scheduler, name: alpha-engine-scheduled-groom-sun0900-weekly}
-      - {surface: scheduler, name: alpha-engine-groom-lane-reconciler-5min}
-      - {surface: events, name: alpha-engine-groom-sf-failure}
+      - surface: none
+        reason: >-
+          Retired. Its four schedules, the lane-reconciler schedule, the
+          groom-sf-failure rule and the alpha-engine-groom-dispatch state
+          machine were deleted after being disabled since 2026-08-07.
     executor_lambda_dir: scheduled-groom-dispatcher
     charter: alpha-engine-config/scripts/groom_run.sh
     concurrency_domain: EC2 tag lock on groom-issue-filter (tier lane; sweep has its own lane).
@@ -514,33 +496,16 @@ playbooks:
     routed: false
     enabled: true
     executor_function: alpha-engine-canary-replay-dispatcher
-    # alpha-engine-config#4474: run-window liveness accounting. The dedicated
-    # canary-replay-liveness-probe sibling Lambda ticks every 15min and provides
-    # per-invocation health; this registry-level run_window is an additional
-    # backstop asserting that a completion marker exists for each scheduled
-    # trigger (Wednesday drills + Thursday weekly canary). The marker prefix
-    # is tmp/canary/ (written by canary_replay_spot_bootstrap.sh even on probe
-    # failure, so only missing markers = completely skipped launch = problem).
-    liveness:
-      checks:
-        - type: run_window
-          label: canary-replay
-          artifact_prefix: tmp/canary/
-          ceiling_min: 120
-          margin_min: 60
-          lookback_hours: 240
-          schedule:
-            - {hour: 15, minute: 0, dows: [3], label: "Wednesday sf-watch canary drill"}
-            - {hour: 15, minute: 30, dows: [3], label: "Wednesday ci-watch canary drill"}
-            - {hour: 9, minute: 0, dows: [4], label: "Thursday weekly canary replay"}
     wake:
-      - "scheduler:alpha-engine-ci-watch-canary-drill-weekly + alpha-engine-sf-watch-canary-drill-weekly (Wednesday drills; router re-point tracked config-I2832)"
-    cadence: "weekly Wednesday drills; liveness tick every 15min (eventbridge:alpha-engine-canary-replay-liveness-probe-tick)"
+      - "gha: nousergon-data .github/workflows/canary-replay.yml, per PR (synchronous lambda invoke)"
+    cadence: "event-driven only (per PR); no scheduled wake — the Thursday rule, the Wednesday drills and the liveness probe tick are retired"
     triggers:
-      - {surface: events, name: alpha-engine-canary-replay-thursday}
-      - {surface: events, name: alpha-engine-canary-replay-liveness-probe-tick}
-      - {surface: scheduler, name: alpha-engine-ci-watch-canary-drill-weekly}
-      - {surface: scheduler, name: alpha-engine-sf-watch-canary-drill-weekly}
+      - surface: github-actions
+        ref: "nousergon/nousergon-data/.github/workflows/canary-replay.yml"
+        reason: >-
+          Synchronous lambda invoke from the per-PR workflow. GitHub Actions
+          carries no AWS trigger state, so its arming cannot be read from
+          EventBridge.
     executor_lambda_dir: canary-replay-dispatcher
     charter: alpha-engine-config/infrastructure/canary_replay_spot_bootstrap.sh
     concurrency_domain: >-
@@ -549,12 +514,6 @@ playbooks:
       at-most-one-live-marker idempotency per ISO week / PR+sha).
     supports_drill: false
     kill_switch_env: CANARY_REPLAY_DISPATCH_ENABLED
-    # Liveness is covered by the dedicated canary-replay-liveness-probe sibling
-    # Lambda (its own wiring + schedule + tick cadence), NOT by the overseer's
-    # registry-driven liveness probe — this entry is inventory-only, so the
-    # run-window contract test below (config#4474) accepts this field as proof
-    # of alternative coverage instead of requiring a run_window check here.
-    sibling_probe_function: alpha-engine-canary-replay-liveness-probe
 
   arctic-migration:
     description: >-
@@ -633,10 +592,6 @@ watch_plane_liveness:
       event_bus_name: nousergon-alerts
       expect_enabled: true
       expect_target_queue: nousergon-overseer-intake
-    - type: eventbridge_rule
-      rule_name: overseer-intake-cw-alarm-state
-      expect_enabled: true
-      expect_target_queue: nousergon-overseer-intake
     # alpha-engine-config-I2906: the router's OWN trigger topology also
     # includes 4 EventBridge Scheduler schedules (a DIFFERENT AWS resource
     # from the classic `events` rules above — no `eventbridge_rule` check
@@ -653,26 +608,6 @@ watch_plane_liveness:
       schedule_name: alpha-engine-alert-drain-1600utc
     - type: scheduler_schedule_exists
       schedule_name: alpha-engine-alert-drain-2200utc
-    - type: scheduler_schedule_exists
-      schedule_name: alpha-engine-ci-watch-canary-drill-weekly
-    - type: scheduler_schedule_exists
-      schedule_name: alpha-engine-sf-watch-canary-drill-weekly
-    # alpha-engine-config-I4988: the four groom dispatch schedules. The
-    # run_window check that used to watch them is retired — its trigger-
-    # health leg inside the dispatcher reconciler covers fires that never
-    # write a decision record, but a rule that never FIRES at all produces no
-    # execution and is only visible here. NAME + STATE only — no cron mirror,
-    # so this cannot drift like the retired schedule list did. Names must
-    # stay in sync with SCHED_NAMES in scheduled-groom-dispatcher/deploy.sh
-    # (a mismatch is a loud reviewable finding, never a silent blind spot).
-    - type: scheduler_schedule_exists
-      schedule_name: alpha-engine-scheduled-groom-0400-daily
-    - type: scheduler_schedule_exists
-      schedule_name: alpha-engine-scheduled-groom-1200-daily
-    - type: scheduler_schedule_exists
-      schedule_name: alpha-engine-scheduled-groom-2000-daily
-    - type: scheduler_schedule_exists
-      schedule_name: alpha-engine-scheduled-groom-sun0900-weekly
     # alpha-engine-config#6164: AGENT DISPATCH COMPLETENESS — for every dispatch
     # the dispatch ledger records as launched=True within lookback_hours, the
     # corresponding SSM command must have reached a terminal Success status. A
@@ -1931,14 +1866,6 @@ alert_classes:
     # dispatcher.
     tier: tracked-only
     chat: none
-  - class: canary_replay_liveness
-    source: "canary-replay-liveness-probe"
-    severities: [critical]
-    intake: bus
-    response: drain-queue
-    # derived: critical/alarm-capable
-    tier: tracked-only
-    chat: none
   - class: pipeline_watchdog_stuck_sf
     source: "alpha-engine-pipeline-watchdog"
     severities: [error]
@@ -2643,18 +2570,6 @@ alert_classes:
   # every caller gained an explicit source= parameter but no alert_classes row
   # existed for them. All DRAIN-BLIND by design: these are operational Telegram
   # pages/notices, not drain-queue incidents.
-  - class: saturday_integrity_sentinel_telegram
-    source: "saturday-integrity-sentinel"
-    severities: [info, warning, error]
-    intake: none
-    response: operator
-    # derived: response=operator (no automated path exists, §7.4)
-    tier: tracked-only
-    chat: none
-    operator_reason: >-
-      Monday pre-open GO/NO-GO integrity page (Telegram-only by design; the
-      Saturday-sf integrity verdict is independent of the watch plane — a silent
-      sentinel can't hide its own silence).
   - class: overseer_liveness_probe_telegram
     source: "overseer-liveness-probe"
     severities: [error]
@@ -2943,9 +2858,9 @@ t1_automations:
   # corr_key is `cwalarm:aws.cloudwatch:<alarmName>`
   # (alpha-engine-config scripts/alert_drain_ingest.py::compute_corr_key).
   #
-  # Inert while `overseer-intake-cw-alarm-state` is paused in
-  # infrastructure/automation_pause.json: no cw-alarm item reaches the drain,
-  # so the liveness assertion is declared here but not yet running.
+  # Inert: the `overseer-intake-cw-alarm-state` tap that fed cw-alarm items
+  # to the drain is retired, so the liveness assertion is declared here but
+  # not running.
   - name: vcpu-runaway-responder-verify
     description: >-
       For the two vCPU-runaway alarms (alpha-engine-ec2-vcpu-ondemand-runaway,

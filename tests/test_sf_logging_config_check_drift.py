@@ -38,7 +38,7 @@ def _fake_run(returncode=0, stdout="", stderr=""):
 # ── Discovery against the real repo state ───────────────────────────────────
 
 
-def test_discovers_all_five_orchestrated_state_machines(cd):
+def test_discovers_all_four_orchestrated_state_machines(cd):
     entries = cd._discover_expected_logging_configs()
     names = {e["sf_name"] for e in entries}
     assert names == {
@@ -48,7 +48,6 @@ def test_discovers_all_five_orchestrated_state_machines(cd):
         # alpha-engine-config-I11269: the collector-gated half of the old
         # post-close SF, split out 2026-09-30.
         "ne-postclose-reconcile-pipeline",
-        "alpha-engine-groom-dispatch",
         # alpha-engine-config-I2890 (2026-07-17): the I2544/I2545 advisory +
         # modelzoo child SFs were RETIRED (splits reversed) — their CFN
         # LoggingConfiguration blocks are gone, so discovery is back to four.
@@ -80,19 +79,6 @@ def test_eod_sf_expects_error_level_logging_from_deploy_script(cd):
     assert eod["expected_level"] == "ERROR"
     assert eod["expected_include_execution_data"] is True
     assert eod["expected_log_group_name"] == "/aws/stepfunctions/ne-postclose-trading-pipeline"
-
-
-def test_groom_sf_expects_error_logging(cd):
-    """config#2748-adjacent (2026-07-16): groom-dispatch's ERROR-level logging
-    was enabled live to aid active groom-driver incident debugging, then
-    codified in deploy-infrastructure.sh (GROOM_LOG_GROUP_NAME/
-    GROOM_LOGGING_CONFIG, mirroring EOD's pattern) — this guard's codified
-    expectation must match that, not the old no-logging assumption."""
-    entries = {e["sf_name"]: e for e in cd._discover_expected_logging_configs()}
-    groom = entries["alpha-engine-groom-dispatch"]
-    assert groom["expected_level"] == "ERROR"
-    assert groom["expected_include_execution_data"] is False
-    assert groom["expected_log_group_name"] == "/aws/vendedlogs/states/alpha-engine-groom-dispatch"
 
 
 # ── _live_log_group_name ────────────────────────────────────────────────────

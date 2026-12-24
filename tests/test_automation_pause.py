@@ -311,45 +311,6 @@ def test_drift_checker_consults_the_manifest_not_a_hardcoded_list():
     ), "the pause exemption is not scoped to the `disabled` finding"
 
 
-def test_manifest_drift_checker_also_exempts_paused_triggers():
-    """The second live-state assertion. Missing it reddens the daily sweep.
-
-    check-manifest-drift.py --live independently asserts ENABLED for all eight
-    groom/sweep dispatch triggers in schedule-manifest.json — every one of which
-    is paused. Exempting only check-schedule-drift.py would have left the daily
-    sweep red for a state that is correct, which is the same noise this PR
-    exists to prevent.
-    """
-    src = (INFRA / "scheduler" / "check-manifest-drift.py").read_text(encoding="utf-8")
-    assert "automation_pause.paused_names()" in src, (
-        "check-manifest-drift.py --live still asserts ENABLED for paused triggers"
-    )
-    assert 'live_rule["state"] != "ENABLED" and name not in paused' in src, (
-        "the exemption is not scoped to the state half of live-mismatch — cron "
-        "drift must still be reported for a paused entry"
-    )
-
-
-def test_every_groom_dispatch_trigger_is_accounted_for(manifest):
-    """schedule-manifest.json and automation_pause.json must not disagree.
-
-    Both name groom/sweep triggers. If one says a trigger dispatches and the
-    other says it is off, the pair is worse than either alone — so assert the
-    overlap is total rather than partial: every trigger in the groom manifest is
-    paused, or none is.
-    """
-    groom = json.loads(
-        (INFRA / "scheduler" / "schedule-manifest.json").read_text(encoding="utf-8")
-    )
-    names = {t["name"] for t in groom["triggers"]}
-    paused = set(manifest["paused"]["scheduler_schedules"])
-    overlap = names & paused
-    assert overlap == names, (
-        "partially-paused groom dispatch set — these fire while their siblings "
-        f"are off: {sorted(names - paused)}. Either pause all of them or none."
-    )
-
-
 def test_module_exposes_both_directions(module):
     assert hasattr(module, "check"), "no --check implementation"
     assert hasattr(module, "enforce"), "no --enforce implementation"
@@ -888,25 +849,6 @@ def test_every_watched_name_is_a_real_manifest_trigger(manifest, module):
     for entry in module.alarm_entries(manifest):
         unknown = [w for w in entry["watches"] if w not in checkable]
         assert not unknown, f"{entry['name']} watches undeclared trigger(s): {unknown}"
-
-
-def test_ci_watch_reclaim_legs_are_declared_for_its_alarm_to_watch(manifest, module):
-    # The property is that both legs are DECLARED somewhere the alarm's
-    # justification resolves — paused_names() is paused ∪ pending — not that
-    # they sit in one particular block. Which block is a fact about AWS, and
-    # it changed: measured 2026-08-13, neither rule exists live (the whole
-    # ci-watch-liveness-probe component is codified in its deploy.sh and never
-    # bootstrapped), so `paused` would make --check red with [missing-in-aws]
-    # forever. `pending` is the block for exactly that, and pinning the
-    # earlier block here turned a correct manifest correction into a red test.
-    declared = module.paused_names(manifest)
-    for name in ("alpha-engine-ci-watch-spot-interruption",
-                 "alpha-engine-ci-watch-instance-terminated"):
-        assert name in declared, (
-            f"{name} is declared in neither `paused` nor `pending` — the "
-            f"ci-watch alarm entry watches it, so its silencing would rest on "
-            f"a name no checker reads"
-        )
 
 
 def test_alarm_justified_derives_live_from_paused_names_not_a_cached_flag(module):
@@ -1874,8 +1816,8 @@ def test_release_keys_cover_exactly_the_paused_set(module, manifest):
 def test_a_paused_trigger_with_no_release_is_a_finding(module, manifest):
     """RED proof — a newly paused trigger cannot land without an owner."""
     rel = _releases()
-    rel.pop("events:alpha-engine-predictor-drift-check")
-    assert ("alpha-engine-predictor-drift-check", "trigger-release-undeclared") in \
+    rel.pop("events:alpha-engine-saturday")
+    assert ("alpha-engine-saturday", "trigger-release-undeclared") in \
         _kinds(module.release_findings(manifest, rel))
 
 
@@ -1888,15 +1830,15 @@ def test_a_paused_trigger_with_no_release_is_a_finding(module, manifest):
 ])
 def test_a_malformed_release_is_a_finding(module, manifest, field, value, kind):
     rel = _releases()
-    rel["events:alpha-engine-daily-heal"][field] = value
-    assert ("alpha-engine-daily-heal", kind) in _kinds(module.release_findings(manifest, rel))
+    rel["events:alpha-engine-saturday"][field] = value
+    assert ("alpha-engine-saturday", kind) in _kinds(module.release_findings(manifest, rel))
 
 
 def test_a_release_for_a_trigger_no_longer_paused_is_a_finding(module, manifest):
     """An entry that outlives its pause reads as an owner for nothing."""
     m = json.loads(json.dumps(manifest))
-    del m["paused"]["events_rules"]["alpha-engine-daily-heal"]
-    assert ("alpha-engine-daily-heal", "trigger-release-orphaned") in \
+    del m["paused"]["events_rules"]["alpha-engine-saturday"]
+    assert ("alpha-engine-saturday", "trigger-release-orphaned") in \
         _kinds(module.release_findings(m, _releases()))
 
 
@@ -1920,5 +1862,5 @@ def test_release_findings_never_move_live_state(module, monkeypatch):
     monkeypatch.setattr(module, "_aws", boom)
     monkeypatch.setattr(module, "_disable", boom)
     rel = _releases()
-    rel["events:alpha-engine-daily-heal"]["issue"] = ""
+    rel["events:alpha-engine-saturday"]["issue"] = ""
     module.release_findings(None, rel)

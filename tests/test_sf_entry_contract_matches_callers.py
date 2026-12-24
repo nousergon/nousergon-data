@@ -34,7 +34,6 @@ _CONTRACT = json.loads((_INFRA / "sf_entry_contract.json").read_text())
 _CALLERS = {
     "step_function.json": [
         _INFRA / "cloudformation" / "alpha-engine-orchestration.yaml",
-        _INFRA / "lambdas" / "eod-success-friday-shell-trigger" / "index.py",
         _INFRA / "run_weekly_offcycle.sh",
     ],
     "step_function_daily.json": [
@@ -48,9 +47,6 @@ _CALLERS = {
     # event trigger and the scheduled reconcile backstop) live in this Lambda.
     "step_function_eod_reconcile.json": [
         _INFRA / "lambdas" / "eod-backstop" / "index.py",
-    ],
-    "step_function_groom.json": [
-        _INFRA / "cloudformation" / "alpha-engine-orchestration.yaml",
     ],
 }
 

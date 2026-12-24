@@ -4,11 +4,11 @@
   "tracker": "alpha-engine-config-I12492",
   "note": "Shrink-only ceiling of hard-coded account/bucket literals per file. Never raise an entry; lower it with `python3 hardcoded_env_refs.py --repo . --update` when a literal is removed.",
   "totals": {
-    "account_hits": 790,
-    "account_files": 204,
-    "bucket_hits": 949,
-    "bucket_files": 429,
-    "files": 538
+    "account_hits": 739,
+    "account_files": 184,
+    "bucket_hits": 931,
+    "bucket_files": 419,
+    "files": 517
   },
   "files": {
     ".github/workflows/alert-class-pr-guard.yml": {
@@ -265,7 +265,7 @@
       "account": 1
     },
     "infrastructure/cloudformation/alpha-engine-orchestration.yaml": {
-      "account": 11,
+      "account": 8,
       "bucket": 6
     },
     "infrastructure/cloudformation/nousergon-data-collection.yaml": {
@@ -350,17 +350,6 @@
       "bucket": 1
     },
     "infrastructure/lambdas/canary-replay-dispatcher/test_handler.py": {
-      "bucket": 1
-    },
-    "infrastructure/lambdas/canary-replay-liveness-probe/deploy.sh": {
-      "account": 1
-    },
-    "infrastructure/lambdas/canary-replay-liveness-probe/iam-policy.json": {
-      "account": 5,
-      "bucket": 4
-    },
-    "infrastructure/lambdas/canary-replay-liveness-probe/index.py": {
-      "account": 1,
       "bucket": 1
     },
     "infrastructure/lambdas/changelog-cloudwatch-mirror/deploy.sh": {
@@ -474,18 +463,6 @@
       "account": 1,
       "bucket": 1
     },
-    "infrastructure/lambdas/eod-success-friday-shell-trigger/deploy.sh": {
-      "account": 3
-    },
-    "infrastructure/lambdas/eod-success-friday-shell-trigger/iam-policy.json": {
-      "account": 2
-    },
-    "infrastructure/lambdas/eod-success-friday-shell-trigger/index.py": {
-      "account": 1
-    },
-    "infrastructure/lambdas/eod-success-friday-shell-trigger/test_handler.py": {
-      "account": 5
-    },
     "infrastructure/lambdas/eod_artifact_verification.py": {
       "bucket": 2
     },
@@ -534,21 +511,6 @@
     },
     "infrastructure/lambdas/freshness-monitor/test_unregistered_envelopes.py": {
       "bucket": 2
-    },
-    "infrastructure/lambdas/friday-shell-run-report/deploy.sh": {
-      "account": 1,
-      "bucket": 2
-    },
-    "infrastructure/lambdas/friday-shell-run-report/iam-policy.json": {
-      "account": 3,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/friday-shell-run-report/index.py": {
-      "account": 1,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/friday-shell-run-report/test_handler.py": {
-      "account": 3
     },
     "infrastructure/lambdas/overseer-backstop-responder/deploy.sh": {
       "account": 1
@@ -622,16 +584,6 @@
     },
     "infrastructure/lambdas/preopen-deploy-readiness-probe/index.py": {
       "account": 1,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/saturday-integrity-sentinel/deploy.sh": {
-      "account": 1
-    },
-    "infrastructure/lambdas/saturday-integrity-sentinel/iam-policy.json": {
-      "account": 7,
-      "bucket": 3
-    },
-    "infrastructure/lambdas/saturday-integrity-sentinel/index.py": {
       "bucket": 1
     },
     "infrastructure/lambdas/saturday-sf-watch-dispatcher/deploy.sh": {
@@ -731,12 +683,6 @@
     "infrastructure/lambdas/ssm-liveness-poller/index.py": {
       "bucket": 1
     },
-    "infrastructure/lambdas/ssm-reachability-probe/deploy.sh": {
-      "account": 1
-    },
-    "infrastructure/lambdas/ssm-reachability-probe/iam-policy.json": {
-      "account": 1
-    },
     "infrastructure/lambdas/substrate-health-gate/deploy.sh": {
       "account": 1
     },
@@ -746,21 +692,6 @@
     },
     "infrastructure/lambdas/substrate-health-gate/test_handler.py": {
       "bucket": 1
-    },
-    "infrastructure/lambdas/sweep-artifact-monitor/deploy.sh": {
-      "account": 1,
-      "bucket": 1
-    },
-    "infrastructure/lambdas/sweep-artifact-monitor/iam-policy.json": {
-      "account": 3,
-      "bucket": 2
-    },
-    "infrastructure/lambdas/sweep-artifact-monitor/index.py": {
-      "account": 1,
-      "bucket": 2
-    },
-    "infrastructure/lambdas/sweep-artifact-monitor/test_handler.py": {
-      "account": 3
     },
     "infrastructure/lambdas/thinktank-spot-dispatcher/deploy.sh": {
       "account": 1,
@@ -905,9 +836,6 @@
     "infrastructure/step_function_eod_reconcile.json": {
       "account": 19,
       "bucket": 3
-    },
-    "infrastructure/step_function_groom.json": {
-      "account": 4
     },
     "infrastructure/weekly_cadence_drift.py": {
       "account": 1

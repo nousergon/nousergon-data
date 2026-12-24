@@ -75,7 +75,7 @@ def _smoke_scripts() -> "list[Path]":
 
 def test_there_are_smoke_scripts_to_check():
     """A guard that silently matches nothing is not a guard."""
-    assert len(_smoke_scripts()) >= 30
+    assert len(_smoke_scripts()) >= 20
 
 
 @pytest.mark.parametrize("script", _smoke_scripts(), ids=lambda p: p.parent.name)
