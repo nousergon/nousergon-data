@@ -10,9 +10,9 @@
 # byte-for-byte in shape: no Step Function — invoked directly via a
 # SYNCHRONOUS `lambda invoke` from a GHA job (built in alpha-engine-config's
 # sf-watch.yml, `sf-watch-dispatch` job) once per real saturday-sf-failure
-# event, not on a cron cadence. The ONE standing schedule is the weekly
-# canary drill (config#2223, step 2c below), which fires a synthetic
-# `is_drill` payload through the same pipe.
+# event, not on a cron cadence. It has no standing schedule: the weekly
+# canary drill (config#2223) was retired after being disabled since
+# 2026-08-07.
 #
 # IAM (iam-policy.json): the Lambda needs ec2:RunInstances + iam:PassRole
 # (scoped to alpha-engine-sf-watch-executor-role — a NEW, dedicated role
@@ -38,17 +38,12 @@
 #
 # Usage:
 #   bash .../sf-watch-spot-dispatcher/deploy.sh             # update code only (also the CI auto-deploy path)
-#   bash .../sf-watch-spot-dispatcher/deploy.sh --bootstrap # operator-only: create/update the IAM roles + Lambda function + weekly canary drill schedule (config#2223)
+#   bash .../sf-watch-spot-dispatcher/deploy.sh --bootstrap # operator-only: create/update the IAM roles + Lambda function
 #   bash .../sf-watch-spot-dispatcher/deploy.sh --apply-iam # re-apply iam-policy.json only (no bootstrap side effects, config#2825)
 #   bash .../sf-watch-spot-dispatcher/deploy.sh --dry-run   # show actions, do not apply
 #   bash .../sf-watch-spot-dispatcher/deploy.sh --smoke     # invoke once with a synthetic event (fires a REAL spot box)
 
 set -euo pipefail
-
-# alpha-engine-config-I6619: --state must come from the automation-pause
-# manifest, not from the API default (ENABLED). See infrastructure/lambdas/_shared/pause.sh.
-# shellcheck source=infrastructure/lambdas/_shared/pause.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_shared/pause.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../_shared/apply_iam_policy.sh"
@@ -61,13 +56,6 @@ DEFER_ROLE_NAME="alpha-engine-sf-watch-defer-scheduler-role"
 DEFER_POLICY_NAME="alpha-engine-sf-watch-defer-scheduler-policy"
 REGION="${AWS_REGION:-us-east-1}"
 ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
-# The Wednesday canary drill now fires THROUGH the Overseer router
-# (alpha-engine-config-I2832), so the full production dispatch path — the one
-# every real dispatch takes since I2823 — is what the drill exercises, not
-# just this executor's launch leg. Router ARN + the shared router-invoke
-# scheduler role (created idempotently below).
-OVERSEER_ROUTER_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:alpha-engine-overseer-dispatcher"
-source "${SCRIPT_DIR}/../_shared/ensure_overseer_scheduler_role.sh"
 DEFER_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${DEFER_ROLE_NAME}"
 # Launch-config pins (config#2265): the DEPLOYED env is the observable source
 # of truth the sf-watch-reclaim-sweep-handler reads (it verifies these AMI/SG/subnet
@@ -233,65 +221,6 @@ EOF
       --query 'FunctionArn' --output text
   else
     echo "  Lambda exists, code will be updated in step 3"
-  fi
-
-  # --- 2c-pre. Shared router-invoke scheduler role (I2832) ---
-  OVERSEER_SCHED_ROLE_ARN=$(ensure_overseer_scheduler_role "${REGION}" "${ACCOUNT_ID}" run)
-  if ! $DRY_RUN; then echo "  Waiting 10s for scheduler role propagation..."; sleep 10; fi
-
-  # --- 2c. Weekly canary drill schedule (config#2223; routed via I2832) ---
-  # Exercises the WHOLE production dispatch pipe (router -> registry lookup ->
-  # executor Lambda IAM -> scoped RunInstances -> SSM -> bootstrap start)
-  # without a real SF failure — the SAME path every real saturday-sf-failure
-  # takes since I2823. The box short-circuits before the agent and writes the
-  # _canary heartbeat the Fleet Status page escalates on when missed. Uses the
-  # shared router-invoke scheduler role (2c-pre), NOT the defer-scheduler role
-  # (which stays scoped to its real defer-not-drop self-reinvoke purpose).
-  CANARY_SCHED_NAME="alpha-engine-sf-watch-canary-drill-weekly"
-  CANARY_CRON="cron(0 15 ? * WED *)"
-  # Static Input: run_date is deliberately ABSENT — the handler ALWAYS
-  # synthesizes a drill-scoped run_date (drill-YYYY-MM-DD) so no payload can
-  # carry a real run_date into a drill (see index.py DRILL_RUN_DATE_PREFIX).
-  # The execution_arn is synthetic but ARN-shaped (allowlist-valid); the
-  # drill never touches it.
-  # Target is the ROUTER (I2832): the drill payload is wrapped in the
-  # {playbook, payload} router envelope so the drill traverses router ->
-  # registry lookup -> executor, exactly as a real saturday-sf-failure does.
-  CANARY_TARGET=$(python3 - <<PY
-import json
-drill_payload = {
-    "is_drill": "true",
-    "pipeline_name": "ne-weekly-freshness-pipeline",
-    "cadence_slug": "saturday",
-    "execution_arn": "arn:aws:states:${REGION}:${ACCOUNT_ID}:execution:ne-weekly-freshness-pipeline:canary-drill",
-    "cause": "synthetic weekly canary drill of the dispatch pipe (config#2223) - not a real failure",
-}
-print(json.dumps({
-    "Arn": "${OVERSEER_ROUTER_ARN}",
-    "RoleArn": "${OVERSEER_SCHED_ROLE_ARN}",
-    "Input": json.dumps({"playbook": "sf-watch", "payload": drill_payload}),
-    # config#2902: zero-retry — AWS Scheduler's 185-attempt default would
-    # re-dispatch this drill for up to a day on any transient router error.
-    "RetryPolicy": {"MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 60},
-}))
-PY
-)
-  if aws scheduler get-schedule --name "${CANARY_SCHED_NAME}" --region "${REGION}" --query 'Name' --output text >/dev/null 2>&1; then
-    echo "  Updating Scheduler rule: ${CANARY_SCHED_NAME} → ${CANARY_CRON}"
-    run aws scheduler update-schedule --name "${CANARY_SCHED_NAME}" --state "$(pause_state "${CANARY_SCHED_NAME}")" \
-      --schedule-expression "${CANARY_CRON}" --schedule-expression-timezone "UTC" \
-      --flexible-time-window '{"Mode":"OFF"}' --target "${CANARY_TARGET}" \
-      --region "${REGION}" --query 'ScheduleArn' --output text
-  else
-    echo "  Creating Scheduler rule: ${CANARY_SCHED_NAME} → ${CANARY_CRON}"
-    run aws scheduler create-schedule --name "${CANARY_SCHED_NAME}" --state "$(pause_state "${CANARY_SCHED_NAME}")" \
-      --schedule-expression "${CANARY_CRON}" --schedule-expression-timezone "UTC" \
-      --flexible-time-window '{"Mode":"OFF"}' --target "${CANARY_TARGET}" \
-      --region "${REGION}" --query 'ScheduleArn' --output text
-  fi
-  if ! $DRY_RUN; then
-    aws scheduler get-schedule --name "${CANARY_SCHED_NAME}" --region "${REGION}" --query 'Name' --output text >/dev/null \
-      || { echo "ERROR: Scheduler rule ${CANARY_SCHED_NAME} not found after create/update" >&2; exit 1; }
   fi
 fi
 

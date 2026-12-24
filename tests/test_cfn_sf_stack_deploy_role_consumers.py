@@ -21,8 +21,8 @@ without removing the old one is not a narrowing at all, and both lines are valid
 YAML in a `with:` block only until the duplicate-key check runs — which is not
 part of `actionlint`'s default rule set for composite `with` mappings.
 
-`deploy-scheduled-groom-dispatcher.yml` deliberately stays on the shared role;
-see the module-level constant below for why, and `I10112` for the ruling shape.
+`deploy-scheduled-groom-dispatcher.yml`, the one consumer deferred off the
+shared role, was deleted with that retired dispatcher.
 """
 
 from __future__ import annotations
@@ -41,20 +41,6 @@ SHARED_ROLE = "github-actions-lambda-deploy"
 
 #: The single workflow this role exists for.
 INTENDED_CONSUMER = "deploy-infrastructure.yml"
-
-#: Named in `I10112`'s stage-4 row as a second consumer, and deliberately NOT
-#: flipped in that stage. Its two AWS steps both run
-#: `infrastructure/lambdas/scheduled-groom-dispatcher/deploy.sh`, one process
-#: whose flagless path spans stage 4 (`stepfunctions create/update/describe-
-#: state-machine`), stage 9 (`lambda create-function`, `update-function-code`,
-#: `update-function-configuration`, `get-function`) and stage 7 (log groups),
-#: and whose `--reconcile-schedules` path is stage 8 (`scheduler create/update/
-#: delete/get/list-schedule`). A GitHub Actions step takes exactly one set of
-#: credentials, so "split the job so only the CFN/SF steps assume the new role"
-#: would mean splitting `deploy.sh` itself — out of scope here, and it would
-#: decouple the schedule reconcile from the code deploy it must accompany
-#: (the `nousergon-data#1179` failure: a green deploy that created no schedule).
-DEFERRED_CONSUMER = "deploy-scheduled-groom-dispatcher.yml"
 
 #: The account segment of an assumable ARN. Either the literal id, or a
 #: repository VARIABLE holding it — `alpha-engine-config-I10156`: this repo is
@@ -134,18 +120,6 @@ def test_the_intended_consumer_no_longer_assumes_the_shared_role():
     assert roles == [NEW_ROLE], (
         f"{INTENDED_CONSUMER} must assume exactly {NEW_ROLE}; found {roles}. "
         f"Leaving the {SHARED_ROLE} line in place is not a narrowing."
-    )
-
-
-def test_the_deferred_consumer_still_assumes_the_shared_role():
-    """Not an aspiration — a guard. Flipping it before stages 7 and 8 land takes
-    away log-group and EventBridge/Scheduler authority the same job still uses,
-    and the first symptom is a half-applied production deploy."""
-    roles = _assumed_roles(WORKFLOW_DIR / DEFERRED_CONSUMER)
-    assert roles == [SHARED_ROLE], (
-        f"{DEFERRED_CONSUMER} still needs the stage-7 (log groups) and stage-8 "
-        f"(EventBridge/Scheduler) statements that stay on {SHARED_ROLE} until "
-        f"those stages of alpha-engine-config-I10109 land; found {roles}."
     )
 
 

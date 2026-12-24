@@ -1,94 +1,9 @@
 {
   "_why": "alpha-engine-config-I8981. Every `paused` trigger in automation_pause.json names the OPEN tracker issue that owns switching it back on, the date past which the pause is no longer justified by anything, and the condition that releases it - the trigger-side mirror of `paused_alarms`' `issue`/`re_exam` (alpha-engine-config-I8047). Measured 2026-10-27: 22 of the 39 paused triggers carried a machine-readable owner (a `Pause-owner:` line on alpha-engine-config-I6984) and 13 named no open issue at all; the 2026-08-07 ruling's own issue, I6617, closed the day it was filed. Keys are `<surface>:<name>`, the grammar of the `Pause-owner:` line and of _freshness_monitor/disabled_producers.json. Kept in its own file, not in automation_pause.json, because several deploy workflows (data-collection stack, crypto-balances, overseer-backstop-responder) run on any edit to that file and a release declaration changes no live state. automation_pause.py `release_findings()` asserts every paused trigger has a well-formed entry here and that no entry outlives its trigger; it does NOT resolve the issue's state or compare the date to today - that needs a tracker credential this repo does not hold, and is graded in alpha-engine-config. Never edit an entry to re-enable a trigger: re-enabling is Brian's ruling (principles.md 2.5).",
-  "events:alpha-engine-canary-replay-liveness-probe-tick": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps. Overseer canary-replay probe."
-  },
-  "events:alpha-engine-canary-replay-thursday": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps. Overseer canary-replay drill."
-  },
-  "events:alpha-engine-ci-watch-instance-terminated": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps. ci-watch mirror of the sf-watch reclaim legs."
-  },
-  "events:alpha-engine-ci-watch-spot-interruption": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps. ci-watch mirror of the sf-watch reclaim legs."
-  },
-  "events:alpha-engine-daily-heal": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
-  },
-  "events:alpha-engine-eod-success-friday-shell-trigger": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The pausing ruling (2026-09-01, alpha-engine-config-I9751 item 3: old weekly at one run a week during the v2 build) is recorded on a closed issue, so nothing else owns the switch back on."
-  },
-  "events:alpha-engine-groom-sf-failure": {
-    "issue": "alpha-engine-config-I12794",
-    "re_exam": "2026-12-01",
-    "release_when": "Not released by re-enable. Brian disabled the rule 2026-11-01 as the groomer retirement's operator step (alpha-engine-config-I12794); its only source, alpha-engine-groom-dispatch, is retired. The pause ends when the rule is deleted with the groomer, and this entry and the paused entry go with it."
-  },
-  "events:alpha-engine-predictor-drift-check": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
-  },
   "events:alpha-engine-saturday": {
     "issue": "alpha-engine-config-I10655",
     "re_exam": "2026-11-30",
     "release_when": "Not released by re-enable. Brian's 2026-10-28 ruling disabled the v1 Saturday weekly (alpha-engine-config-I12801 records it). The pause ends when the v1 decommission deletes the rule (alpha-engine-config-I10655 deliverable 3, evidence-gated; the crucible-v1-cutover manifest's pre-declaration of this trigger is alpha-engine-config-I12758), and that change removes this entry and the `paused` one together. Only a new Brian ruling re-enables it, and that ruling moves the manifest entry back to `not_paused` in the same change. v1 weekly SF trigger."
-  },
-  "events:alpha-engine-saturday-integrity-monday": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
-  },
-  "events:alpha-engine-saturday-sf-watch-failed": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps. sf-watch dispatch leg of the response plane."
-  },
-  "events:alpha-engine-sf-watch-instance-terminated": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "events:alpha-engine-sf-watch-spot-interruption": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "events:alpha-engine-spot-interruption-recorder-tick": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
-  },
-  "events:alpha-engine-ssm-reachability-probe-5min": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
-  },
-  "events:alpha-engine-sweep-artifact-monitor": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
-  },
-  "events:alpha-research-alerts": {
-    "issue": "alpha-engine-config-I12715",
-    "re_exam": "2026-12-02",
-    "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
-  },
-  "events:overseer-intake-cw-alarm-state": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
   },
   "scheduler:alpha-engine-alert-drain-0400utc": {
     "issue": "alpha-engine-config-I6984",
@@ -110,87 +25,12 @@
     "re_exam": "2026-12-01",
     "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
   },
-  "scheduler:alpha-engine-ci-watch-canary-drill-weekly": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps. ci-watch canary drill."
-  },
-  "scheduler:alpha-engine-config-runner-reconcile": {
-    "issue": "alpha-engine-config-I6618",
-    "re_exam": "2026-12-01",
-    "release_when": "Its target Lambda alpha-engine-config-runner-dispatcher does not exist, so re-enabling it as-is fails every minute. Released by deleting the schedule or re-targeting it at a function that exists, under alpha-engine-config-I6618."
-  },
-  "scheduler:alpha-engine-groom-lane-reconciler-5min": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-groom-sweep-0000-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-groom-sweep-0800-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-groom-sweep-1600-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
   "scheduler:alpha-engine-overseer-liveness-0650-daily": {
     "issue": "alpha-engine-config-I6984",
     "re_exam": "2026-12-01",
     "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
   },
   "scheduler:alpha-engine-overseer-liveness-1450-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-scheduled-groom-0400-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-scheduled-groom-1200-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-scheduled-groom-2000-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-scheduled-groom-sun0900-weekly": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-sf-watch-canary-drill-weekly": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-sf-watch-liveness-0645-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-sf-watch-liveness-1445-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-sf-watch-reclaim-sweep-0645-daily": {
-    "issue": "alpha-engine-config-I6984",
-    "re_exam": "2026-12-01",
-    "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
-  },
-  "scheduler:alpha-engine-sf-watch-reclaim-sweep-1445-daily": {
     "issue": "alpha-engine-config-I6984",
     "re_exam": "2026-12-01",
     "release_when": "Brian rules the groomer/Overseer response plane back on. His 2026-09-13 ruling on alpha-engine-config-I6984: not until he refocuses on the software-factory concept. That issue's restore table lists the exact enable steps."
