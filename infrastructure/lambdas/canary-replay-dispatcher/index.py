@@ -26,11 +26,11 @@ on Lambda's 900s hard ceiling under spot-capacity/LLM-latency variance):
      on capacity exhaustion across all pools.
   2. Wait for the instance to run + its SSM agent to come Online.
   3. Fire an async, detached `ssm send-command` (AWS-RunShellScript) that
-     clones this public repo (no credential) at CANARY_REPLAY_BOOTSTRAP_REF
-     and `exec`s its `box_bootstrap.sh` (beside this file) with the resolved
-     refs/run-token/mode. The box self-terminates
-     (InstanceInitiatedShutdownBehavior=terminate + its own on-box watchdog —
-     config#1472 shape).
+     runs the krepis.spot_bootstrap render of `_bootstrap_spec`: a clone of
+     this public repo (no credential), then `canary_probes.sh` (beside this
+     file) as the run user with the resolved refs/run-token/mode. The box
+     self-terminates (InstanceInitiatedShutdownBehavior=terminate + the
+     rendered watchdog, hard timeout and dead-man — config#1472 shape).
 
 DETERMINISTIC run_token (not a random uuid4): the SCHEDULED path derives `sched-{isoyear}w{isoweek:02d}`
 from the current UTC date, and the PR path derives
@@ -80,6 +80,7 @@ EventBridge rule are wired.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -87,6 +88,13 @@ import time
 from datetime import datetime, timezone
 
 import boto3
+from krepis.spot_bootstrap import (
+    PrivilegeDrop,
+    RunLog,
+    SpotBootstrapSpec,
+    SsmSecret,
+    render_bootstrap,
+)
 from nousergon_lib import spot_dispatch
 from nousergon_lib.spot_dispatch import (
     SpotLaunchError,
@@ -133,14 +141,18 @@ CANARY_REPLAY_TAG_NAME = "alpha-engine-canary-replay-spot"
 CANARY_REPLAY_RUN_TOKEN_TAG_KEY = "canary-replay-run-token"
 MARKER_BUCKET = os.environ.get("CANARY_REPLAY_MARKER_BUCKET", "alpha-engine-research")
 
-# The box runs box_bootstrap.sh from a credential-free clone of this public
-# repo at BOOTSTRAP_REF (main: a PR's own canary never runs that PR's
-# bootstrap as root, and branches cut before the script existed keep working).
+# The box is provisioned by krepis.spot_bootstrap (see `_bootstrap_spec`): a
+# credential-free clone of this public repo at BOOTSTRAP_REF (main: a PR's own
+# canary never runs that PR's copy of the box workload, and branches cut before
+# the script existed keep working), then PROBES_SCRIPT as RUN_USER.
 CANARY_REPLAY_BOOTSTRAP_REPO = os.environ.get(
     "CANARY_REPLAY_BOOTSTRAP_REPO", "nousergon/nousergon-data"
 )
 CANARY_REPLAY_BOOTSTRAP_REF = os.environ.get("CANARY_REPLAY_BOOTSTRAP_REF", "main")
-BOOTSTRAP_SCRIPT = "infrastructure/lambdas/canary-replay-dispatcher/box_bootstrap.sh"
+RUN_USER = "ec2-user"
+WORK_ROOT = f"/home/{RUN_USER}"
+BOOTSTRAP_CHECKOUT = f"{WORK_ROOT}/canary-bootstrap"
+PROBES_SCRIPT = "infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh"
 # The one private read left on the box: crucible-research's prompt_loader
 # reads research prompts from a sibling checkout named alpha-engine-config.
 # The box clones CANARY_REPLAY_PROMPTS_REPO into that directory with the PAT
@@ -148,13 +160,28 @@ BOOTSTRAP_SCRIPT = "infrastructure/lambdas/canary-replay-dispatcher/box_bootstra
 CANARY_REPLAY_PROMPTS_REPO = os.environ.get(
     "CANARY_REPLAY_PROMPTS_REPO", "nousergon/alpha-engine-config"
 )
+CANARY_REPLAY_PROMPTS_REF = os.environ.get("CANARY_REPLAY_PROMPTS_REF", "main")
+PROMPTS_CHECKOUT = f"{WORK_ROOT}/alpha-engine-config"
+MARKER_SENTINEL = f"{WORK_ROOT}/.canary-marker-written"
 CANARY_REPLAY_GH_PAT_SSM = os.environ.get(
     "CANARY_REPLAY_GH_PAT_SSM", "/alpha-engine/saturday_sf_watch/github_pat"
 )
+RAG_DATABASE_URL_SSM = os.environ.get(
+    "CANARY_REPLAY_RAG_DATABASE_URL_SSM", "/alpha-engine/RAG_DATABASE_URL"
+)
+ROUTER_CONSUMER_SSM = os.environ.get(
+    "CANARY_REPLAY_ROUTER_CONSUMER_SSM", "/alpha-engine/ROUTER_CONSUMER_RESEARCH"
+)
+# Router addressing for the research probes. An undeclared context resolves
+# to a loopback router that is not on this box.
+ROUTER_URL = os.environ.get("CANARY_REPLAY_ROUTER_URL", "https://router.nousergon.ai:8443")
 # Nominal probe runtime ~5-10 min; generous headroom without the fleet's
 # usual 2h dispatcher-level ceiling — this box's own work is small and
-# bounded. Matches box_bootstrap.sh's own MAX_RUNTIME_SECONDS default.
+# bounded. It is both the SSM executionTimeout and the box's hard cap.
 MAX_RUNTIME_SECONDS = int(os.environ.get("CANARY_REPLAY_MAX_RUNTIME_SECONDS", "2400"))
+# Dead-man failsafe, armed before anything can fail; above the hard cap.
+DEADMAN_SECONDS = int(os.environ.get("CANARY_REPLAY_DEADMAN_SECONDS", "25200"))
+SHUTDOWN_DELAY_SECONDS = 60
 SSM_ONLINE_BUDGET_SEC = int(os.environ.get("CANARY_REPLAY_SSM_ONLINE_BUDGET_SEC", "180"))
 CW_LOG_GROUP = os.environ.get("CANARY_REPLAY_CW_LOG_GROUP", "/alpha-engine/canary-replay-spot")
 
@@ -246,30 +273,107 @@ def _resolve_event_fields(event: dict) -> tuple[str, str, str, str]:
     return mode, research_ref, data_ref, run_token
 
 
+def _marker_key(run_token: str) -> str:
+    return f"tmp/canary/{run_token}.json"
+
+
+def _fail_marker_command(run_token: str, run_log_uri: str, detail: str) -> str:
+    """One shell line that writes a synthetic FAIL marker unless the probes
+    already wrote this run's marker (they touch MARKER_SENTINEL after the
+    upload; a local file needs no S3 read grant). Without it a poller waits
+    out its whole budget for a marker that never comes. Never fails."""
+    payload = json.dumps({
+        "run_id": run_token,
+        "overall_status": "FAIL",
+        "probes": [],
+        "detail": detail,
+        "run_log_s3_uri": run_log_uri,
+    })
+    target = f"s3://{MARKER_BUCKET}/{_marker_key(run_token)}"
+    return (
+        f"[ -e {MARKER_SENTINEL} ] || "
+        f"{{ printf '%s' '{payload}' | aws s3 cp - {target} "
+        f"--content-type application/json --region {REGION} >/dev/null 2>&1 "
+        f"&& echo '[canary-replay] wrote synthetic FAIL marker: {detail}'; }} || true"
+    )
+
+
+def _prompts_clone_hook() -> str:
+    """Root-side, before the privilege drop: clone the prompts repo with the
+    PAT the renderer fetched, then strip the PAT from the checkout and the
+    shell before the probes' user can see either."""
+    url = f"github.com/{CANARY_REPLAY_PROMPTS_REPO}.git"
+    return "\n".join([
+        f"rm -rf {PROMPTS_CHECKOUT} {MARKER_SENTINEL}",
+        f"git clone -q --depth 1 --branch {CANARY_REPLAY_PROMPTS_REF} "
+        f'"https://x-access-token:${{PROMPTS_PAT}}@{url}" {PROMPTS_CHECKOUT}',
+        f'git -C {PROMPTS_CHECKOUT} remote set-url origin "https://{url}"',
+        "unset PROMPTS_PAT",
+        f"chown -R {RUN_USER}:{RUN_USER} {PROMPTS_CHECKOUT}",
+    ])
+
+
+def _bootstrap_spec(research_ref: str, data_ref: str, run_token: str, mode: str,
+                    now: datetime) -> SpotBootstrapSpec:
+    """The canary box, rendered by krepis.spot_bootstrap (the fleet's spot
+    bootstrap): dead-man, SSM watchdog, hard timeout, python3.12, run-log
+    shipping, SSM secrets, privilege drop and delayed self-terminate."""
+    run_log_uri = (
+        f"s3://{MARKER_BUCKET}/overseer/run_logs/canary-replay/"
+        f"{now:%Y/%m/%d}/{run_token}.log"
+    )
+    return SpotBootstrapSpec(
+        repo_url=f"https://github.com/{CANARY_REPLAY_BOOTSTRAP_REPO}.git",
+        checkout=BOOTSTRAP_CHECKOUT,
+        branch=CANARY_REPLAY_BOOTSTRAP_REF,
+        region=REGION,
+        max_runtime_seconds=MAX_RUNTIME_SECONDS,
+        deadman_seconds=DEADMAN_SECONDS,
+        unit_prefix="canary-replay",
+        run_log=RunLog(local_path=f"/var/log/canary-replay-{run_token}.log", s3_uri=run_log_uri),
+        secrets=(
+            SsmSecret("PROMPTS_PAT", CANARY_REPLAY_GH_PAT_SSM, required=True),
+            SsmSecret("RAG_DATABASE_URL", RAG_DATABASE_URL_SSM, required=True, via_file=True),
+            SsmSecret("ROUTER_CONSUMER_RESEARCH", ROUTER_CONSUMER_SSM, required=True,
+                      via_file=True),
+        ),
+        shutdown_delay_seconds=SHUTDOWN_DELAY_SECONDS,
+        finish_hook='[ "$rc" -eq 0 ] || ' + _fail_marker_command(
+            run_token, run_log_uri, "box exited non-zero before writing a marker"),
+        record_before_kill=_fail_marker_command(run_token, run_log_uri, "box killed by a timer"),
+        pre_exec_hook=_prompts_clone_hook(),
+        privilege_drop=PrivilegeDrop(
+            user=RUN_USER,
+            command=(
+                "bash", f"{BOOTSTRAP_CHECKOUT}/{PROBES_SCRIPT}",
+                "--research-ref", research_ref, "--data-ref", data_ref,
+                "--run-token", run_token, "--mode", mode,
+            ),
+            env=(
+                ("HOME", WORK_ROOT),
+                ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                ("AWS_DEFAULT_REGION", REGION),
+                ("KREPIS_EXEC_CONTEXT", "ec2"),
+                ("KREPIS_LITELLM_PROXY_URL", ROUTER_URL),
+                ("KREPIS_ROUTER_CREDENTIAL_SECRET", "ROUTER_CONSUMER_RESEARCH"),
+                ("CANARY_MARKER_BUCKET", MARKER_BUCKET),
+                ("CANARY_WORK_ROOT", WORK_ROOT),
+                ("CANARY_MARKER_SENTINEL", MARKER_SENTINEL),
+                ("CANARY_RUN_LOG_S3_URI", run_log_uri),
+            ),
+            secret_env_vars=("RAG_DATABASE_URL", "ROUTER_CONSUMER_RESEARCH"),
+            chown=(BOOTSTRAP_CHECKOUT,),
+            secret_file_prefix="canary-secret-env",
+        ),
+    )
+
+
 def _bootstrap_command(research_ref: str, data_ref: str, run_token: str, mode: str) -> str:
-    """The async SSM RunShellScript body: install git, clone this public repo
-    (no credential), exec box_bootstrap.sh. Any prelude failure shuts the box
-    down so a botched launch never idles."""
-    return f"""set -uo pipefail
-export AWS_DEFAULT_REGION={REGION}
-export HOME=/root
-fail() {{ echo "[canary-replay-prelude] FATAL: $1"; shutdown -h now; exit 1; }}
-dnf install -y -q git python3.12 python3.12-pip >/dev/null 2>&1 \
-  || fail "runtime install (git/python3.12) failed"
-git config --global --add safe.directory '*' || true
-rm -rf /home/ec2-user/canary-bootstrap
-git clone --depth 1 --branch {CANARY_REPLAY_BOOTSTRAP_REF} \
-  "https://github.com/{CANARY_REPLAY_BOOTSTRAP_REPO}.git" \
-  /home/ec2-user/canary-bootstrap || fail "clone failed"
-cd /home/ec2-user/canary-bootstrap
-export CANARY_MARKER_BUCKET={MARKER_BUCKET}
-export CANARY_PROMPTS_REPO={CANARY_REPLAY_PROMPTS_REPO}
-export CANARY_PROMPTS_PAT_SSM={CANARY_REPLAY_GH_PAT_SSM}
-export MAX_RUNTIME_SECONDS={MAX_RUNTIME_SECONDS}
-exec bash {BOOTSTRAP_SCRIPT} \
-  --research-ref "{research_ref}" --data-ref "{data_ref}" \
-  --run-token "{run_token}" --mode "{mode}"
-"""
+    """The async SSM RunShellScript body. Event fields reach it only after
+    their allowlists (`_resolve_event_fields`)."""
+    return render_bootstrap(
+        _bootstrap_spec(research_ref, data_ref, run_token, mode, datetime.now(timezone.utc))
+    )
 
 
 def _launch_instance(run_token: str) -> tuple[str, str]:
@@ -365,12 +469,12 @@ def _clear_stale_marker(run_token: str) -> None:
     trust to be freshly reported.
     """
     boto3.client("s3", region_name=REGION).delete_object(
-        Bucket=MARKER_BUCKET, Key=f"tmp/canary/{run_token}.json"
+        Bucket=MARKER_BUCKET, Key=_marker_key(run_token)
     )
 
 
 def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
-                               run_token: str) -> dict:
+                               run_token: str) -> dict[str, object]:
     """Launch + bootstrap the canary box. SYNCHRONOUS contract: every
     anticipated failure mode returns a clean, well-formed launched:false
     rather than raising — see module docstring."""
@@ -380,6 +484,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
 
     dedupe_degraded = False
     dedupe_probe_error = ""
+    existing: list[str]
     try:
         existing = _running_canary_instance_ids(run_token)
     except SpotProbeError as exc:
@@ -405,7 +510,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
         # freshness floor stays 0 and it accepts the live box's own marker.
         return {"launched": False, "reason": "concurrent_skip",
                 "existing_instance_ids": existing, "run_token": run_token,
-                "marker_key": f"tmp/canary/{run_token}.json"}
+                "marker_key": _marker_key(run_token)}
 
     try:
         _clear_stale_marker(run_token)
@@ -447,7 +552,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
         instance_id, market, command_id, mode, research_ref, data_ref, run_token,
         dedupe_degraded,
     )
-    verdict = {
+    verdict: dict[str, object] = {
         "launched": True,
         "reason": "launched",
         "instance_id": instance_id,
@@ -457,7 +562,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
         "research_ref": research_ref,
         "data_ref": data_ref,
         "run_token": run_token,
-        "marker_key": f"tmp/canary/{run_token}.json",
+        "marker_key": _marker_key(run_token),
         # config-I2753 defense-in-depth: the primary fix is
         # _clear_stale_marker() above, but a caller that independently
         # wants to double-check freshness (belt-and-suspenders against any
@@ -471,7 +576,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
     return verdict
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """Entrypoint for both callers — see module docstring. `event` carries
     `{"mode": "scheduled"}` (EventBridge Thursday cron) or
     `{"mode": "pr", "repo", "pr_number", "sha", "research_ref"?, "data_ref"?}`

@@ -410,37 +410,54 @@ class TestStaleMarkerGuard:
 
 
 class TestBootstrapCommand:
-    """The SSM prelude: credential-free clone of this public repo, then the
-    box bootstrap that lives beside this file. Guards the data-collector move
-    off alpha-engine-config (row 17)."""
+    """The box is the krepis.spot_bootstrap render of `_bootstrap_spec`: a
+    credential-free clone of this public repo, then canary_probes.sh as the
+    run user. Guards the data-collector move off alpha-engine-config (row 17)."""
 
-    def _command(self) -> str:
+    def _index(self):
         _install_stubs()
-        index = _reload_index()
-        return index._bootstrap_command("main", "feature/x", "pr-a-b-1-abc", "pr")
+        return _reload_index()
 
-    def test_prelude_reads_no_credential(self):
-        cmd = self._command()
-        assert "ssm get-parameter" not in cmd
-        assert "x-access-token" not in cmd
+    def _spec(self, index):
+        from datetime import datetime, timezone
 
-    def test_prelude_clones_this_repo_not_alpha_engine_config(self):
-        cmd = self._command()
-        assert "https://github.com/nousergon/nousergon-data.git" in cmd
-        assert "alpha-engine-config.git" not in cmd
+        return index._bootstrap_spec(
+            "main", "feature/x", "pr-a-b-1-abc", "pr", datetime(2026, 12, 24, tzinfo=timezone.utc)
+        )
+
+    def test_the_box_runs_this_repos_probes_not_alpha_engine_configs_bootstrap(self):
+        index = self._index()
+        spec = self._spec(index)
+        assert spec.repo_url == "https://github.com/nousergon/nousergon-data.git"
+        cmd = index._bootstrap_command("main", "feature/x", "pr-a-b-1-abc", "pr")
         assert "canary_replay_spot_bootstrap.sh" not in cmd
-
-    def test_prelude_execs_a_script_that_exists_in_this_repo(self):
-        _install_stubs()
-        index = _reload_index()
-        cmd = index._bootstrap_command("main", "main", "sched-2026w52", "scheduled")
-        assert f"exec bash {index.BOOTSTRAP_SCRIPT} " in cmd
         repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-        assert os.path.isfile(os.path.join(repo_root, index.BOOTSTRAP_SCRIPT))
+        assert os.path.isfile(os.path.join(repo_root, index.PROBES_SCRIPT))
+        assert spec.privilege_drop.command[1] == f"{index.BOOTSTRAP_CHECKOUT}/{index.PROBES_SCRIPT}"
 
-    def test_prelude_passes_the_box_its_config(self):
-        cmd = self._command()
-        assert "export CANARY_MARKER_BUCKET=alpha-engine-research" in cmd
-        assert "export CANARY_PROMPTS_PAT_SSM=/alpha-engine/saturday_sf_watch/github_pat" in cmd
-        assert '--data-ref "feature/x"' in cmd
-        assert '--run-token "pr-a-b-1-abc"' in cmd
+    def test_the_prompts_pat_never_reaches_the_probes_user(self):
+        index = self._index()
+        spec = self._spec(index)
+        drop = spec.privilege_drop
+        assert "PROMPTS_PAT" not in drop.secret_env_vars
+        assert all("PROMPTS_PAT" not in name for name, _ in drop.env)
+        assert "unset PROMPTS_PAT" in spec.pre_exec_hook
+        assert "remote set-url origin" in spec.pre_exec_hook
+
+    def test_the_event_refs_reach_the_probes_as_separate_argv(self):
+        index = self._index()
+        command = self._spec(index).privilege_drop.command
+        assert command[2:] == (
+            "--research-ref", "main", "--data-ref", "feature/x",
+            "--run-token", "pr-a-b-1-abc", "--mode", "pr",
+        )
+
+    def test_a_dead_box_still_leaves_a_fail_marker(self):
+        index = self._index()
+        spec = self._spec(index)
+        key = f"s3://{index.MARKER_BUCKET}/tmp/canary/pr-a-b-1-abc.json"
+        assert key in spec.finish_hook and key in spec.record_before_kill
+        assert "\n" not in spec.finish_hook
+        assert index.MARKER_SENTINEL in spec.finish_hook
+        assert ("CANARY_MARKER_SENTINEL", index.MARKER_SENTINEL) in spec.privilege_drop.env
+        assert spec.deadman_seconds > spec.max_runtime_seconds == index.MAX_RUNTIME_SECONDS

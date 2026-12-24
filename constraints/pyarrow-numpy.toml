@@ -101,7 +101,7 @@ path = "infrastructure/install-metron-intraday.sh"
 kind = "bootstrap"
 
 [[venvs.data.surfaces]]
-path = "infrastructure/lambdas/canary-replay-dispatcher/box_bootstrap.sh"
+path = "infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh"
 kind = "bootstrap"
 
 [[venvs.data.surfaces]]
@@ -189,7 +189,7 @@ path = "requirements.txt"
 kind = "requirements"
 
 [[venvs.research.surfaces]]
-path = "infrastructure/lambdas/canary-replay-dispatcher/box_bootstrap.sh"
+path = "infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh"
 kind = "bootstrap"
 
 [[venvs.research.surfaces]]
