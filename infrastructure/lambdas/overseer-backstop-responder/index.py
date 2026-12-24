@@ -176,7 +176,6 @@ ALARM_ACTIONS: dict[str, dict] = {
 DISPATCH_FLAGS = [
     ("router", ROUTER_FUNCTION, "OVERSEER_DISPATCH_ENABLED"),
     ("alert-drain", "alpha-engine-alert-drain-dispatcher", "ALERT_DRAIN_DISPATCH_ENABLED"),
-    ("ci-watch", "alpha-engine-ci-watch-dispatcher", "CI_WATCH_DISPATCH_ENABLED"),
     ("sf-watch", "alpha-engine-sf-watch-spot-dispatcher", "SF_WATCH_DISPATCH_ENABLED"),
 ]
 
