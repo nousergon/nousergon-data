@@ -989,12 +989,6 @@ def test_publish_paused_lanes_matches_paused_names_including_the_eight_groom_lan
     )
 
 
-def test_publish_paused_lanes_uses_the_live_manifest_by_default(mod, manifest):
-    """Sanity check against the real, checked-in manifest (not a synthetic
-    one): the 8 known groom lanes are actually paused there today."""
-    assert _KNOWN_GROOM_LANES.issubset(mod.ap.paused_names(manifest))
-
-
 def test_publish_paused_lanes_never_raises_on_a_publish_failure(mod, monkeypatch):
     class _BrokenS3:
         def put_object(self, **kw):

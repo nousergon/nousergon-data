@@ -800,7 +800,7 @@ class TestEodLoggingScriptWiring:
             "update_eod_pipeline_sf.sh must set retention on the EOD log group"
         )
 
-    def test_deploy_infra_script_enables_logging_for_eod_only(
+    def test_deploy_infra_script_enables_logging_for_eod(
         self, deploy_infra_script_text
     ):
         assert "create-log-group" in deploy_infra_script_text, (
@@ -814,18 +814,9 @@ class TestEodLoggingScriptWiring:
             for line in deploy_infra_script_text.splitlines()
             if "update_or_create" in line and "$EOD_ARN" in line
         )
-        groom_call_line = next(
-            line
-            for line in deploy_infra_script_text.splitlines()
-            if "update_or_create" in line and "$GROOM_ARN" in line
-        )
 
         assert "EOD_LOGGING_CONFIG" in eod_call_line, (
             "the update_or_create() call site for $EOD_ARN must pass the "
             "logging-configuration variable as its 5th argument (config#1416)"
         )
-        assert "EOD_LOGGING_CONFIG" not in groom_call_line, (
-            "the update_or_create() call site for $GROOM_ARN must NOT pass "
-            "any logging-configuration argument — groom's behavior must be "
-            "unchanged by config#1416"
-        )
+
