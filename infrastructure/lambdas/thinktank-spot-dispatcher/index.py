@@ -73,7 +73,7 @@ import uuid
 from krepis import ec2_spot
 from krepis.spot_bootstrap import render_self_starting_user_data
 from nousergon_lib import spot_dispatch
-from nousergon_lib.spot_dispatch import SpotLaunchError, SpotProbeError
+from nousergon_lib.spot_dispatch import SpotLaunchError, SpotProbeError  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
 
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))

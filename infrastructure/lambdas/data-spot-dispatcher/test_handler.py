@@ -76,7 +76,7 @@ def _install_stubs(monkeypatch, launch_impl, boto_clients, publish_impl=None):
     # `nousergon_lib.env` is imported outside prod only (the box-command
     # NE_ENV prefix validates against the registry's names; I12506). The
     # stub declares the registry's environments; the real registry is
-    # pinned to contain them by test_stub_registry_names_match_the_real_registry.
+    # pinned to contain them by test_stub_registry_names_match_the_fixture_registry.
     env_mod = types.ModuleType("nousergon_lib.env")
     env_mod.environment_names = lambda: list(_REGISTRY_ENV_NAMES)
     nousergon_lib_mod.env = env_mod
@@ -388,14 +388,34 @@ def test_bootstrap_is_the_shared_renderers_output(monkeypatch):
 
 def test_the_pat_reaches_only_the_private_repo(monkeypatch):
     """nousergon-data is public and was already cloned without a credential;
-    alpha-engine-config is the one that needs the PAT, read on the BOX."""
+    the config repo is the one that needs the PAT, read on the BOX."""
     index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
     cmd = index._bootstrap_command(
         "morning-enrich", "python weekly_collector.py --morning-enrich", "tok"
     )
     authed = [ln for ln in cmd.splitlines() if "x-access-token" in ln]
     assert len(authed) == 1, authed
-    assert index.CONFIG_REPO in authed[0]
+    assert index.CONFIG_REPO == "nousergon/system-ops"
+    assert f"github.com/{index.CONFIG_REPO}.git" in authed[0]
+
+
+def test_the_box_installs_the_config_file_and_exports_its_root(monkeypatch):
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    cmd = index._bootstrap_command(
+        "morning-enrich", "python weekly_collector.py --morning-enrich", "tok"
+    )
+    assert index.CONFIG_PATH == "nousergon-data/collection.yaml"
+    assert index.CONFIG_ROOT == "/home/ec2-user/nousergon-config"
+    lines = [
+        "rm -rf /home/ec2-user/system-ops /home/ec2-user/nousergon-config",
+        "install -D -m 0644 /home/ec2-user/system-ops/nousergon-data/collection.yaml "
+        "/home/ec2-user/nousergon-config/data/config.yaml \\",
+        "export NOUSERGON_CONFIG_ROOT=/home/ec2-user/nousergon-config",
+    ]
+    at = [cmd.index(ln + "\n") for ln in lines]
+    assert at == sorted(at)
+    assert '|| fail "config install failed"' in cmd
+    assert '|| fail "config does not resolve from NOUSERGON_CONFIG_ROOT"' in cmd
 
 
 # ── alpha-engine-config-I10739: the standalone data-collection stack ─────────
@@ -419,7 +439,7 @@ def _install_calendar(monkeypatch, answer):
 
 
 def test_weekly_phase1_workload_runs_phase1_then_prune_as_one_pipeline_element(monkeypatch):
-    """Same two commands, same order as spot_data_phase1.sh; the subshell makes
+    """Same two commands, same order as the deleted spot_data_phase1.sh; the subshell makes
     its exit code the pair's, so a failed phase 1 cannot pass."""
     index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
     workload, cmd = index._resolve_workload({"workload": "weekly-phase-one"})
@@ -595,18 +615,6 @@ def test_every_workload_boot_installs_gitleaks_and_gates_on_dlp_preflight(monkey
         run = rendered.index(f"\n{cmd}\nrc=$?")
         assert venv < installed < preflight < run, workload
         assert "KREPIS_DLP_DISABLED" not in rendered
-
-
-def test_gitleaks_pin_moves_in_lockstep_with_spot_common():
-    import re
-
-    here = os.path.dirname(os.path.abspath(__file__))
-    common = open(os.path.join(here, "..", "..", "_spot_common.sh"), encoding="utf-8").read()
-    version = re.search(r"^GITLEAKS_VERSION=(\S+)$", common, re.M).group(1)
-    sha = re.search(r"^GITLEAKS_SHA256=(\S+)$", common, re.M).group(1)
-    source = open(os.path.join(here, "index.py"), encoding="utf-8").read()
-    assert f'GITLEAKS_VERSION = "{version}"' in source
-    assert f'GITLEAKS_SHA256 = "{sha}"' in source
 
 
 def test_shadow_weekday_runtime_cap_covers_the_chained_legs(monkeypatch):
@@ -2027,12 +2035,17 @@ def test_a_declared_name_is_shell_quoted(monkeypatch):
     assert index.BOX_ENV_PREFIX == "export NE_ENV='odd name'; "
 
 
-def test_stub_registry_names_match_the_real_registry():
-    """The stub above declares what the real packaged registry declares."""
+def test_stub_registry_names_match_the_fixture_registry(monkeypatch):
+    """The stub above declares what the real resolver reads from the test registry.
+
+    nousergon-lib ships no registry since v0.124.344; public CI reads the
+    made-up ``tests/fixtures/env_registry.yaml`` through the real module."""
     import importlib
 
     real = importlib.import_module("nousergon_lib.env")
     assert getattr(real, "__file__", None), "nousergon_lib.env is a stub here, not the real module"
+    fixture = _pathlib.Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "env_registry.yaml"
+    monkeypatch.setenv(real.REGISTRY_VAR, str(fixture))
     assert set(_REGISTRY_ENV_NAMES) <= set(real.environment_names())
 
 
