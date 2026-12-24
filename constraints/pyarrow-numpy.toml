@@ -93,10 +93,6 @@ path = "infrastructure/lambdas/arctic-migration-dispatcher/index.py"
 kind = "bootstrap"
 
 [[venvs.data.surfaces]]
-path = "infrastructure/spot_data_weekly.sh"
-kind = "bootstrap"
-
-[[venvs.data.surfaces]]
 path = "infrastructure/install-metron-intraday.sh"
 kind = "bootstrap"
 

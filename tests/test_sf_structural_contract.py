@@ -109,6 +109,8 @@ from typing import Iterator
 
 import pytest
 
+from infrastructure.preflight_sweep_stages import retired_stages
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _INFRA = _REPO_ROOT / "infrastructure"
 
@@ -1137,9 +1139,17 @@ def _data_repo_script_refs(definition: dict) -> list[tuple[str, str]]:
     return refs
 
 
-def _missing_data_repo_scripts(definition: dict, repo_root: Path) -> list[str]:
+def _missing_data_repo_scripts(
+    definition: dict, repo_root: Path, retired: frozenset[str] = frozenset()
+) -> list[str]:
+    """``retired`` names states the preflight sweep manifest declares retired
+    (``retired_stages``: ruling, tracker and a re_exam date the sweep enforces).
+    Their launcher may be deleted while the disabled definition still carries
+    the state; every other state's script must exist."""
     missing = []
     for state_name, ref in _data_repo_script_refs(definition):
+        if state_name in retired:
+            continue
         rel = (
             ref[len(_DATA_REPO_ABS_PREFIX) :]
             if ref.startswith(_DATA_REPO_ABS_PREFIX)
@@ -1258,7 +1268,7 @@ def test_meta_missing_data_repo_script_is_flagged():
                 "Parameters": {
                     "commands": [
                         "cd /home/ec2-user/alpha-engine-data",
-                        "bash infrastructure/spot_data_weekly.sh",
+                        "bash infrastructure/exec_code_pin.sh",
                     ]
                 },
                 "End": True,
@@ -1279,6 +1289,10 @@ def test_meta_missing_data_repo_script_is_flagged():
     assert len(missing) == 1
     assert "RunsMissingScript" in missing[0]
     assert "this_script_does_not_exist_ndm6684.sh" in missing[0]
+    # A declared-retired state is skipped; nothing else is.
+    assert _missing_data_repo_scripts(
+        synthetic, _REPO_ROOT, frozenset({"RunsMissingScript"})
+    ) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1585,7 +1599,11 @@ def test_no_stale_catch_exemptions(sf_file: str):
 @pytest.mark.parametrize("sf_file", _SF_FILE_NAMES)
 def test_data_repo_launcher_scripts_exist(sf_file: str):
     definition = _load(sf_file)
-    missing = _missing_data_repo_scripts(definition, _REPO_ROOT)
+    retired: frozenset[str] = frozenset()
+    if sf_file == "step_function.json":
+        manifest = json.loads((_INFRA / "preflight_sweep_manifest.json").read_text())
+        retired = frozenset(retired_stages(manifest))
+    missing = _missing_data_repo_scripts(definition, _REPO_ROOT, retired)
     assert not missing, (
         f"{sf_file}: state(s) invoke a script under this repo's own EC2 "
         f"checkout (alpha-engine-data) that does not exist in the tree: "

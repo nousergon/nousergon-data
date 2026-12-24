@@ -4,11 +4,11 @@
   "tracker": "alpha-engine-config-I12492",
   "note": "Shrink-only ceiling of hard-coded account/bucket literals per file. Never raise an entry; lower it with `python3 hardcoded_env_refs.py --repo . --update` when a literal is removed.",
   "totals": {
-    "account_hits": 790,
-    "account_files": 204,
-    "bucket_hits": 949,
-    "bucket_files": 429,
-    "files": 538
+    "account_hits": 785,
+    "account_files": 200,
+    "bucket_hits": 936,
+    "bucket_files": 425,
+    "files": 531
   },
   "files": {
     ".github/workflows/alert-class-pr-guard.yml": {
@@ -177,7 +177,7 @@
       "bucket": 3
     },
     "data_gate/config/simulate_roles.generated.json": {
-      "account": 5
+      "account": 4
     },
     "data_gate/config/writer_identities.yaml": {
       "account": 1,
@@ -278,7 +278,7 @@
       "bucket": 2
     },
     "infrastructure/data_collection_stack.py": {
-      "bucket": 2
+      "bucket": 1
     },
     "infrastructure/deploy-infrastructure.sh": {
       "bucket": 2
@@ -430,7 +430,7 @@
       "bucket": 3
     },
     "infrastructure/lambdas/data-spot-dispatcher/index.py": {
-      "bucket": 10
+      "bucket": 4
     },
     "infrastructure/lambdas/data-spot-dispatcher/sf-execution-iam-policy.json": {
       "account": 2
@@ -872,9 +872,6 @@
       "account": 1
     },
     "infrastructure/setup_overseer_intake.sh": {
-      "bucket": 1
-    },
-    "infrastructure/spot_data_weekly.sh": {
       "bucket": 1
     },
     "infrastructure/step-functions/check-definition-drift.py": {
@@ -1345,9 +1342,6 @@
     "tests/test_expectations_empty_fresh.py": {
       "bucket": 1
     },
-    "tests/test_failure_staging_is_retained.py": {
-      "bucket": 1
-    },
     "tests/test_features_settled_regrade.py": {
       "bucket": 1
     },
@@ -1623,9 +1617,6 @@
     },
     "tests/test_stage_output_sweep.py": {
       "bucket": 4
-    },
-    "tests/test_stage_window_first_entry.py": {
-      "bucket": 2
     },
     "tests/test_staging_prefix_migration.py": {
       "bucket": 1
