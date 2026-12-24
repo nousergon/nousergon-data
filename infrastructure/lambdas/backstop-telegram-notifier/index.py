@@ -29,6 +29,7 @@ import logging
 import os
 import urllib.error
 import urllib.request
+from typing import TypedDict, cast
 
 import boto3
 
@@ -112,7 +113,25 @@ def _send_telegram(
         return None
 
 
-def _format_alarm_message(sns_message: dict) -> str:
+class _Trigger(TypedDict, total=False):
+    MetricName: str
+    Namespace: str
+    Dimensions: list[dict[str, str]]
+
+
+class _Message(TypedDict, total=False):
+    """The fields this function reads: CloudWatch's alarm notification, or ``message``."""
+
+    AlarmName: str
+    OldStateValue: str
+    NewStateValue: str
+    NewStateReason: str
+    Region: str
+    Trigger: _Trigger
+    message: str
+
+
+def _format_alarm_message(sns_message: _Message) -> str:
     """Build a compact Telegram message from a CloudWatch alarm SNS payload.
 
     Extracts the key fields (alarm name, state, reason, metric, dimensions,
@@ -152,7 +171,7 @@ def _format_alarm_message(sns_message: dict) -> str:
     if metric:
         dims = trigger.get("Dimensions", [])
         dim_str = " ".join(
-            str(d["value"]) for d in dims if isinstance(d, dict) and d.get("value")
+            d["value"] for d in dims if d.get("value")
         )
         lines.append(f"Metric: {namespace} / {metric} {dim_str}")
 
@@ -199,12 +218,14 @@ def _text(message: str) -> str | None:
         return None
     if not isinstance(body, dict):
         return None
+    body = cast(_Message, body)
     if "AlarmName" in body:
         return _format_alarm_message(body)
-    return str(body["message"])[:4000] if body.get("message") else None
+    text = body.get("message")
+    return str(text)[:4000] if text else None
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001
+def handler(event: dict, context: object) -> dict:  # noqa: ARG001
     """SNS-triggered handler: forward alarms to Telegram.
 
     Accepts the SNS event shape (``Records[].Sns``) and forwards each alarm to
@@ -231,8 +252,8 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001
     except Exception:  # noqa: S110, BLE001
         pass  # no thread — send to the chat's general topic
 
-    results: list[dict] = []
-    sent_count = 0
+    results: list[dict[str, object]] = []
+    sent_count = failed = 0
 
     for record in records:
         sns_info = record.get("Sns", {})
@@ -250,11 +271,11 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001
             results.append({"message_id": message_id, "status": "sent", "ok": True})
         else:
             err_desc = (resp or {}).get("description", "send failed")
+            failed += 1
             logger.warning("Telegram send failed for %s: %s", message_id, err_desc)
             results.append({"message_id": message_id, "status": "failed", "error": err_desc})
 
     logger.info("backstop-telegram: %d/%d sent", sent_count, len(results))
-    failed = sum(r["status"] == "failed" for r in results)
     if failed:
         raise RuntimeError(f"Telegram refused {failed} of {len(results)} messages")
     return {"status": "ok", "sent": sent_count, "total": len(results), "results": results}
