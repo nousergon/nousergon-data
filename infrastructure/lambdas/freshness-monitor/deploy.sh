@@ -1,37 +1,27 @@
 #!/usr/bin/env bash
-# deploy.sh — Create or update the alpha-engine-freshness-monitor Lambda,
-# wire its EventBridge cron, and upload the artifact registry from the
-# local alpha-engine-config clone to S3.
+# deploy.sh — Create or update the alpha-engine-freshness-monitor Lambda
+# and wire its EventBridge cron. It deploys code only: the artifact registry
+# the Lambda reads (s3://alpha-engine-research/_freshness_monitor/
+# ARTIFACT_REGISTRY.yaml) is published by system-ops, its one writer.
 #
 # Phase 3 of the artifact-freshness-monitor arc (plan doc at
 # ~/Development/alpha-engine-docs/private/artifact-freshness-monitor-260527.md).
-# Loads `private-docs/ARTIFACT_REGISTRY.yaml` from the operator's local
-# clone of nousergon/alpha-engine-config and uploads it to
-# s3://alpha-engine-research/_freshness_monitor/ARTIFACT_REGISTRY.yaml.
-# Validates the registry locally before upload — a malformed registry
-# never reaches S3.
 #
 # Managed outside CloudFormation — same packaging rationale as
 # sf-telegram-notifier / spot-orphan-reaper / changelog-cloudwatch-mirror.
 # CODE auto-deploys on merge to main via
 # `.github/workflows/deploy-freshness-monitor.yml` (path-filtered to
 # `infrastructure/lambdas/freshness-monitor/**`), which runs this script
-# with `--code-only` under the github-actions-lambda-deploy OIDC role
-# (granted `lambda:UpdateFunctionCode` on `alpha-engine-*`). The artifact
-# REGISTRY is owned by alpha-engine-config and uploaded to S3 by its own
-# `sync-artifact-registry.yml` on registry merges — so `--code-only` skips
-# the registry validation + upload here (no ae-config clone needed in CI).
-# The full (non-`--code-only`) path remains the operator command for a
-# from-a-laptop deploy that also re-pushes the registry. Phase 6 cutover
+# under the github-actions-lambda-deploy OIDC role (granted
+# `lambda:UpdateFunctionCode` on `alpha-engine-*`). Phase 6 cutover
 # flips FRESHNESS_MONITOR_ENABLED via
 # `aws lambda update-function-configuration` without redeploying.
 #
 # Usage:
-#   bash infrastructure/lambdas/freshness-monitor/deploy.sh             # update code + registry (operator; needs ae-config clone)
-#   bash infrastructure/lambdas/freshness-monitor/deploy.sh --code-only # update code ONLY (CI path; no registry, no ae-config clone)
+#   bash infrastructure/lambdas/freshness-monitor/deploy.sh             # update code (the CI path)
 #   bash infrastructure/lambdas/freshness-monitor/deploy.sh --bootstrap # first-time create + wire EventBridge
 #   bash infrastructure/lambdas/freshness-monitor/deploy.sh --reconcile-triggers # upsert the three cron rules ONLY (the CI path; no packaging)
-#   bash infrastructure/lambdas/freshness-monitor/deploy.sh --apply-iam # re-apply iam-policy.json and EXIT — no code, no env, no registry (config#2825, config-I6661)
+#   bash infrastructure/lambdas/freshness-monitor/deploy.sh --apply-iam # re-apply iam-policy.json and EXIT — no code, no env (config#2825, config-I6661)
 #   bash infrastructure/lambdas/freshness-monitor/deploy.sh --dry-run   # show actions, do not apply
 #   bash infrastructure/lambdas/freshness-monitor/deploy.sh --smoke     # invoke once after deploy
 
@@ -82,15 +72,6 @@ RECONCILE_PROSE=(
 REGION="${AWS_REGION:-us-east-1}"
 ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
 
-# Registry SoT. The validator lives next to the YAML in alpha-engine-config;
-# we sanity-check the file parses + matches the lib's expected schema
-# before uploading.
-CONFIG_REPO="${CONFIG_REPO:-${HOME}/Development/alpha-engine-config}"
-REGISTRY_LOCAL="${CONFIG_REPO}/private-docs/ARTIFACT_REGISTRY.yaml"
-REGISTRY_VALIDATOR="${CONFIG_REPO}/scripts/validate_artifact_registry.py"
-REGISTRY_BUCKET="alpha-engine-research"
-REGISTRY_S3_KEY="_freshness_monitor/ARTIFACT_REGISTRY.yaml"
-
 # DRY_RUN honors an ambient env var (true/1/yes) as well as the --dry-run
 # flag below, so DRY_RUN=1/true from a caller's shell actually no-ops
 # instead of silently running the real deploy path (alpha-engine-config-
@@ -103,7 +84,6 @@ esac
 BOOTSTRAP=false
 APPLY_IAM=false
 SMOKE=false
-CODE_ONLY=false
 RECONCILE_TRIGGERS=false
 for arg in "$@"; do
   case "$arg" in
@@ -112,7 +92,6 @@ for arg in "$@"; do
     --reconcile-triggers) RECONCILE_TRIGGERS=true ;;
     --apply-iam) APPLY_IAM=true ;;
     --smoke) SMOKE=true ;;
-    --code-only) CODE_ONLY=true ;;
     -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
   esac
 done
@@ -171,7 +150,7 @@ if $APPLY_IAM; then
   echo "Applying IAM (role=${ROLE_NAME}, policy=${POLICY_NAME})..."
   TRUST_POLICY='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
   apply_iam_policy "${ROLE_NAME}" "${POLICY_NAME}" "${SCRIPT_DIR}/iam-policy.json" "${TRUST_POLICY}"
-  echo "  ✓ IAM applied. Nothing else was touched — no code, no env, no registry."
+  echo "  ✓ IAM applied. Nothing else was touched — no code, no env."
   exit 0
 fi
 
@@ -184,26 +163,6 @@ ast.parse(src)
 print('index.py syntax OK')
 "
 
-# ----- 0b. Verify ae-config clone present (registry validation runs later) -
-# Skipped under --code-only: the registry is owned + S3-synced by
-# alpha-engine-config (sync-artifact-registry.yml), so a code-only CI
-# deploy needs no ae-config clone.
-
-if ! $CODE_ONLY; then
-  if [[ ! -f "${REGISTRY_LOCAL}" ]]; then
-    echo "❌ Registry not found at ${REGISTRY_LOCAL}"
-    echo "   Clone nousergon/alpha-engine-config into ~/Development/ or set CONFIG_REPO"
-    echo "   (or pass --code-only to deploy code without re-pushing the registry)"
-    exit 1
-  fi
-
-  if [[ ! -f "${REGISTRY_VALIDATOR}" ]]; then
-    echo "❌ Validator not found at ${REGISTRY_VALIDATOR}"
-    echo "   alpha-engine-config must be at the post-PR-#344 commit (artifact-registry-bootstrap merged)"
-    exit 1
-  fi
-fi
-
 # ----- 1. Package: pip install runtime deps into $PKG ----------------------
 
 LAMBDAS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -213,16 +172,6 @@ trap "rm -rf '$PKG'" EXIT
 
 echo "Installing runtime deps into ${PKG} (Lambda-safe Docker pip)..."
 bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements.txt"
-
-# ----- 1a. Validate registry locally before upload --------------------------
-# Runs AFTER step 1's pip install — the validator imports yaml which isn't
-# guaranteed in the caller's bare python. PYTHONPATH=$PKG resolves it.
-# Skipped under --code-only (alpha-engine-config CI validates + uploads it).
-
-if ! $CODE_ONLY; then
-  echo "Validating registry locally before upload..."
-  PYTHONPATH="${PKG}" python3 "${REGISTRY_VALIDATOR}" --registry "${REGISTRY_LOCAL}"
-fi
 
 # ----- 1b. Preflight handler unit tests with runtime deps available --------
 # The test does a REAL `import index` (yaml + boto3 + nousergon_lib.{alerts,
@@ -460,39 +409,6 @@ if ! $DRY_RUN; then
   aws lambda wait function-updated \
     --function-name "${FUNCTION_NAME}" \
     --region "${REGION}"
-fi
-
-# ----- 4. Upload registry to S3 ---------------------------------------------
-# Skipped under --code-only: alpha-engine-config's sync-artifact-registry.yml
-# owns the registry → S3 upload on registry merges. Keeping it here too would
-# double-write (harmless) but requires the ae-config clone the CI path lacks.
-
-if ! $CODE_ONLY; then
-  # A publish step sourced from a mutable local checkout is a supply chain with
-  # no version in it (nous-ergon-ops-I520). ${CONFIG_REPO} is a SIBLING repo the
-  # operator has no reason to have refreshed, and concurrent sessions routinely
-  # leave it behind. Refuse rather than silently republish an older registry
-  # over a newer one — this upload is a duplicate of alpha-engine-config's own
-  # sync-artifact-registry.yml, so failing closed costs nothing.
-  if git -C "${CONFIG_REPO}" rev-parse --git-dir >/dev/null 2>&1; then
-    git -C "${CONFIG_REPO}" fetch --quiet origin main 2>/dev/null || true
-    BEHIND=$(git -C "${CONFIG_REPO}" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)
-    DIRTY=$(git -C "${CONFIG_REPO}" status --porcelain -- private-docs/ARTIFACT_REGISTRY.yaml 2>/dev/null)
-    if [ "${BEHIND}" -gt 0 ] || [ -n "${DIRTY}" ]; then
-      echo "REFUSING to upload the registry: ${CONFIG_REPO} is ${BEHIND} commit(s) behind origin/main${DIRTY:+ and has uncommitted registry changes}." >&2
-      echo "  Publishing from it would revert the live registry to an older state." >&2
-      echo "  Fix: git -C ${CONFIG_REPO} pull --ff-only   (or re-run with --code-only to skip this step)" >&2
-      exit 1
-    fi
-  fi
-  echo "Uploading registry: ${REGISTRY_LOCAL} → s3://${REGISTRY_BUCKET}/${REGISTRY_S3_KEY}"
-  run aws s3 cp \
-    "${REGISTRY_LOCAL}" \
-    "s3://${REGISTRY_BUCKET}/${REGISTRY_S3_KEY}" \
-    --region "${REGION}"
-  echo "✓ Registry uploaded."
-else
-  echo "↪ --code-only: skipping registry upload (owned by alpha-engine-config sync workflow)."
 fi
 
 # ----- 5. Smoke (direct invoke) ---------------------------------------------
