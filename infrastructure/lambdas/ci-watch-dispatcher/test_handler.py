@@ -51,6 +51,14 @@ def _install_stubs(launch_impl, boto_clients):
     ec2_spot_mod.SpotQuotaExceededError = _SpotQuotaExceededError
     ec2_spot_mod.launch = launch_impl
     sys.modules["nousergon_lib.ec2_spot"] = ec2_spot_mod
+    # nousergon-lib >= v0.124.344's spot_dispatch imports krepis.ec2_spot itself
+    # (not the nousergon_lib.ec2_spot shim), so the stub stands in under that
+    # name too: in sys.modules and as the krepis package attribute, which
+    # `import krepis.ec2_spot as _ec2_spot` reads first.
+    sys.modules["krepis.ec2_spot"] = ec2_spot_mod
+    import krepis  # noqa: PLC0415
+
+    krepis.ec2_spot = ec2_spot_mod
 
     boto3_mod = types.ModuleType("boto3")
     boto3_mod.client = lambda name, **kw: boto_clients[name]

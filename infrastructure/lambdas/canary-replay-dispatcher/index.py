@@ -92,7 +92,7 @@ from datetime import datetime, timezone
 import boto3
 from nousergon_lib import spot_dispatch
 from nousergon_lib.spot_dispatch import (
-    SpotLaunchError,
+    SpotLaunchError,  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
     SpotProbeError,
 )
 
@@ -465,7 +465,7 @@ def _launch_canary_replay_spot(mode: str, research_ref: str, data_ref: str,
     return verdict
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """Entrypoint for both callers — see module docstring. `event` carries
     `{"mode": "scheduled"}` (EventBridge Thursday cron) or
     `{"mode": "pr", "repo", "pr_number", "sha", "research_ref"?, "data_ref"?}`

@@ -12,13 +12,17 @@ Nothing here calls AWS. ``deploy-data-collection-stack.sh`` and its
 ``check-live`` read this module for any ``NE_ENV`` other than prod, through
 ``data_collection_stack.env_target`` (S-18 slice 2). prod still deploys from
 the template defaults with no registry read, because its workflow installs no
-nousergon-lib; the tests prove that prod, resolved through this module, is
-byte-for-byte those values.
+nousergon-lib. The tests prove how this module maps registry roles to
+parameters against a made-up registry; that the operator's private registry
+agrees with the template defaults is not checked here.
 
 Every value that names an account, a region, a stack, a bucket or a topic is
 resolved from the fleet environment registry through ``nousergon_lib.env``
-(ENV-NO-LITERALS; source of truth nous-ergon-ops governance/environments.yaml).
-This file carries ROLE names only.
+(ENV-NO-LITERALS). The registry is the operator's private file
+(system-ops ``environments.yaml``), named by ``$NE_ENV_REGISTRY`` or
+``--registry``; nousergon-lib ships no values (since v0.124.344), so neither
+set raises. The tests read ``tests/fixtures/env_registry.yaml``, which is made
+up. This file carries ROLE names only.
 
 Every parameter is one of:
 
@@ -43,8 +47,7 @@ Subcommands::
     target  [--env E]                 {"account", "region", "stack"} JSON
 
 ``--env`` defaults to ``$NE_ENV``, else the registry default (prod).
-``--registry PATH`` reads a local registry (e.g. nous-ergon-ops'
-governance/environments.yaml) instead of the copy packaged with nousergon-lib.
+``--registry PATH`` names the registry file (default: ``$NE_ENV_REGISTRY``).
 """
 
 from __future__ import annotations
@@ -111,7 +114,8 @@ RUNTIME_GAPS: tuple[tuple[str, str, tuple[str, str, bool] | None], ...] = (
         "deploy-data-spot-dispatcher.yml deploys the prod account only; no staging dispatcher exists for the "
         "staging state machines to invoke. Its staging deploy must set dispatcher_environment('staging') plus "
         "DATA_SPOT_SUBNETS / _SECURITY_GROUP / _KEY_NAME / _IAM_PROFILE from staging launch resources that do "
-        "not exist yet (staging tofu); the dispatcher refuses to import outside prod without them, and outside "
+        "not exist yet (staging tofu), and NE_ENV_REGISTRY naming a registry file the function can read "
+        "(nousergon-lib ships no values since v0.124.344); the dispatcher refuses to import outside prod without them, and outside "
         "prod it prefixes `export NE_ENV=<env>; ` on every box command so the box scopes its universe (I12506).",
         ("infrastructure/lambdas/data-spot-dispatcher/deploy.sh", "NE_ENV", False),
     ),
@@ -223,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="nousergon-data-collection per-environment parameters (code only).")
     ap.add_argument("cmd", choices=("table", "render", "target"))
     ap.add_argument("--env", default=None, help="environment (default: $NE_ENV, else the registry default)")
-    ap.add_argument("--registry", type=Path, default=None, help="a local registry file instead of the packaged one")
+    ap.add_argument("--registry", type=Path, default=None, help="the registry file (default: $NE_ENV_REGISTRY)")
     ap.add_argument("--template", type=Path, default=TEMPLATE)
     ap.add_argument("--allow-gaps", action="store_true", help="render anyway, for review only")
     args = ap.parse_args(argv)

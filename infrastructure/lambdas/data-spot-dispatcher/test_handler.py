@@ -76,7 +76,7 @@ def _install_stubs(monkeypatch, launch_impl, boto_clients, publish_impl=None):
     # `nousergon_lib.env` is imported outside prod only (the box-command
     # NE_ENV prefix validates against the registry's names; I12506). The
     # stub declares the registry's environments; the real registry is
-    # pinned to contain them by test_stub_registry_names_match_the_real_registry.
+    # pinned to contain them by test_stub_registry_names_match_the_fixture_registry.
     env_mod = types.ModuleType("nousergon_lib.env")
     env_mod.environment_names = lambda: list(_REGISTRY_ENV_NAMES)
     nousergon_lib_mod.env = env_mod
@@ -2027,12 +2027,17 @@ def test_a_declared_name_is_shell_quoted(monkeypatch):
     assert index.BOX_ENV_PREFIX == "export NE_ENV='odd name'; "
 
 
-def test_stub_registry_names_match_the_real_registry():
-    """The stub above declares what the real packaged registry declares."""
+def test_stub_registry_names_match_the_fixture_registry(monkeypatch):
+    """The stub above declares what the real resolver reads from the test registry.
+
+    nousergon-lib ships no registry since v0.124.344; public CI reads the
+    made-up ``tests/fixtures/env_registry.yaml`` through the real module."""
     import importlib
 
     real = importlib.import_module("nousergon_lib.env")
     assert getattr(real, "__file__", None), "nousergon_lib.env is a stub here, not the real module"
+    fixture = _pathlib.Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "env_registry.yaml"
+    monkeypatch.setenv(real.REGISTRY_VAR, str(fixture))
     assert set(_REGISTRY_ENV_NAMES) <= set(real.environment_names())
 
 

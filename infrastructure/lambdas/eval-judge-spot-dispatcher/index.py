@@ -125,7 +125,7 @@ import uuid
 
 from krepis.spot_bootstrap import SpotBootstrapSpec, render_bootstrap
 from nousergon_lib import spot_dispatch
-from nousergon_lib.spot_dispatch import SpotLaunchError
+from nousergon_lib.spot_dispatch import SpotLaunchError  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
 
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -386,7 +386,7 @@ def _launch_instance(
     )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """Step Function handler — launch and bootstrap the eval-judge spot box.
 
     ``event`` carries ``{"execution_id", "run_date", "force_on_demand"}``.

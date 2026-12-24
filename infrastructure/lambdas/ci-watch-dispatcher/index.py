@@ -95,8 +95,8 @@ import boto3
 
 from nousergon_lib import spot_dispatch
 from nousergon_lib.spot_dispatch import (  # SpotProbeError: nousergon-lib >= 0.106.0
-    SpotCapacityExhausted,
-    SpotLaunchError,
+    SpotCapacityExhausted,  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
+    SpotLaunchError,  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
     SpotProbeError,
 )
 
