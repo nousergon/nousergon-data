@@ -637,6 +637,17 @@ def test_d38_kill_switch_writes_no_manifest(sink, crypto_handler, monkeypatch):
     assert sink.writes == []
 
 
+def test_installed_release_records_the_commit_of_the_repository_it_starts_in(monkeypatch, tmp_path):
+    release_sha = "b" * 40
+    (tmp_path / "data_gate").mkdir()
+    (tmp_path / "data_gate/code_sha.txt").write_text(f"g{release_sha}")
+    monkeypatch.setattr(run_units, "_RELEASE_SHA_FILE", tmp_path / "data_gate/code_sha.txt")
+    monkeypatch.delenv("NE_DATA_CODE_SHA", raising=False)
+    assert run_units.running_sha() == release_sha  # the tests start in this repository, whose commit is another
+    monkeypatch.setenv("NE_DATA_CODE_SHA", FAKE_SHA)
+    assert run_units.running_sha() == FAKE_SHA
+
+
 def test_d38_unmeasurable_code_sha_runs_the_collector_unrecorded(
     crypto_handler, monkeypatch, caplog,
 ):

@@ -950,10 +950,7 @@ def classified_world(module, monkeypatch, request):
     live.update({name: True for name in module.armed_alarm_names()})
     if request.node.get_closest_marker("real_alarm_scan") is None:
         # ONE stub, at the single primitive both populations derive from
-        # (alpha-engine-config-I8047). Stubbing `_live_breaching_alarms` alone
-        # left `_live_silenced_alarms` reaching the network the moment it was
-        # added — the fixture's docstring above predicted exactly that, and the
-        # fix is to stub the enumeration rather than each view of it.
+        # (alpha-engine-config-I8047).
         monkeypatch.setattr(
             module, "_live_alarm_actions",
             lambda: {n: {"enabled": e, "breaching": True} for n, e in live.items()})
@@ -1149,6 +1146,31 @@ def test_an_armed_alarm_that_vanished_is_a_finding(module, monkeypatch,
 
 
 @pytest.mark.real_alarm_scan
+@pytest.mark.real_trigger_scan
+def test_only_the_opentofu_mark_excuses_an_undeclared_alarm_or_rule(module, monkeypatch):
+    """Each resource OpenTofu declares would need a second entry here; one nobody declared,
+    or one that only mentions OpenTofu, must still be found, and so must a muted one."""
+    marked, other = f"What to do. {module.OPENTOFU_MARK}", "Declared in OpenTofu. Not any more"
+    alarms = [{"n": n, "e": n != "muted", "b": "breaching", "d": d} for n, d in
+              (("tofu", marked), ("muted", marked), ("mentions", other), ("bare", None))]
+    rules = [{"Name": "tofu-rule", "State": "ENABLED", "Description": marked},
+             {"Name": "mentions-rule", "State": "ENABLED", "Description": other},
+             {"Name": "bare-rule", "State": "ENABLED"}]
+    answers = {"describe-alarms": {"a": alarms}, "list-rules": {"Rules": rules}, "list-schedules": {}}
+
+    def fake_aws(args):
+        assert args[1] != "describe-alarms" or "d: AlarmDescription" in " ".join(args)
+        return 0, json.dumps(answers[args[1]]), ""
+
+    monkeypatch.setattr(module, "_aws", fake_aws)
+    found = {(f["trigger"], f["kind"]) for f in module.alarm_coverage_findings() + module.trigger_coverage_findings()
+             if f["kind"] != "armed-missing-in-aws"}
+    assert found == {("muted", "alarm-undeclared-silence"), ("mentions", "alarm-undeclared"),
+                     ("bare", "alarm-undeclared"), ("mentions-rule", "trigger-undeclared"),
+                     ("bare-rule", "trigger-undeclared")}
+
+
+@pytest.mark.real_alarm_scan
 def test_describe_alarms_pagination_is_followed(module, monkeypatch):
     """A truncated first page would silently shrink the population being graded.
 
@@ -1169,7 +1191,7 @@ def test_describe_alarms_pagination_is_followed(module, monkeypatch):
         return 0, body, ""
 
     monkeypatch.setattr(module, "_aws", fake_aws)
-    assert module._live_breaching_alarms() == {"a1": True, "a2": False}
+    assert {n: v["enabled"] for n, v in module._live_alarm_actions().items()} == {"a1": True, "a2": False}
     assert seen == [None, "tok"], "the second page was never requested"
 
 

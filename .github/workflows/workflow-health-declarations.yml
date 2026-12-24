@@ -8,14 +8,7 @@ name: workflow-health-declarations
 # console entry `workflow-health-semantics`, first shipped in v0.124.224) and
 # reads only this repo's own workflow files.
 #
-# It lives in its OWN workflow file, not in ci.yml, for the same reason
-# cost-gate.yml does: its nousergon-lib pin is deliberately ahead of
-# requirements.txt (the entry point does not exist before v0.124.224, and
-# bumping the repo-wide pin would change the weekly-run dependency set). A
-# differing pin inside ci.yml would have forced ci.yml out of the lockstep
-# sweep in tests/test_lib_pin_lockstep.py; a separate file lets ci.yml stay
-# held to the root pin. The pin here is governed by an explicit contract
-# (floor + lag bound + re-exam date) in that test.
+# Its nousergon-lib pin is held to requirements.txt by tests/test_lib_pin_lockstep.py.
 #
 # Runs unconditionally on every PR, push to main and merge-group entry: no
 # paths filter, no `if:`, no continue-on-error, no secrets. Installed WITHOUT
