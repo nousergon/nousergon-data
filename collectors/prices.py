@@ -9,6 +9,8 @@ Two-phase staleness check:
      trading day. A split guard adds any fresh ticker whose history does not
      reflect a split executed in the last 30 days (polygon split scan).
   2. Refresh: yfinance batch download for stale tickers only (10y full rewrite).
+     Before upload, every split the polygon scan reports that the vendor answer
+     does not carry is restated into it (``collectors/price_cache_splits.py``).
 
 Why yfinance for refresh (not polygon): polygon free tier only has ~2 years
 of historical data. The price cache needs 10y for GBM training.
@@ -36,6 +38,8 @@ from __future__ import annotations
 import io
 import logging
 import tempfile
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, cast
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -50,6 +54,7 @@ from builders._price_cache_writeboth import (
 )
 from collectors import CaretTickerError
 from collectors.price_cache_holes import SessionHoleFiller
+from collectors.price_cache_splits import SPLIT_RESTATE_LOOKBACK_DAYS, UNREFLECTED, SplitRestater, is_near_one_action
 from dates import (
     FutureBarError,
     as_trading_day,
@@ -63,6 +68,9 @@ from dates import (
 from nousergon_lib.yfinance_quiet import log_yf_coverage, yf_quiet
 from shadow.interceptor import guard_baseline_reads
 from shadow.root import ShadowGuardViolation, active_root
+
+if TYPE_CHECKING:
+    from corporate_actions import CorporateAction
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +200,7 @@ def select_quarantine(
     failure_reasons: "dict[str, str]",
     total_tickers: int,
     *,
-    cached_last_bar=None,
+    cached_last_bar: "Callable[[str], date | None] | None" = None,
     oldest_allowed: "date | None" = None,
 ) -> "tuple[dict[str, str], str]":
     """Pick which failed tickers to quarantine. Returns ``({ticker: reason}, why)``.
@@ -348,13 +356,24 @@ def collect(
     s3 = boto3.client("s3")
     all_tickers = list(dict.fromkeys(tickers + _ALWAYS_DOWNLOAD))
 
+    # One polygon split scan per run, taken on first use, serves both the split
+    # guard (its last 30 days) and the restatement of every refreshed frame.
+    scan_end = cast(date, as_trading_day(
+        reference_date if reference_date is not None else datetime.now(timezone.utc).date()
+    ))
+    scan_start = scan_end - timedelta(days=SPLIT_RESTATE_LOOKBACK_DAYS)
+    split_restater = SplitRestater(
+        lambda: _polygon_split_scan(scan_start.isoformat(), scan_end.isoformat()),
+    )
+
     # ── Fast staleness check via S3 metadata ─────────────────────────────────
     # Instead of downloading all parquets, list the LIVE prefix and check
     # last-modified (alpha-engine-config-I11518), plus the split guard.
     split_forced: dict[str, str] = {}
     stale = _find_stale_fast(
         s3, bucket, s3_prefix, all_tickers, staleness_threshold_days, reference_date,
-        forced_refresh=split_forced,
+        split_scan=split_restater.within, forced_refresh=split_forced,
+        split_restater=split_restater,
     )
 
     if not stale:
@@ -391,7 +410,9 @@ def collect(
         s3, bucket, s3_prefix, stale, fetch_period, batch_size,
         trading_day=trading_day, short_fetch_retries=short_fetch_retries,
         failure_reasons=failure_reasons, stopped_printing=stopped_printing,
+        split_restater=split_restater,
     )
+    split_summary = split_restater.report(logger)
     # A failed ticker with no observed cause is an error of the refresh, never
     # a guard refusal — so the per-cause counts always sum to `failed`.
     for ticker in failed_tickers:
@@ -490,6 +511,8 @@ def collect(
         # a split scan failure names the whole fresh set, so cap the sample).
         result["split_forced_refresh"] = len(split_forced)
         result["split_forced_sample"] = dict(list(split_forced.items())[:20])
+    if split_summary:
+        result["split_restatement"] = split_summary
     if stopped_printing:
         # {ticker: cached last bar}, bounded like `failed_tickers`.
         result["stopped_printing_tickers"] = dict(list(stopped_printing.items())[:20])
@@ -594,7 +617,9 @@ def _implied_last_bar(last_modified: datetime) -> date:
     return last_closed_trading_day(ts)
 
 
-def _list_live_cache(s3, bucket: str, prefix: str) -> dict[str, tuple[str, datetime]]:
+def _list_live_cache(
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
+    bucket: str, prefix: str) -> dict[str, tuple[str, datetime]]:
     """``{ticker: (key, LastModified)}`` for every per-ticker parquet under the
     LIVE read prefixes (``price_cache_read_prefixes(prefix)``), first prefix
     wins per ticker.
@@ -635,15 +660,16 @@ def _list_live_cache(s3, bucket: str, prefix: str) -> dict[str, tuple[str, datet
 
 
 def _find_stale_fast(
-    s3,
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
     bucket: str,
     prefix: str,
     all_tickers: list[str],
     staleness_threshold_days: int,
     reference_date: str | date | None = None,
     *,
-    split_scan=None,
+    split_scan: "Callable[[str, str], list[CorporateAction]] | None" = None,
     forced_refresh: "dict[str, str] | None" = None,
+    split_restater: "SplitRestater | None" = None,
 ) -> list[str]:
     """
     Fast staleness check using S3 object metadata (no downloads).
@@ -663,7 +689,8 @@ def _find_stale_fast(
     reflect. ``split_scan(start, end) -> list[CorporateAction]`` defaults to the
     polygon whole-market split scan; tests inject one. ``forced_refresh``, if
     given, is filled in place with ``{ticker: reason}`` for every ticker the
-    split guard added.
+    split guard added. ``split_restater``, if given, settles near-1 factors
+    (stock dividends) the boundary test cannot (:func:`_split_guard`).
 
     A ``^``-prefixed basename must never become a ticker here (alpha-engine-
     config-I9288): neither a stray S3 key discovered by listing nor a
@@ -673,9 +700,9 @@ def _find_stale_fast(
     """
     from nousergon_lib.dates import is_fresh_in_trading_days
 
-    reference = as_trading_day(
+    reference = cast(date, as_trading_day(
         reference_date if reference_date is not None else datetime.now(timezone.utc).date()
-    )
+    ))
 
     all_tickers = _reject_caret_tickers(all_tickers, "_find_stale_fast: requested tickers")
 
@@ -710,7 +737,9 @@ def _find_stale_fast(
         else:
             fresh[ticker] = found
 
-    forced = _split_guard(s3, bucket, fresh, reference, split_scan=split_scan)
+    forced = _split_guard(
+        s3, bucket, fresh, reference, split_scan=split_scan, split_restater=split_restater,
+    )
     if forced_refresh is not None:
         forced_refresh.update(forced)
     if forced:
@@ -755,18 +784,21 @@ def _find_stale_fast(
 _SPLIT_GUARD_LOOKBACK_DAYS = 30
 
 
-def _polygon_split_scan(start: str, end: str) -> list:
+def _polygon_split_scan(start: str, end: str) -> "list[CorporateAction]":
     """Whole-market splits executed in ``[start, end]`` as CorporateActions.
 
-    RAISES on any client or fetch failure (unlike ``corporate_actions.
-    detect_splits``, which degrades to ``[]``): the guard must be able to tell
-    "no splits" from "could not look", because the second one has to fall back
-    to a full refresh rather than skip tickers blind.
+    RAISES on any client or fetch failure, a 403 included (unlike
+    ``corporate_actions.detect_splits``, which degrades to ``[]``): the guard
+    must be able to tell "no splits" from "could not look", because the second
+    one has to fall back to a full refresh rather than skip tickers blind. Every
+    page is read: the restatement window (``SPLIT_RESTATE_LOOKBACK_DAYS``)
+    holds more splits than the endpoint's 1000-row first page.
     """
     from corporate_actions import splits_from_events
     from polygon_client import polygon_client
 
-    return splits_from_events(polygon_client().get_recent_splits(start, end))
+    events = cast("list[dict[str, object]]", polygon_client().get_all_splits_between(start, end))  # pyright: ignore[reportUnknownMemberType] - polygon rows are untyped dicts
+    return splits_from_events(events)
 
 
 def _scrubbed(exc: Exception) -> str:
@@ -785,7 +817,7 @@ def _cache_ticker(polygon_ticker: str) -> str:
     return str(polygon_ticker).replace(".", "-")
 
 
-def _split_seam_reason(df: pd.DataFrame, action, implied_last: date) -> "str | None":
+def _split_seam_reason(df: pd.DataFrame, action: "CorporateAction", implied_last: date) -> "str | None":
     """Why ``df`` (a fresh parquet) does not reflect ``action``, or None if it does."""
     from corporate_actions import _ORIENTATION_MIN_SEPARATION, expected_factor, price_evidence_orientation
 
@@ -823,12 +855,13 @@ def _split_seam_reason(df: pd.DataFrame, action, implied_last: date) -> "str | N
 
 
 def _split_guard(
-    s3,
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
     bucket: str,
     fresh: dict[str, tuple[str, datetime]],
     reference: date,
     *,
-    split_scan=None,
+    split_scan: "Callable[[str, str], list[CorporateAction]] | None" = None,
+    split_restater: "SplitRestater | None" = None,
 ) -> dict[str, str]:
     """``{ticker: reason}`` for every FRESH ticker whose parquet does not
     reflect a split executed in the last ``_SPLIT_GUARD_LOOKBACK_DAYS``.
@@ -839,6 +872,11 @@ def _split_guard(
       a boundary move matching the split factor (the self-heal append seam),
       → re-fetch. A read failure → re-fetch (the refresh has its own guards;
       skipping blind is the failure this exists to stop).
+
+    * A near-1 factor (a stock dividend), which no boundary move can settle,
+      is checked against polygon's unadjusted closes by ``split_restater``
+      when one is given; a parquet that does not carry it is re-fetched, and
+      the refresh restates it.
 
     If the split scan itself fails, EVERY fresh ticker is returned: that is the
     pre-I11518 full refresh, never a skip made without looking.
@@ -901,6 +939,11 @@ def _split_guard(
                     reason = f"could not read s3://{bucket}/{key} to check the split: {exc}"
                     break
             reason = _split_seam_reason(df, action, implied_last)
+            split = cast("CorporateAction", action)
+            if not reason and split_restater is not None and is_near_one_action(split):
+                state, why = split_restater.verdict(ticker, df, split)
+                if state == UNREFLECTED:
+                    reason = f"{why}: the parquet does not carry it"
             if reason:
                 break
         if reason:
@@ -967,8 +1010,8 @@ def _sleep_seconds(seconds: float) -> None:
 def _retry_short_fetch_ticker(
     ticker: str,
     yf_sym: str,
-    window_start,
-    window_end_excl,
+    window_start: date,
+    window_end_excl: date,
     trading_day: "str | date",
 ) -> tuple["pd.DataFrame | None", int]:
     """Re-fetch a SINGLE ticker up to ``_SHORT_FETCH_RETRY_ATTEMPTS`` times
@@ -1049,7 +1092,9 @@ def _retry_short_fetch_ticker(
     return best_df, attempts_made
 
 
-def _is_missing_object(s3, exc: Exception) -> bool:
+def _is_missing_object(
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
+    exc: Exception) -> bool:
     """True when ``exc`` means "this S3 key does not exist" (and nothing else).
 
     Deliberately narrow: every other failure (throttle, 403, transient network)
@@ -1068,7 +1113,8 @@ def _is_missing_object(s3, exc: Exception) -> bool:
 
 
 def _read_existing_parquet(
-    s3, bucket: str, s3_prefix: str, ticker: str, *, purpose: str,
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
+    bucket: str, s3_prefix: str, ticker: str, *, purpose: str,
 ) -> "pd.DataFrame | None":
     """The ticker's current price-cache parquet, or None if absent.
 
@@ -1106,7 +1152,9 @@ def _read_existing_parquet(
     return None
 
 
-def _existing_parquet_rows(s3, bucket: str, s3_prefix: str, ticker: str) -> int | None:
+def _existing_parquet_rows(
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
+    bucket: str, s3_prefix: str, ticker: str) -> int | None:
     """Row count of the ticker's current price-cache parquet, or None if absent.
 
     Raises on any read failure other than "the object does not exist" (see
@@ -1119,7 +1167,7 @@ def _existing_parquet_rows(s3, bucket: str, s3_prefix: str, ticker: str) -> int 
     return None if df is None else len(df)
 
 
-def _last_bar_date(index) -> "date | None":
+def _last_bar_date(index: pd.Index) -> "date | None":
     """The calendar date of the newest bar in ``index`` (UTC-normalized), or
     None for an empty index."""
     if len(index) == 0:
@@ -1131,7 +1179,9 @@ def _last_bar_date(index) -> "date | None":
     return None if pd.isna(last) else last.date()
 
 
-def _existing_parquet_last_bar(s3, bucket: str, s3_prefix: str, ticker: str) -> "date | None":
+def _existing_parquet_last_bar(
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
+    bucket: str, s3_prefix: str, ticker: str) -> "date | None":
     """Date of the newest bar in the ticker's current price-cache parquet, or
     None if there is no parquet. Raises on any read failure other than "the
     object does not exist" (see :func:`_read_existing_parquet`)."""
@@ -1142,7 +1192,9 @@ def _existing_parquet_last_bar(s3, bucket: str, s3_prefix: str, ticker: str) -> 
     return None if df is None else _last_bar_date(df.index)
 
 
-def _cached_last_bar_or_none(s3, bucket: str, s3_prefix: str, ticker: str) -> "date | None":
+def _cached_last_bar_or_none(
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
+    bucket: str, s3_prefix: str, ticker: str) -> "date | None":
     """:func:`_existing_parquet_last_bar`, with an unreadable cache read as None.
 
     The caller treats None as "no quarantine". A failed read can only make the
@@ -1232,7 +1284,7 @@ def _fred_ohlcv_for_caret_symbol(
 
 @yf_quiet
 def _refresh_stale(
-    s3,
+    s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
     bucket: str,
     s3_prefix: str,
     stale: list[str],
@@ -1243,6 +1295,7 @@ def _refresh_stale(
     short_fetch_retries: "dict[str, int] | None" = None,
     failure_reasons: "dict[str, str] | None" = None,
     stopped_printing: "dict[str, str] | None" = None,
+    split_restater: "SplitRestater | None" = None,
 ) -> tuple[int, list[str], list[tuple[str, int]]]:
     """Batch-fetch stale tickers from yfinance and upload to S3.
 
@@ -1286,6 +1339,10 @@ def _refresh_stale(
     wrote, so the caller (``collect()``) hands this straight to the run
     manifest via the ``extra_outputs`` callable form rather than the
     descriptor's declared (and here nonexistent) fixed key list.
+
+    ``split_restater`` (:mod:`collectors.price_cache_splits`), if given,
+    folds into each frame, just before upload, every scanned split the vendor
+    answer does not already carry, whatever the size of its boundary move.
     """
     import time
 
@@ -1599,6 +1656,11 @@ def _refresh_stale(
                         new_df.index, trading_day,
                         artifact=f"{s3_prefix}{ticker}.parquet",
                     )
+                    # Last, so it restates exactly the frame uploaded: the
+                    # guards above refuse on dates and row counts, which a
+                    # restatement never changes.
+                    if split_restater is not None:
+                        new_df = split_restater.restate(ticker, new_df)
                     parquet_path = local_dir / f"{ticker}.parquet"
                     new_df.to_parquet(parquet_path, engine="pyarrow", compression="snappy")
                     for prefix in price_cache_write_prefixes(s3_prefix):

@@ -871,6 +871,16 @@ class TestSplitSource:
         assert stats["vendor_not_share_split"] == 3
         assert vendor["SIRI"] == [(_o("2024-09-10"), 10.0)]
 
+    def test_ge_and_ccbc_spinoff_factors_never_rebase_share_counts(self) -> None:
+        """GE 1.25 and CCBC 1:1.2 reduce to clean fractions (5/4, 6/5) but are
+        distribution adjustment factors: rebasing by them puts shares off by 25%/20%."""
+        stats: dict[str, int] = {}
+        vendor = e.vendor_split_events(
+            _rows(("GE", "2024-04-02", 1, 1.25), ("CCBC", "2026-06-01", 1, 1.2)), stats
+        )
+        assert vendor == {}
+        assert stats["vendor_not_share_split"] == 2
+
     def test_tickers_are_normalized_and_bad_ratios_dropped(self) -> None:
         vendor = e.vendor_split_events(_rows(("BRK.B", "2010-01-21", 1, 50), ("ZZZ", "2020-01-02", 0, 1)))
         assert list(vendor) == ["BRK-B"]
