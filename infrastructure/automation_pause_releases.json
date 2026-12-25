@@ -214,10 +214,5 @@
     "issue": "alpha-engine-config-I16909",
     "re_exam": "2027-01-31",
     "release_when": "Not released by re-enable. The old close pipeline goes off 2027-01-07 (strategy#233); the pause ends when that retirement deletes this trigger, and that change removes this entry and the `paused` one together. Only a new Brian ruling re-enables it. reconcile pipeline trigger."
-  },
-  "scheduler:alpha-engine-eod-snapshot-existence-check": {
-    "issue": "alpha-engine-config-I16909",
-    "re_exam": "2027-01-31",
-    "release_when": "Not released by re-enable. The old close pipeline goes off 2027-01-07 (strategy#233); the pause ends when that retirement deletes this trigger, and that change removes this entry and the `paused` one together. Only a new Brian ruling re-enables it. EOD snapshot existence check."
   }
 }
