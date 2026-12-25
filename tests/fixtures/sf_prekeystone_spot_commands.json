@@ -9,15 +9,6 @@
     "export EXECUTION_RUN_DATE='2026-05-18'",
     "/home/ec2-user/alpha-engine-dashboard/.venv/bin/python -m krepis.ssm_log_capture run --correlation-id test-execution-name --slug backtester --log /var/log/backtester.log -- bash infrastructure/spot_backtester.sh"
   ],
-  "DataPhase1": [
-    "set -eo pipefail",
-    "sudo -u ec2-user flock -w 150 /home/ec2-user/.ae-git-sync.lock bash /home/ec2-user/alpha-engine-data/infrastructure/exec_code_pin.sh test-execution-name /home/ec2-user/alpha-engine-data",
-    "sudo -u ec2-user flock -w 150 /home/ec2-user/.ae-git-sync.lock bash /home/ec2-user/alpha-engine-data/infrastructure/exec_code_pin.sh test-execution-name /home/ec2-user/alpha-engine-config",
-    "cd /home/ec2-user/alpha-engine-data",
-    "export HOME=/home/ec2-user",
-    "export EXECUTION_RUN_DATE='2026-05-18'",
-    "/home/ec2-user/alpha-engine-dashboard/.venv/bin/python -m krepis.ssm_log_capture run --correlation-id test-execution-name --slug data-weekly --log /var/log/data-weekly.log -- bash infrastructure/spot_data_phase1.sh"
-  ],
   "DataPhase2": [
     "set -eo pipefail",
     "sudo -u ec2-user flock -w 150 /home/ec2-user/.ae-git-sync.lock bash /home/ec2-user/alpha-engine-data/infrastructure/exec_code_pin.sh test-execution-name /home/ec2-user/alpha-engine-data",
@@ -53,15 +44,6 @@
     "export RUN_DATE='2026-05-18'",
     "export EXECUTION_RUN_DATE='2026-05-18'",
     "/home/ec2-user/alpha-engine-dashboard/.venv/bin/python -m krepis.ssm_log_capture run --correlation-id test-execution-name --slug evaluator-optimize --log /var/log/evaluator-optimize.log -- bash infrastructure/spot_evaluator.sh --eval-half=optimize"
-  ],
-  "MorningEnrich": [
-    "set -eo pipefail",
-    "sudo -u ec2-user flock -w 150 /home/ec2-user/.ae-git-sync.lock bash /home/ec2-user/alpha-engine-data/infrastructure/exec_code_pin.sh test-execution-name /home/ec2-user/alpha-engine-data",
-    "sudo -u ec2-user flock -w 150 /home/ec2-user/.ae-git-sync.lock bash /home/ec2-user/alpha-engine-data/infrastructure/exec_code_pin.sh test-execution-name /home/ec2-user/alpha-engine-config",
-    "cd /home/ec2-user/alpha-engine-data",
-    "export HOME=/home/ec2-user",
-    "export EXECUTION_RUN_DATE='2026-05-18'",
-    "/home/ec2-user/alpha-engine-dashboard/.venv/bin/python -m krepis.ssm_log_capture run --correlation-id test-execution-name --slug morning-enrich --log /var/log/morning-enrich.log -- bash infrastructure/spot_morning_enrich.sh"
   ],
   "ParityReplay": [
     "set -eo pipefail",

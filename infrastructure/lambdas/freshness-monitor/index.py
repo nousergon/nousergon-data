@@ -6,7 +6,7 @@ Closes the silent absence-of-artifact bug class — the 2026-05-17→27
 ``pit_parity.json`` incident (load-bearing artifact silently absent
 for 11 days), the 2026-05-18 factor-profiles orphan, and the
 2026-05-23 missing-``signals.json`` incident are the sibling triggers.
-SF Catch / flow-doctor / substrate-health-check are all *event-driven*
+SF Catch / ERROR-line alerts / substrate-health-check are all *event-driven*
 (failure → alert); this Lambda is the *absence-driven* complement
 (silence → alert).
 
@@ -25,9 +25,8 @@ invocation:
      watches the heartbeat.
   5. For misses past SLA (``state ∈ {missing, stale, probe_failed}``),
      the sweep composes ONE grouped digest page (config-I7713,
-     :func:`_publish_digest`) covering every alerting row, routed via SNS
-     (:func:`krepis.alerts.publish`, ``telegram=False``) and Telegram via
-     flow-doctor forum topics (config#1742 T2 / config#1747). The
+     :func:`_publish_digest`) covering every alerting row, sent by one
+     :func:`krepis.alerts.publish` call (SNS and Telegram). The
      digest's ``dedup_key`` (:func:`_digest_dedup_key`) is a fingerprint of
      the SET of currently-open per-artifact EPISODES (an episode is the
      unbroken span one artifact stays in one alerting state; see
@@ -106,19 +105,20 @@ from nousergon_lib.trading_calendar import (
     last_closed_trading_day,
     previous_trading_day,
 )
-from flow_doctor_telegram import notify_via_flow_doctor
+from krepis.logging import monitor_handler, setup_logging
 import unregistered_envelopes
-from nousergon_lib.flow_doctor_fleet import FleetTelegramTopic
-
-logger = logging.getLogger()
-logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 _FLOW_NAME = "freshness-monitor"
-_DB_BASENAME = "flow_doctor_freshness_monitor"
-_FRESHNESS_TELEGRAM_TOPICS = (
-    FleetTelegramTopic.CRITICAL,
-    FleetTelegramTopic.OPS_HEALTH,
+# ERROR lines and an uncaught handler exception become alerts under this
+# source. A dangling producer trigger is one line per trigger and is already
+# recorded in the disabled-producer inventory, so it stays a log line.
+setup_logging(
+    _FLOW_NAME,
+    alert_source=_FLOW_NAME,
+    exclude_patterns=[r"^DANGLING_PRODUCER_TRIGGER "],
 )
+logger = logging.getLogger()
+logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 # ── Configuration (env-driven so Phase 6 cutover is a single CLI flip) ──────
 
@@ -3808,7 +3808,7 @@ def _alert_decision(spec: ArtifactSpec, result: CheckResult, now: datetime,
     # Registry convention: severity=warning means dashboard/console-only —
     # the operator surface is check_results.json + this page, not ops-health
     # Telegram. Critical (and probe_failed, coerced above) pages via SNS +
-    # flow-doctor. Aligns with ARTIFACT_REGISTRY comments ("dashboard-only")
+    # Telegram. Aligns with ARTIFACT_REGISTRY comments ("dashboard-only")
     # and the fleet notification consolidation arc (config#1740 / #1724).
     if severity == "warning":
         logger.info(
@@ -4121,7 +4121,7 @@ def _publish_digest(
         source="freshness-monitor",
         dedup_key=dedup_key,
         dedup_window_min=None,
-        telegram=False,
+        chat_cooldown="key",
     )
     if publish_result.dedup_skipped:
         logger.info(
@@ -4129,24 +4129,6 @@ def _publish_digest(
             "paged today (%s)",
             len(decisions), publish_result.dedup_reason,
         )
-        return len(decisions)
-
-    notify_via_flow_doctor(
-        body,
-        silent=False,
-        severity=severity,
-        dedup_key=dedup_key,
-        source="freshness-monitor",
-        flow_name=_FLOW_NAME,
-        topics=_FRESHNESS_TELEGRAM_TOPICS,
-        db_basename=_DB_BASENAME,
-        context={
-            "n_artifacts": len(decisions),
-            "n_groups": len({d["group_key"] for d in decisions}),
-            "artifact_ids": sorted(d["artifact_id"] for d in decisions),
-            "group_keys": sorted({d["group_key"] for d in decisions}),
-        },
-    )
     return len(decisions)
 
 
@@ -5157,6 +5139,7 @@ def _with_unregistered_envelope_sweep(
 # ── Main handler ────────────────────────────────────────────────────────────
 
 
+@monitor_handler
 def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """EventBridge cron handler — daily walk of the full registry, emit
     heartbeat + check_results, alert on misses past SLA.

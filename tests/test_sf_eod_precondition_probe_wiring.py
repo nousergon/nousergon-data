@@ -357,7 +357,7 @@ class TestHealLoopDispatchChain:
     normal and the heal path. HealReProbe / HealCheckConverged /
     HealDispatchReplay and the HealLoopGate bound are unchanged."""
 
-    _COLLECTION_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-data-collection-eod"
+    _COLLECTION_ARN = "arn:aws:states:us-east-1:${ACCOUNT_ID}:stateMachine:ne-data-collection-eod"
 
     def test_actuator_starts_the_standalone_eod_collection_and_waits(self, states):
         st = states["HealStartCollection"]

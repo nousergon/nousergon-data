@@ -55,7 +55,7 @@ def _sample_event() -> dict:
                 "Sns": {
                     "Message": "DeployDriftCheck timed out after 60s\nFunction: alpha-engine-deploy-drift",
                     "Subject": "Step Function failure: DeployDriftCheck",
-                    "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+                    "TopicArn": "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts",
                     "MessageId": "abcd1234-5678-9012-3456-7890abcdef00",
                     "Timestamp": "2026-05-01T13:00:00.000Z",
                 }

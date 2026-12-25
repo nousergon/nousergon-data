@@ -19,59 +19,12 @@ Parameters:
     Default: i-018eb3307a21329bf
     Description: Trading EC2 instance ID (runs executor, started/stopped daily)
 
-  ResearchLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-research-runner:live
-
-  DataCollectorLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-data-collector:live
-
-  PredictorLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-predictor-inference:live
-
-  AlertsLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-research-alerts
-
-  # alpha-engine-config-I2717/I2722 (2026-07-16): the data-spot-dispatcher and
-  # predictor-health-check Lambdas are managed OUTSIDE this stack (operator-
-  # deployed, no --bootstrap IAM here) — same pattern as the other Lambda ARN
-  # Parameters above, this stack only wires EventBridge glue to them by ARN.
-  DataSpotDispatcherLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-data-spot-dispatcher
-
-  PredictorHealthCheckLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-predictor-health-check:live
-
-  # config-I7249: operator-deployed like every Lambda ARN Parameter above.
-  PreflightSweepDispatcherLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-preflight-sweep-dispatcher
-
-  StepFunctionsRoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/alpha-engine-step-functions-role
-
-  EventBridgeSfnRoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/alpha-engine-eventbridge-sfn-role
-
-  EventBridgeEc2RoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/alpha-engine-eventbridge-role
-
-  # alpha-engine-config-I12323 (C41): the Firehose delivery role for the alert
-  # log below. Codified and bootstrapped in nous-ergon-ops
-  # (infrastructure/iam/nousergon-alert-log-firehose-role/), not here. This
-  # repo is public and this stack holds no IAM, the same as every role
-  # parameter above.
-  AlertLogFirehoseRoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/nousergon-alert-log-firehose-role
+  # The Lambda and IAM role ARNs this stack wires to are built in place with
+  # !Sub from AWS::Region and AWS::AccountId, so this public template names no
+  # account (nousergon/strategy#221). They were Parameters with account-bearing
+  # Defaults that no deploy ever overrode. The Lambdas are operator-deployed
+  # outside this stack (config-I2722, config-I7249); the roles are codified and
+  # bootstrapped in nous-ergon-ops (infrastructure/iam/), not here.
 
   AlertEmail:
     Type: String
@@ -205,7 +158,7 @@ Resources:
     Type: AWS::StepFunctions::StateMachine
     Properties:
       StateMachineName: ne-weekly-freshness-pipeline
-      RoleArn: !Ref StepFunctionsRoleArn
+      RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-step-functions-role'
       DefinitionS3Location:
         Bucket: alpha-engine-research
         Key: infrastructure/step_function.json
@@ -241,7 +194,7 @@ Resources:
     Type: AWS::StepFunctions::StateMachine
     Properties:
       StateMachineName: ne-preopen-trading-pipeline
-      RoleArn: !Ref StepFunctionsRoleArn
+      RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-step-functions-role'
       DefinitionS3Location:
         Bucket: alpha-engine-research
         Key: infrastructure/step_function_daily.json
@@ -292,7 +245,7 @@ Resources:
         # FILE; the deploy scripts no longer touch EventBridge.
         - Id: saturday-pipeline
           Arn: !Ref SaturdayPipeline
-          RoleArn: !Ref EventBridgeSfnRoleArn
+          RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-sfn-role'
           # pipeline_role tag (Option-D 2026-05-25): identifies this as the
           # canonical Saturday weekly cadence run. Page 25 filters to
           # role="weekly" by default so smoke / recovery / operator-replay
@@ -343,8 +296,7 @@ Resources:
           #
           # Scope WAS the cadence trigger only. Widened 2026-08-14 (Brian
           # ruling, "disable it in the meantime"): the Friday shell-run trigger
-          # Lambda (infrastructure/lambdas/eod-success-friday-shell-trigger/
-          # index.py::_build_shell_run_input) and both inputs in
+          # Lambda (since retired) and both inputs in
           # infrastructure/run_weekly_offcycle.sh now carry the flag too, so no
           # AUTOMATIC launch path runs parity until I7309 clears.
           #
@@ -404,8 +356,8 @@ Resources:
 
   # Friday-PM "shell run" cron rule (alpha-engine-friday-shell-run) RETIRED
   # 2026-05-29 (ROADMAP L4055): superseded by the event-driven
-  # alpha-engine-eod-success-friday-shell-trigger Lambda
-  # (infrastructure/lambdas/eod-success-friday-shell-trigger/, shipped #282),
+  # alpha-engine-eod-success-friday-shell-trigger Lambda (shipped #282;
+  # itself since retired, along with its code),
   # which fires the Saturday SF in shell_run mode on the Friday EOD-SF
   # SUCCEEDED transition (trading_day-bound, not wall-clock) — eliminating the
   # cron's three failure modes (no-fire on Friday EOD failure, late-rerun
@@ -485,7 +437,7 @@ Resources:
         # input — the same payload the old AWS::Events::Rule target's
         # top-level Input carried verbatim.
         Arn: 'arn:aws:scheduler:::aws-sdk:sfn:startExecution'
-        RoleArn: !Ref EventBridgeSfnRoleArn
+        RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-sfn-role'
         # pipeline_role="daily" (Option-D 2026-05-25): identifies this as
         # the canonical weekday trading-cadence run. Page 25 filters to
         # role="daily" by default for the Weekday section.
@@ -507,66 +459,6 @@ Resources:
   # --------------------------------------------------------------------------
   # EventBridge Rules — Independent Triggers
   # --------------------------------------------------------------------------
-  ResearchAlerts:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: alpha-research-alerts
-      Description: Intraday price alerts every 30 min during market hours
-      ScheduleExpression: 'cron(0/30 13-21 ? * MON-FRI *)'
-      # PAUSED 2026-08-07 (Brian ruling — see infrastructure/automation_pause.json).
-      # State lives here, not only live in AWS: deploy-infrastructure.yml re-applies
-      # this stack on EVERY push to main, so a console-only disable comes back on the
-      # next merge. Flip to ENABLED and drop the manifest entry to un-pause.
-      State: DISABLED
-      Targets:
-        - Id: alerts-lambda
-          Arn: !Ref AlertsLambdaArn
-
-  ResearchAlertsPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref AlertsLambdaArn
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt ResearchAlerts.Arn
-
-  # alpha-engine-config-I2717 (Brian ruling 2026-07-16, option 1: standalone
-  # daily heal): the universe-gap self-heal (formerly the head of the
-  # preopen SF's MorningArcticAppend state) + the chronic-polygon-gap heal
-  # (formerly the preopen SF's ChronicGapSelfHeal state, both REMOVED from
-  # step_function_daily.json — see alpha-engine-config-I2722) now run as one
-  # standalone EventBridge-triggered spot job, invoking the SAME
-  # alpha-engine-data-spot-dispatcher Lambda the preopen/postclose SFs use,
-  # via its "daily-heal" workload (weekly_collector.py --daily-heal).
-  # 09:00 UTC — hours before the 12:45 UTC preopen, so a healed day still
-  # lands same-day ahead of predictor inference.
-  DailyHealTrigger:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: alpha-engine-daily-heal
-      Description: Weekday 09:00 UTC — standalone universe-gap + chronic-polygon-gap data heal (alpha-engine-config-I2717), off the preopen critical path
-      ScheduleExpression: 'cron(0 9 ? * MON-FRI *)'
-      # PAUSED 2026-08-07 (Brian ruling — see infrastructure/automation_pause.json).
-      # State lives here, not only live in AWS: deploy-infrastructure.yml re-applies
-      # this stack on EVERY push to main, so a console-only disable comes back on the
-      # next merge. Flip to ENABLED and drop the manifest entry to un-pause.
-      State: DISABLED
-      Targets:
-        # SINGLE TARGET PER RULE — see SaturdayTrigger's Targets comment for
-        # the 2026-05-26 duplicate-target incident that codified this
-        # invariant fleet-wide.
-        - Id: daily-heal-dispatch
-          Arn: !Ref DataSpotDispatcherLambdaArn
-          Input: '{"workload": "daily-heal"}'
-
-  DailyHealTriggerPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref DataSpotDispatcherLambdaArn
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt DailyHealTrigger.Arn
-
   # alpha-engine-config-I2722 (Brian ruling 2026-07-16): PredictorHealthCheck
   # + PredictorDriftCheck re-home off the preopen SF onto their own direct
   # EventBridge triggers — approach (a)/(b) per state, NO new bundled health
@@ -609,7 +501,7 @@ Resources:
       State: ENABLED
       Targets:
         - Id: predictor-health-check
-          Arn: !Ref PredictorHealthCheckLambdaArn
+          Arn: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:alpha-engine-predictor-health-check:live'
           Input: '{"action": "check"}'
           # Bounded retry: a once-a-day check needs at most a couple of
           # re-deliveries, not the AWS default of 185 (cost gate).
@@ -620,47 +512,10 @@ Resources:
   PredictorHealthCheckTriggerPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Ref PredictorHealthCheckLambdaArn
+      FunctionName: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:alpha-engine-predictor-health-check:live'
       Action: lambda:InvokeFunction
       Principal: events.amazonaws.com
       SourceArn: !GetAtt PredictorHealthCheckTrigger.Arn
-
-  # config#1853 daily prediction-health producer, re-homed per I2722. The
-  # SF-era Payload threaded $.trading_day_gate.Payload.check_date for the
-  # `date` field — no such state exists on a bare EventBridge invoke, so this
-  # omits `date` entirely: nousergon/crucible-predictor's check_drift now
-  # defaults a missing date to nousergon_lib.dates.last_closed_trading_day()
-  # (fixed alongside this PR — see crucible-predictor-PR<N>, previously
-  # date.today() which is NOT trading-day-aware per this repo's Date
-  # Conventions rule).
-  PredictorDriftCheckTrigger:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: alpha-engine-predictor-drift-check
-      Description: Weekday 14:40 UTC — daily prediction-drift producer (config#1853), re-homed off the preopen SF (alpha-engine-config-I2722)
-      ScheduleExpression: 'cron(40 14 ? * MON-FRI *)'
-      # PAUSED 2026-08-07 (Brian ruling — see infrastructure/automation_pause.json).
-      # State lives here, not only live in AWS: deploy-infrastructure.yml re-applies
-      # this stack on EVERY push to main, so a console-only disable comes back on the
-      # next merge. Flip to ENABLED and drop the manifest entry to un-pause.
-      State: DISABLED
-      Targets:
-        - Id: predictor-drift-check
-          Arn: !Ref PredictorLambdaArn
-          Input: '{"action": "check_drift"}'
-          # Bounded retry: a once-a-day check needs at most a couple of
-          # re-deliveries, not the AWS default of 185 (cost gate).
-          RetryPolicy:
-            MaximumRetryAttempts: 2
-            MaximumEventAgeInSeconds: 3600
-
-  PredictorDriftCheckTriggerPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref PredictorLambdaArn
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt PredictorDriftCheckTrigger.Arn
 
   # --------------------------------------------------------------------------
   # EventBridge Scheduler — Stop Trading Instance (10 PM PT backstop)
@@ -688,7 +543,7 @@ Resources:
       State: ENABLED
       Target:
         Arn: 'arn:aws:scheduler:::aws-sdk:ec2:stopInstances'
-        RoleArn: !Ref EventBridgeEc2RoleArn
+        RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-role'
         Input: !Sub '{"InstanceIds": ["${TradingInstanceId}"]}'
 
   # --------------------------------------------------------------------------
@@ -807,7 +662,7 @@ Resources:
       State: ENABLED
       Targets:
         - Id: preflight-sweep
-          Arn: !Ref PreflightSweepDispatcherLambdaArn
+          Arn: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:alpha-engine-preflight-sweep-dispatcher'
           Input: '{"mode": "scheduled"}'
 
   # --------------------------------------------------------------------------
@@ -857,7 +712,7 @@ Resources:
       DeliveryStreamType: DirectPut
       ExtendedS3DestinationConfiguration:
         BucketARN: arn:aws:s3:::alpha-engine-research
-        RoleARN: !Ref AlertLogFirehoseRoleArn
+        RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/nousergon-alert-log-firehose-role'
         Prefix: 'ops/alerts/v1/dt=!{timestamp:yyyy-MM-dd}/'
         ErrorOutputPrefix: 'ops/alerts/v1-errors/!{firehose:error-output-type}/dt=!{timestamp:yyyy-MM-dd}/'
         BufferingHints:
@@ -885,7 +740,7 @@ Resources:
       Targets:
         - Id: nousergon-alert-log
           Arn: !GetAtt AlertLogDeliveryStream.Arn
-          RoleArn: !Ref EventBridgeSfnRoleArn
+          RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-sfn-role'
 
   # alpha-engine-config-I13040: metric source for the ArcticDB delete alarm.
   # The bucket has EventBridge notifications on, so S3 emits `Object Deleted`

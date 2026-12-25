@@ -43,6 +43,7 @@ from typing import Any
 
 from data_gate.descriptors import Unit, load_units
 from data_gate.trigger_reconcile import OBSERVATION_SCHEMA, owner_key, units_in_scope
+from infrastructure.aws_account import account_id
 
 __all__ = [
     "DEFAULT_BUCKET",
@@ -57,7 +58,6 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _REGION = "us-east-1"
-_ACCOUNT = "711398986525"
 
 DEFAULT_BUCKET = "alpha-engine-research"
 DEFAULT_KEY = "data_collection/metrics/trigger_observation/latest.json"
@@ -97,7 +97,8 @@ def _error_code(exc: Exception) -> str:
 
 
 def _execution_starts(sfn: Any, machine: str, *, since: dt.datetime) -> list[str]:
-    arn = f"arn:aws:states:{_REGION}:{_ACCOUNT}:stateMachine:{machine}"
+    # The caller's own account (infrastructure/aws_account.py); this repo is public.
+    arn = f"arn:aws:states:{_REGION}:{account_id()}:stateMachine:{machine}"
     starts: list[str] = []
     paginator = sfn.get_paginator("list_executions")
     for page in paginator.paginate(

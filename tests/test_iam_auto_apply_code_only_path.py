@@ -80,9 +80,9 @@ _SHARED = _REPO_ROOT / "infrastructure" / "lambdas" / "_shared"
 # a change in how the classifier greps is caught here rather than in CI.
 _DENIED = (
     "An error occurred (AccessDenied) when calling the {op} operation: "
-    "User: arn:aws:sts::711398986525:assumed-role/github-actions-lambda-deploy/"
+    "User: arn:aws:sts::123456789012:assumed-role/github-actions-lambda-deploy/"
     "GitHubActions is not authorized to perform: iam:{op} on resource: "
-    "arn:aws:iam::711398986525:role/{role}"
+    "arn:aws:iam::123456789012:role/{role}"
 )
 _NO_SUCH_ENTITY = (
     "An error occurred (NoSuchEntity) when calling the GetRole operation: "

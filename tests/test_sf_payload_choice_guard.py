@@ -101,7 +101,6 @@ _SF_FILES = {
     "saturday": _INFRA / "step_function.json",
     "weekday": _INFRA / "step_function_daily.json",
     "eod": _INFRA / "step_function_eod.json",
-    "groom": _INFRA / "step_function_groom.json",
 }
 
 _PAYLOAD_VAR_RE = re.compile(r"^\$\.([A-Za-z0-9_]+)\.Payload\.([A-Za-z0-9_]+)")
@@ -317,11 +316,11 @@ def test_regression_pre_fix_tree_is_caught() -> None:
         )
 
 
-def test_regression_saturday_and_groom_guards_are_also_caught_if_stripped() -> None:
+def test_regression_saturday_guard_is_also_caught_if_stripped() -> None:
     """Proves this file's model is not narrowly tuned to MarketHoursGateChoice:
-    stripping the pre-existing presence guards on WeeklyRunDayGateChoice
-    (saturday) and CheckRetryBudget (groom) — guarded by the OTHER idiom,
-    the And-wrap, not the standalone leading Not — is also flagged."""
+    stripping the pre-existing presence guard on WeeklyRunDayGateChoice
+    (saturday) — guarded by the OTHER idiom, the And-wrap, not the
+    standalone leading Not — is also flagged."""
     saturday = _load(_SF_FILES["saturday"])
     broken = copy.deepcopy(saturday)
     choices = broken["States"]["WeeklyRunDayGateChoice"]["Choices"]
@@ -331,13 +330,3 @@ def test_regression_saturday_and_groom_guards_are_also_caught_if_stripped() -> N
     choices[0]["And"] = [op for op in and_ops if "IsPresent" not in op]
     violations = _violations_for_definition("saturday", broken)
     assert any("WeeklyRunDayGateChoice" in v for v in violations)
-
-    groom = _load(_SF_FILES["groom"])
-    broken = copy.deepcopy(groom)
-    check_retry_budget = _find_state(broken, "CheckRetryBudget")
-    and_ops = check_retry_budget["Choices"][0]["And"]
-    check_retry_budget["Choices"][0]["And"] = [
-        op for op in and_ops if "IsPresent" not in op
-    ]
-    violations = _violations_for_definition("groom", broken)
-    assert any("CheckRetryBudget" in v for v in violations)

@@ -37,7 +37,9 @@ ROLE_NAME="alpha-engine-sf-telegram-notifier-role"
 POLICY_NAME="alpha-engine-sf-telegram-notifier-policy"
 RULE_NAME="alpha-engine-sf-status-change"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # DRY_RUN honors an ambient env var (true/1/yes) as well as the --dry-run
 # flag below, so DRY_RUN=1/true from a caller's shell actually no-ops
@@ -88,8 +90,8 @@ bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements
 # nousergon_lib in sys.modules, so the shared gate only provisions pytest".
 # That was true when written but the sibling-glob auto-discovery in
 # run_handler_tests.sh now also picks up test_terminal_delivery_guarantee.py
-# (I7573), which does a REAL `import flow_doctor_telegram` -> `from
-# nousergon_lib.telegram import send_message` with no sys.modules stub. On a
+# (I7573), which does a REAL import of this lambda's runtime packages
+# with no sys.modules stub. On a
 # runner with no ambient nousergon_lib (every GHA runner; a laptop with it
 # pip-installed globally masks this) that is a bare ModuleNotFoundError at
 # collection, exit 2, deploy skipped — measured on `main` every push
@@ -97,8 +99,8 @@ bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements
 # stub-only; passing this lambda's own requirements.txt (superset-source-
 # of-truth model, same as ci.yml's pre-merge glob step, config#1759) is the
 # minimal correct fix rather than widening the stub. LAMBDAS_DIR stays on
-# PYTHONPATH for the sibling-module imports (`flow_doctor_telegram`,
-# `eod_artifact_verification`) that are NOT satisfied by pip alone.
+# PYTHONPATH for the sibling-module import (`eod_artifact_verification`)
+# that is NOT satisfied by pip alone.
 source "${SCRIPT_DIR}/../_shared/run_handler_tests.sh"
 HANDLER_TEST_PYTHONPATH="${LAMBDAS_DIR}" \
   run_handler_tests "${SCRIPT_DIR}" boto3 -r "${SCRIPT_DIR}/requirements.txt"
@@ -112,7 +114,6 @@ cp "${SCRIPT_DIR}/weekly_issue_resolutions.json" "${PKG}/weekly_issue_resolution
 # same artifact definition, and two copies of "did the EOD do its job" is the
 # §2.3 one-owner-per-config-fact defect.
 cp "${LAMBDAS_DIR}/eod_artifact_verification.py" "${PKG}/eod_artifact_verification.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 ZIP="${PKG}/function.zip"
 (cd "${PKG}" && zip -qr "function.zip" . -x "function.zip")
 echo "Packaged ${ZIP} ($(wc -c < "${ZIP}") bytes)"
@@ -164,7 +165,7 @@ if $BOOTSTRAP; then
       --zip-file "fileb://${ZIP}" \
       --timeout 30 \
       --memory-size 256 \
-      --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1}' \
+      --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1}' \
       --region "${REGION}" \
       --query 'FunctionArn' --output text
   else
@@ -221,61 +222,6 @@ run_tolerating "ResourceConflictException" \
   --source-arn "${RULE_ARN}" \
   --region "${REGION}"
 
-# ----- 2c. Groom dispatch SF — FAILURE statuses only (2026-07-28) -----------
-#
-# A SECOND rule rather than three more ARNs on the one above, because the
-# groom SF needs a DIFFERENT status set. The rule above fans RUNNING and
-# SUCCEEDED as well, which is right for the three pipeline SFs but wrong here:
-# the groom dispatch SF now emits its own cycle-level STARTED/COMPLETE pings
-# from NotifyCycleComplete + the decide phase, carrying the per-lane roll-up
-# this generic notifier cannot produce. Adding the groom ARN to the rule above
-# would double-report every cycle with a strictly less informative message.
-#
-# What was genuinely missing is the FAILURE half. The groom SF's own SNS
-# publishes (per-lane FailExecution, sweep-dispatch failure, top-level failure)
-# all go to `alpha-engine-alerts`, which has NO Telegram subscriber — its
-# subscribers are the alerts-forwarder and the changelog mirror. So a groom SF
-# that failed outright reached email and the Overseer intake bus but never
-# Telegram, which is why four consecutive failed cycles (2026-07-27..28)
-# produced no page. FAILED/TIMED_OUT/ABORTED here closes that, and cannot
-# collide with the cycle pings: those two are emitted from INSIDE a running
-# execution, this fires on its terminal transition.
-GROOM_RULE_NAME="alpha-engine-groom-sf-failure"
-echo "Reconciling EventBridge rule: ${GROOM_RULE_NAME}"
-GROOM_EVENT_PATTERN=$(cat <<EOF
-{
-  "source": ["aws.states"],
-  "detail-type": ["Step Functions Execution Status Change"],
-  "detail": {
-    "stateMachineArn": [
-      "arn:aws:states:${REGION}:${ACCOUNT_ID}:stateMachine:alpha-engine-groom-dispatch"
-    ],
-    "status": ["FAILED", "TIMED_OUT", "ABORTED"]
-  }
-}
-EOF
-)
-run aws events put-rule \
-  --name "${GROOM_RULE_NAME}" --state "$(pause_state "${GROOM_RULE_NAME}")" \
-  --event-pattern "${GROOM_EVENT_PATTERN}" \
-  --description "Fan groom-dispatch SF FAILURE transitions to alpha-engine-sf-telegram-notifier (successes are reported by the SF's own cycle roll-up)" \
-  --region "${REGION}" \
-  --query 'RuleArn' --output text
-
-run aws events put-targets \
-  --rule "${GROOM_RULE_NAME}" \
-  --targets "Id=1,Arn=${FN_ARN}" \
-  --region "${REGION}"
-
-run_tolerating "ResourceConflictException" \
-  aws lambda add-permission \
-  --function-name "${FUNCTION_NAME}" \
-  --statement-id "eventbridge-${GROOM_RULE_NAME}" \
-  --action lambda:InvokeFunction \
-  --principal events.amazonaws.com \
-  --source-arn "arn:aws:events:${REGION}:${ACCOUNT_ID}:rule/${GROOM_RULE_NAME}" \
-  --region "${REGION}"
-
 # ----- 3. Update function code (always after bootstrap, idempotent) ---------
 
 echo "Updating Lambda function code: ${FUNCTION_NAME}"
@@ -295,10 +241,10 @@ verify_code_deployed "${FUNCTION_NAME}" "${REGION}" "${ZIP}"
 
 echo "✓ Code deployed."
 
-echo "Updating Lambda environment (flow-doctor SSM hydration)..."
+echo "Updating Lambda environment..."
 run aws lambda update-function-configuration \
   --function-name "${FUNCTION_NAME}" \
-  --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1}' \
+  --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1}' \
   --region "${REGION}" \
   --query 'LastUpdateStatus' --output text
 
@@ -316,14 +262,14 @@ if $SMOKE; then
   echo ""
   echo "Smoke-testing via direct invoke (synthetic SUCCEEDED event)..."
   RESP=$(mktemp)
-  PAYLOAD=$(cat <<'EOF'
+  PAYLOAD=$(cat <<EOF
 {
   "source": "aws.states",
   "detail-type": "Step Functions Execution Status Change",
   "detail": {
     "status": "SUCCEEDED",
-    "stateMachineArn": "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
-    "executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:smoke-test",
+    "stateMachineArn": "arn:aws:states:us-east-1:${ACCOUNT_ID}:stateMachine:ne-weekly-freshness-pipeline",
+    "executionArn": "arn:aws:states:us-east-1:${ACCOUNT_ID}:execution:ne-weekly-freshness-pipeline:smoke-test",
     "name": "smoke-test",
     "startDate": 0,
     "stopDate": 60000

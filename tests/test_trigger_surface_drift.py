@@ -331,9 +331,12 @@ def test_reconcile_triggers_is_a_real_mode_that_exits_without_deploying(lambda_d
     # the repo alone. The only live call it makes is a read-only existence
     # probe, wrapped in an `if`, so an AccessDenied or a missing `aws` binary
     # selects create-schedule rather than aborting.
+    # The account id is not committed (_shared/account_id.sh resolves it from
+    # sts), so a credential-free run pins it, as an operator may.
     env.pop("AWS_PROFILE", None)
     env["AWS_REGION"] = "us-east-1"
     env["AWS_EC2_METADATA_DISABLED"] = "true"
+    env["ACCOUNT_ID"] = "123456789012"
     proc = subprocess.run(
         ["bash", str(script), "--reconcile-triggers", "--dry-run"],
         capture_output=True, text=True, check=False, cwd=ROOT, env=env,

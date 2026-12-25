@@ -70,10 +70,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from infrastructure.aws_account import account_id
+
 __all__ = [
     "COLLECTION_PREFIXES",
     "DEFAULT_ARCHIVE_BUCKET",
-    "DEFAULT_ARCHIVE_PREFIX",
     "DEFAULT_BUCKET",
     "DEFAULT_KEY",
     "DEFAULT_OBJECT_BUCKET",
@@ -87,6 +88,7 @@ __all__ = [
     "WriteSet",
     "build_metric",
     "build_write_set",
+    "default_archive_prefix",
     "count_collection_writes",
     "iter_archive_records",
     "key_group",
@@ -96,11 +98,21 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _REGION = "us-east-1"
-_ACCOUNT = "711398986525"
 
 #: `fleet-cloudtrail.yaml` Outputs — the fleet-wide CloudTrail archive.
 DEFAULT_ARCHIVE_BUCKET = "nousergon-fleet-cloudtrail-archive"
-DEFAULT_ARCHIVE_PREFIX = f"AWSLogs/{_ACCOUNT}/CloudTrail"
+
+
+def default_archive_prefix() -> str:
+    """The archive's CloudTrail prefix, ``AWSLogs/<account>/CloudTrail``.
+
+    The account is the caller's own, resolved at run time (the workflow exports
+    ``AWS_ACCOUNT_ID`` from ``vars.AWS_ACCOUNT_ID``; elsewhere sts), because this
+    repository is public (nousergon/strategy#221).
+    """
+    return f"AWSLogs/{account_id()}/CloudTrail"
+
+
 ARCHIVE_VAR = "NOUSERGON_DATA_CLOUDTRAIL_ARCHIVE"
 
 #: `nous-ergon-ops/infrastructure/iam/alpha-engine-executor-role/` — component
@@ -555,7 +567,7 @@ def build_write_set(
 
 
 def _resolve_archive(archive_uri: str | None) -> tuple[str, str]:
-    uri = archive_uri or os.environ.get(ARCHIVE_VAR) or f"s3://{DEFAULT_ARCHIVE_BUCKET}/{DEFAULT_ARCHIVE_PREFIX}"
+    uri = archive_uri or os.environ.get(ARCHIVE_VAR) or f"s3://{DEFAULT_ARCHIVE_BUCKET}/{default_archive_prefix()}"
     rest = uri.removeprefix("s3://").strip("/")
     bucket, _, prefix = rest.partition("/")
     return bucket, prefix

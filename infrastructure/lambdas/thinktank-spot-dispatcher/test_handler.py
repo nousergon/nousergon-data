@@ -715,7 +715,7 @@ def _install_coverage(monkeypatch, fake):
     monkeypatch.setitem(sys.modules, "krepis.stage_coverage", mod)
 
 
-_SF_EXEC = "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:f4b49786-x"
+_SF_EXEC = "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:f4b49786-x"
 
 
 class TestThinkTankCoverageVerdict:

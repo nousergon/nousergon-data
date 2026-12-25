@@ -210,10 +210,29 @@ def test_outside_prod_refuses_rather_than_falling_back_to_the_full_roster(monkey
         universe_scope.scope(["AAPL"], path="phase1")
 
 
+#: Made-up registry (nousergon-lib ships no values since v0.124.344).
+FIXTURE_REGISTRY = REPO / "tests" / "fixtures" / "env_registry.yaml"
+
+
 def test_unknown_environment_refuses(monkeypatch):
+    monkeypatch.setenv("NE_ENV_REGISTRY", str(FIXTURE_REGISTRY))
     monkeypatch.setenv("NE_ENV", "no-such-env-i12506")
-    with pytest.raises(universe_scope.UniverseScopeError, match="not resolvable"):
+    with pytest.raises(universe_scope.UniverseScopeError, match="not resolvable.*not declared"):
         universe_scope.scope(["AAPL"], path="phase2")
+
+
+def test_outside_prod_without_a_registry_refuses(monkeypatch):
+    monkeypatch.delenv("NE_ENV_REGISTRY", raising=False)
+    monkeypatch.setenv("NE_ENV", "staging")
+    with pytest.raises(universe_scope.UniverseScopeError, match="not resolvable.*NE_ENV_REGISTRY"):
+        universe_scope.scope(["AAPL"], path="phase2")
+
+
+def test_full_scope_through_the_real_resolver_is_a_no_op(monkeypatch):
+    monkeypatch.setenv("NE_ENV_REGISTRY", str(FIXTURE_REGISTRY))
+    monkeypatch.setenv("NE_ENV", "staging")
+    roster = ["AAPL", "MSFT"]
+    assert universe_scope.scope(roster, path="phase1") is roster
 
 
 def test_daily_universe_in_staging_is_the_subset_plus_macro_keys(monkeypatch):

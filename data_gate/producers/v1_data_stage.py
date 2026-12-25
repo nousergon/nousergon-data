@@ -43,12 +43,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from data_gate.cutover import CUTOVER_UTC, V1_STATE_MACHINE_NAMES
+from infrastructure.aws_account import account_id
 
 __all__ = [
     "CUTOVER_UTC",
     "DEFAULT_BUCKET",
     "DEFAULT_KEY",
-    "V1_DATA_STAGE_STATE_MACHINE_ARNS",
     "V1_DATA_STAGE_STATES",
     "ExecutionCount",
     "MachineCount",
@@ -56,21 +56,25 @@ __all__ = [
     "count_executions_since_cutover",
     "main",
     "public_summary",
+    "v1_data_stage_state_machine_arns",
 ]
 
 logger = logging.getLogger(__name__)
 
 _REGION = "us-east-1"
-_ACCOUNT = "711398986525"
 
 #: Every v1 state machine a data stage ran inside — `infrastructure/
 #: step_function.json` (weekly), `step_function_daily.json` (preopen),
 #: `step_function_eod.json` (postclose). The names are
 #: `data_gate.cutover.V1_STATE_MACHINE_NAMES`, which the reader also checks a
 #: document against, so the survey and its grader cannot disagree about scope.
-V1_DATA_STAGE_STATE_MACHINE_ARNS: tuple[str, ...] = tuple(
-    f"arn:aws:states:{_REGION}:{_ACCOUNT}:stateMachine:{name}" for name in V1_STATE_MACHINE_NAMES
-)
+#:
+#: The account is the caller's own, resolved at run time (the workflow exports
+#: ``AWS_ACCOUNT_ID`` from ``vars.AWS_ACCOUNT_ID``; elsewhere sts), because this
+#: repository is public (nousergon/strategy#221).
+def v1_data_stage_state_machine_arns(account: str | None = None) -> tuple[str, ...]:
+    account = account or account_id()
+    return tuple(f"arn:aws:states:{_REGION}:{account}:stateMachine:{name}" for name in V1_STATE_MACHINE_NAMES)
 
 #: The Task states whose entry means "a v1 data stage actually ran". Verified
 #: against the committed ASLs as of the cutover PR's base (2026-09-24):
@@ -222,12 +226,12 @@ def _count_one(sfn: Any, state_machine_arn: str, cutover: dt.datetime, scan_cap:
 def count_executions_since_cutover(
     sfn: Any,
     *,
-    state_machine_arns: tuple[str, ...] = V1_DATA_STAGE_STATE_MACHINE_ARNS,
+    state_machine_arns: tuple[str, ...] | None = None,
     cutover: dt.datetime,
     scan_cap: int = DEFAULT_SCAN_CAP,
     now: dt.datetime | None = None,
 ) -> ExecutionCount:
-    """Every machine in `state_machine_arns`, each under its own `scan_cap`.
+    """Every machine in `state_machine_arns` (default: every v1 machine), each under its own `scan_cap`.
 
     RAISES when `cutover` is still in the future: the survey of a window that
     has not begun is an empty list, and publishing its zero would read quiet.
@@ -239,6 +243,8 @@ def count_executions_since_cutover(
             "survey from it counts nothing and would publish a vacuous quiet. "
             "data_gate/cutover.py::CUTOVER_UTC is PLANNED until the cutover PR merges."
         )
+    if state_machine_arns is None:
+        state_machine_arns = v1_data_stage_state_machine_arns()
     if not state_machine_arns:
         raise ValueError("no state machines to survey; an empty survey is not a zero")
     return ExecutionCount(
@@ -310,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
         cutover = _parse_cutover(args.cutover_utc)
         count = count_executions_since_cutover(
             sfn,
-            state_machine_arns=tuple(args.state_machine_arns or V1_DATA_STAGE_STATE_MACHINE_ARNS),
+            state_machine_arns=tuple(args.state_machine_arns or v1_data_stage_state_machine_arns()),
             cutover=cutover,
             scan_cap=args.scan_cap,
             now=started_at,

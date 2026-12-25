@@ -80,7 +80,9 @@ RECONCILE_PROSE=(
   "30-min every-day probe of the intraday-tier rows (mode=intraday)"
 )
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # Registry SoT. The validator lives next to the YAML in alpha-engine-config;
 # we sanity-check the file parses + matches the lib's expected schema
@@ -236,7 +238,6 @@ run_handler_tests "${SCRIPT_DIR}" -r "${SCRIPT_DIR}/requirements.txt"
 
 cp "${SCRIPT_DIR}/index.py" "${PKG}/index.py"
 cp "${SCRIPT_DIR}/unregistered_envelopes.py" "${PKG}/unregistered_envelopes.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 ZIP="${PKG}/function.zip"
 (cd "${PKG}" && zip -qr "function.zip" . -x "function.zip")
 echo "Packaged ${ZIP} ($(wc -c < "${ZIP}") bytes)"
@@ -441,9 +442,10 @@ live = json.loads(sys.argv[1] or "null") or {}
 deploy_owned = {
     "LOG_LEVEL": "INFO",
     "FRESHNESS_MONITOR_ENABLED": "true",
-    "FLOW_DOCTOR_ENABLED": "1",
     "ALPHA_ENGINE_DEPLOYED": "1",
 }
+# Retired with flow-doctor; krepis refuses to start with it set and no yaml.
+live.pop("FLOW_DOCTOR_ENABLED", None)
 live.update(deploy_owned)
 print(json.dumps({"Variables": live}))
 PYEOF

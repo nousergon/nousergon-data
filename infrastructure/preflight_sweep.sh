@@ -39,7 +39,17 @@ CHECKOUT_ROOT="${PREFLIGHT_SWEEP_CHECKOUT_ROOT:-/home/ec2-user}"
 DATA_DIR="${CHECKOUT_ROOT}/alpha-engine-data"
 PYTHON_BIN="${PREFLIGHT_SWEEP_PYTHON:-${CHECKOUT_ROOT}/alpha-engine-dashboard/.venv/bin/python}"
 BUCKET="${PREFLIGHT_SWEEP_BUCKET:-alpha-engine-research}"
-SNS_TOPIC="${PREFLIGHT_SWEEP_SNS_TOPIC:-arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts}"
+# The dispatcher always exports PREFLIGHT_SWEEP_SNS_TOPIC. A manual run without
+# it builds the topic from this box's own account through the shared resolver,
+# and stops here if that yields no 12-digit id: a topic ARN with an empty
+# account would swallow the sweep's only page.
+SNS_TOPIC="${PREFLIGHT_SWEEP_SNS_TOPIC:-}"
+if [ -z "$SNS_TOPIC" ]; then
+  # shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lambdas/_shared/account_id.sh"
+  ACCOUNT_ID="$(resolve_account_id)" || exit 1
+  SNS_TOPIC="arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts"
+fi
 BOOTSTRAP_COMMAND_ID="${BOOTSTRAP_COMMAND_ID:-}"
 BOOTSTRAP_WAIT_SECONDS="${PREFLIGHT_SWEEP_BOOTSTRAP_WAIT_SECONDS:-1500}"
 WATCHDOG_SECONDS="${PREFLIGHT_SWEEP_WATCHDOG_SECONDS:-7200}"

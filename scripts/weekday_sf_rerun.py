@@ -105,6 +105,10 @@ from pathlib import Path
 # sys.path insertion (not a package import) so this resolves identically
 # whether run directly (`python scripts/weekday_sf_rerun.py`) or loaded by
 # spec_from_file_location the way tests/test_weekday_sf_rerun.py does.
+# The account comes from the caller at run time (infrastructure/aws_account.py):
+# this public repository commits none (nousergon/strategy#221).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from infrastructure.aws_account import account_id  # noqa: E402 — see sys.path insertion above
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sf_rerun_common import (  # noqa: E402 — see sys.path insertion above
     derive_run_date,
@@ -136,7 +140,6 @@ from nousergon_lib.pipeline_status.registry import (  # noqa: E402
     vacuity_spine_for,
 )
 
-ACCOUNT_REGION = "arn:aws:states:us-east-1:711398986525:stateMachine:{}"
 TERMINAL_STATUSES = frozenset({"SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED"})
 RERUNNABLE_SOURCE_STATUSES = frozenset({"FAILED", "TIMED_OUT", "ABORTED"})
 OPERATOR_REPLAY_ROLE = "operator-replay"
@@ -180,7 +183,7 @@ class Pipeline:
 
     @property
     def sm_arn(self) -> str:
-        return ACCOUNT_REGION.format(self.sm_name)
+        return f"arn:aws:states:us-east-1:{account_id()}:stateMachine:{self.sm_name}"
 
 
 DAILY_STAGES: tuple[Stage, ...] = (
@@ -587,7 +590,7 @@ def market_is_open(sf_region: str, when: str | None = None) -> tuple[bool, dict]
     return bool(body.get("is_market_hours")), body
 
 
-def pipeline_is_preopen(pipeline) -> bool:
+def pipeline_is_preopen(pipeline: object) -> bool:
     """Only the preopen pipeline can cross the market-hours boundary — the
     postclose one runs after the close by construction."""
     return getattr(pipeline, "sm_arn", "").endswith("ne-preopen-trading-pipeline")

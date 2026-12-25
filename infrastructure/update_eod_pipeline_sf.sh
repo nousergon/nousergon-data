@@ -61,8 +61,13 @@ apply_sf() {
         exit 1
     fi
 
-    # Validate JSON before sending it to AWS.
-    python3 -c "import json,sys; json.load(open(sys.argv[1])); print('  Definition: JSON valid')" "$defn_file"
+    # Fill the ${ACCOUNT_ID} placeholder the codified file carries
+    # (nousergon/strategy#221). render also refuses invalid JSON, so a bad
+    # file stops here before it reaches AWS.
+    local rendered
+    rendered="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
+    python3 "$SCRIPT_DIR/sf_definitions.py" render "$defn_file" "$rendered" --account-id "$ACCOUNT_ID"
+    echo "  Definition: JSON valid"
 
     if ! aws stepfunctions describe-state-machine --state-machine-arn "$sm_arn" --query name --output text --region "$REGION" >/dev/null 2>&1; then
         echo "ERROR: $sm_name does not exist. Its first create is deploy-infrastructure.sh's" >&2
@@ -76,10 +81,11 @@ apply_sf() {
 
     aws stepfunctions update-state-machine \
         --state-machine-arn "$sm_arn" \
-        --definition "file://$defn_file" \
+        --definition "file://$rendered" \
         --logging-configuration '{"level":"ERROR","includeExecutionData":true,"destinations":[{"cloudWatchLogsLogGroup":{"logGroupArn":"'"$log_group_arn"'"}}]}' \
         --region "$REGION" > /dev/null
 
+    rm -f "$rendered"
     echo "  State machine: definition updated (execution logging: ERROR level, enabled)"
     echo ""
     echo "Verify:"

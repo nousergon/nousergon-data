@@ -123,8 +123,13 @@ def test_the_deploy_stamps_the_comment_the_consumer_reads(deploy_sh):
     """``_extract_sf_sha`` matches ``^\\[git:([0-9a-f]{7,40})\\]`` against the
     top-level ``Comment``. That stamp is how the S3 copy says which deploy wrote
     it, which is what makes an in-region ``cf_drift`` possible at all."""
-    assert "d['Comment'] = f'[git:{sha}] {orig}'.rstrip()" in deploy_sh
+    assert '--git-sha "$GIT_SHA"' in deploy_sh
     assert re.search(r"GIT_SHA=\"\$\{GITHUB_SHA:-", deploy_sh)
+    from infrastructure.sf_definitions import stamp
+
+    stamped = stamp({"Comment": "[git:0123abc] weekly"}, "a" * 40)
+    assert re.match(r"^\[git:([0-9a-f]{7,40})\]", stamped["Comment"])
+    assert stamped["Comment"] == f"[git:{'a' * 40}] weekly"
 
 
 def test_the_same_sha_tags_the_cloudformation_stack(deploy_sh):
@@ -175,3 +180,20 @@ def test_check_definition_drift_still_guards_the_same_keys(contract):
             "check-definition-drift.py diffs "
             f"{guarded.get(entry['pipeline'])!r}"
         )
+
+
+def test_the_deploy_render_fills_only_the_account_and_refuses_a_bad_one(tmp_path):
+    """Every deploy path writes the definition through ``sf_definitions.py
+    render`` (nousergon/strategy#221). The bytes AWS receives must equal the
+    codified file with only the placeholder replaced, and an empty account
+    must stop the deploy rather than ship an ARN that names nothing."""
+    from infrastructure.sf_definitions import render_file, render_text
+
+    src = tmp_path / "in.json"
+    src.write_text('{"TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:t",  "X": 1}\n')
+    out = tmp_path / "out.json"
+    render_file(src, out, "123456789012")
+    assert out.read_text() == '{"TopicArn": "arn:aws:sns:us-east-1:123456789012:t",  "X": 1}\n'
+    for bad in ("", "12345", "None"):
+        with pytest.raises(ValueError):
+            render_text("x", bad)

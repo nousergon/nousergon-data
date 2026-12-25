@@ -2,12 +2,7 @@
 
 Subscribes to EventBridge `Step Functions Execution Status Change` events for
 the three Alpha Engine Step Functions (saturday / weekday / eod) and forwards
-a human-readable summary to the fleet alerts forum via flow-doctor
-(``notify_event`` / forum topic ``#pipeline``).
-
-Migration arc: config#1742 (fleet Telegram consolidation T2). Falls back to
-``nousergon_lib.telegram.send_message`` when flow-doctor is unavailable
-(local tests / init failure).
+a human-readable summary through ``krepis.alerts.publish``.
 
 The existing SNS → email path is unaffected.
 
@@ -20,8 +15,8 @@ Crucible v2 watchdogs, not here.
 
 The day's message counts only cadence runs (never a preflight shell or a
 ``skip_*`` partial run), reports a SUCCEEDED run whose own report flagged a
-concern as not clean, and is claimed once per closer per day in the shared
-flow-doctor table so a re-run or a late duplicate cannot send a second one
+concern as not clean, and is claimed once per closer per day in a DynamoDB
+ledger so a re-run or a late duplicate cannot send a second one
 (alpha-engine-config-I13334 review findings, 2026-11-10).
 """
 
@@ -35,6 +30,8 @@ from datetime import datetime, timezone
 from typing import Any, cast
 
 import boto3
+from krepis import alerts
+from krepis.logging import monitor_handler, setup_logging
 
 from execution_digest import (
     build_execution_digest,
@@ -48,7 +45,6 @@ from eod_artifact_verification import (
     verify_eod_artifacts,
 )
 from failure_class import classify_failure
-from flow_doctor_telegram import build_flow_doctor_config, notify_via_flow_doctor
 from weekly_run_report import (
     WEEKLY_PIPELINE_NAME,
     build_weekly_report,
@@ -61,23 +57,18 @@ from weekly_run_report import (
     md_escape,
     parse_resolutions,
 )
-from nousergon_lib.flow_doctor_fleet import (
-    FleetTelegramTopic,
-)
 
+#: The source of every alert this notifier sends. krepis exempts it from the
+#: no-action chat hold, so a failed day reaches the chat like a clean one;
+#: the registered `sf_completion_telegram` class keys on it too.
+_ALERT_SOURCE = "flow-doctor:sf-telegram-notifier"
+# ERROR lines and an uncaught handler exception become alerts under this source.
+setup_logging("sf-telegram-notifier", alert_source=_ALERT_SOURCE)
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
 _FLOW_NAME = "sf-telegram-notifier"
-# The one daily pipelines message goes to ONE topic, whatever the outcome.
-# It used to fan out to PIPELINE_OBSERVER_TELEGRAM_TOPICS, whose per-topic
-# severity filters split the outcomes: an all-green day (info) reached only
-# the Pipeline topic, a day with a failure (warning) reached Pipeline AND
-# Ops health. Brian 2026-11-14: whatever gets one outcome gets the other.
-# Pipeline accepts both info and warning, so both outcomes land there alone.
-_DAY_MESSAGE_TOPICS: tuple[FleetTelegramTopic, ...] = (FleetTelegramTopic.PIPELINE,)
-_DB_BASENAME = "flow_doctor_sf_telegram_notifier"
 
 _SF_LABELS: dict[str, str] = {
     "ne-weekly-freshness-pipeline": "Weekly Freshness SF",
@@ -87,13 +78,6 @@ _SF_LABELS: dict[str, str] = {
     # half of the post-close pipeline, split into its own machine. Its terminal
     # is the one that carries the EOD artifact check below.
     "ne-postclose-reconcile-pipeline": "Post-close Reconcile SF",
-    # 2026-07-28: wired for FAILURE transitions only, via its own
-    # `alpha-engine-groom-sf-failure` rule (see deploy.sh §2c). Successes are
-    # reported by the SF's own NotifyCycleComplete roll-up, which names each
-    # lane's terminal state — strictly more informative than this generic
-    # notifier could be. Without this entry the label falls back to the raw
-    # state-machine name, which is legible but not consistent with the others.
-    "alpha-engine-groom-dispatch": "Backlog Groom Dispatch SF",
 }
 
 _PREFLIGHT_LABEL_OVERRIDE: dict[str, str] = {
@@ -127,26 +111,8 @@ _VACUOUS_EMOJI = "\U0001f6d1"  # 🛑
 
 _SKIPPED_EMOJI = "⏭️"
 
-# Every severity this notifier can emit is exempt from the fleet-shared daily
-# alert budget. Justified by the producer being BOUNDED, not by the traffic
-# being important: this Lambda mirrors the lifecycle of a fixed set of state
-# machines, so its event count per day is bounded by SF transitions and it
-# cannot storm. Repeats of one signature are still suppressed by signature
-# dedup + `dedup_cooldown_minutes: 1440`. See the ruling note in `handler`.
-_RATE_LIMIT_EXEMPT_SEVERITIES: tuple[str, ...] = ("critical", "error", "warning", "info")
-
 _CAUSE_MAX_CHARS = 280
 _TERMINAL_STATUSES = frozenset({"SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED"})
-
-
-def build_flow_doctor_config_for_tests() -> dict:
-    """Expose config builder for fleet wiring contract tests."""
-    return build_flow_doctor_config(
-        _FLOW_NAME,
-        _DAY_MESSAGE_TOPICS,
-        db_basename=_DB_BASENAME,
-        rate_limit_exempt_severities=_RATE_LIMIT_EXEMPT_SEVERITIES,
-    )
 
 
 def _severity_for_status(status: str) -> str:
@@ -572,8 +538,8 @@ _REPO_SHORT = {"alpha-engine-config": "aec", "nousergon-data": "data", "nous-erg
 def terminal_resolution_line(sm_name: str, status: str) -> str | None:
     """``Resolution: <issue> <plan>`` for a terminal alert, or None.
 
-    alpha-engine-config-I13257: flow-doctor >= 0.19.7 moves a sender's own
-    ``Resolution:`` line into the footer in place of "none tracked yet". The
+    alpha-engine-config-I13257: krepis.alerts.publish keeps a sender's own
+    ``Resolution:`` line in place of its default "none tracked yet". The
     key is ``terminal:<state machine>:<status>``, matched (fnmatch, first wins)
     against the same registry the weekly report reads: the S3 overlay the
     nightly sweep keeps current, then the bundled seed. No match, no line: the
@@ -605,9 +571,8 @@ _DAY_CLOSERS: frozenset[str] = frozenset({
     "ne-postclose-reconcile-pipeline",
     "ne-weekly-freshness-pipeline",
 })
-#: The pipelines a day's message counts. The groom dispatch SF is backlog
-#: plumbing, not a pipeline Brian reads about.
-_DAY_PIPELINES: tuple[str, ...] = tuple(n for n in _SF_LABELS if n != "alpha-engine-groom-dispatch")
+#: The pipelines a day's message counts.
+_DAY_PIPELINES: tuple[str, ...] = tuple(_SF_LABELS)
 _DAY_WINDOW_S = 20 * 3600
 # Bound on list_executions pages walked per pipeline for the day message (100
 # runs a page). Exhausting it inside the window reads UNREADABLE, never absent.
@@ -615,11 +580,9 @@ _DAY_LIST_MAX_PAGES = 5
 _PIPELINES_URL = "https://console.nousergon.ai/component"
 
 
-#: Shared flow-doctor DynamoDB table (``build_flow_doctor_config``'s store),
-#: which this role can already PutItem/GetItem. The two record kinds below use
-#: their own ``pk`` prefix and carry none of flow-doctor's index attributes
-#: (``flow_name`` / ``action_type`` / ``error_signature`` / ``entity``), so no
-#: flow-doctor query or scan ever sees them.
+#: The DynamoDB table the retired flow-doctor shared; this notifier's two
+#: record kinds below use their own ``pk`` prefix. The table outlives
+#: flow-doctor only for this ledger: it must move before the table is deleted.
 _LEDGER_TABLE = "flow-doctor-store"
 _LEDGER_TTL_S = 14 * 86400
 
@@ -854,12 +817,13 @@ def _record(text: str, *, silent: bool, severity: str, dedup_key: str) -> bool:
 
     return emit_alert_event(
         origin="sf-telegram-notifier", body=text, severity_raw=severity,
-        source="flow-doctor:sf-telegram-notifier", dedup_key=dedup_key,
+        source=_ALERT_SOURCE, dedup_key=dedup_key,
         disable_notification=silent, delivery_tier="tracked-only",
         alert_class="sf_completion_telegram",
     )
 
 
+@monitor_handler
 def handler(event: dict[str, object], context: object) -> dict[str, object]:  # noqa: ARG001
     """Record every run; send the chat ONE message a day (§7.2b)."""
     result = _record_run(event)
@@ -911,23 +875,21 @@ def _send_day_message(detail: dict[str, object], *, closer_concern: str | None =
             concerns={execution_arn: closer_concern} if execution_arn and closer_concern else None,
         )
         failed = any(st != "SUCCEEDED" for _, st in outcomes)
-        sent = notify_via_flow_doctor(
+        published = alerts.publish(
             day_message(run_date, outcomes),
-            silent=False,
             severity="warning" if failed else "info",
+            source=_ALERT_SOURCE,
+            sns=False,
+            # Pushed whatever the outcome: a once-a-day result that is not
+            # seen reads exactly like a day that never ran.
+            silent=False,
             dedup_key=f"{_FLOW_NAME}:day:{day_key}",
-            flow_name=_FLOW_NAME,
-            topics=_DAY_MESSAGE_TOPICS,
-            db_basename=_DB_BASENAME,
-            # Out of the shared daily budget, and guaranteed to land: a once-a-day
-            # result that is suppressed reads exactly like a day that never ran
-            # (Brian's 2026-08-17 ruling, carried over).
-            rate_limit_exempt_severities=_RATE_LIMIT_EXEMPT_SEVERITIES,
-            guaranteed_topic=FleetTelegramTopic.PIPELINE,
-            context={"state_machine": sm_name, "execution": exec_name, "day": run_date},
-            # Matches playbooks.yaml's registered `sf_completion_telegram` class.
-            source="flow-doctor:sf-telegram-notifier",
+            dedup_window_min=1440,
+            chat_cooldown="key",
+            alert_class="sf_completion_telegram",
+            raise_on_total_failure=False,  # an unsent day releases its claim below
         )
+        sent = published.telegram.ok and not published.dedup_skipped
     finally:
         if not sent:
             _release_day(day_key, now_s=now.timestamp())

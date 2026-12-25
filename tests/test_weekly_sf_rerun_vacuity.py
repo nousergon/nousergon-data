@@ -37,7 +37,7 @@ SCRIPT = REPO_ROOT / "scripts" / "weekly_sf_rerun.py"
 FIXTURES = Path(__file__).parent / "fixtures" / "weekly_sf_rerun"
 SF_PATH = REPO_ROOT / "infrastructure" / "step_function.json"
 WEEKLY_ARN = (
-    "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline"
+    "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline"
 )
 
 #: The two captured recovery inputs. Both terminated SUCCEEDED having produced

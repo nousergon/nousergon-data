@@ -73,14 +73,16 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 REPO_ROOT = SCRIPT_DIR.parent.parent
 LAMBDAS_DIR = REPO_ROOT / "infrastructure" / "lambdas"
 
-# Fallback defaults mirrored from each deploy.sh's own
-# `REGION="${AWS_REGION:-us-east-1}"` / `ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"`
-# lines — used ONLY to resolve the `${REGION}`/`${ACCOUNT_ID}` placeholders
-# inside a script's EVENT_PATTERN heredoc so it can be parsed as JSON and
-# compared. The live rule lookup itself always uses the ambient AWS CLI
-# region/credentials, not these constants.
+sys.path.insert(0, str(REPO_ROOT))
+from infrastructure.aws_account import account_id  # noqa: E402 - needs REPO_ROOT on sys.path
+
+# Used ONLY to resolve the `${REGION}`/`${ACCOUNT_ID}` placeholders inside a
+# script's EVENT_PATTERN heredoc so it can be parsed as JSON and compared, the
+# way each deploy.sh resolves them (REGION defaults to us-east-1; ACCOUNT_ID
+# comes from resolve_account_id). The account is the caller's own, from
+# infrastructure/aws_account.py, so this public file names none. The live rule
+# lookup itself always uses the ambient AWS CLI region/credentials.
 DEFAULT_REGION = "us-east-1"
-DEFAULT_ACCOUNT_ID = "711398986525"
 
 _EVENT_PATTERN_RE = re.compile(
     r"EVENT_PATTERN=\$\(cat <<EOF\n(.*?)\nEOF\n\)", re.DOTALL
@@ -124,7 +126,7 @@ def _discover_codified_rules() -> list[JsonDict]:
         rule_name = rule_match.group(1)
 
         resolved = pattern_src.replace("${REGION}", DEFAULT_REGION).replace(
-            "${ACCOUNT_ID}", DEFAULT_ACCOUNT_ID
+            "${ACCOUNT_ID}", account_id()
         )
         try:
             expected_pattern: object = json.loads(resolved)

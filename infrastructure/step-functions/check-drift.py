@@ -32,14 +32,7 @@ not a hypothetical one):
     CloudFormation (script-managed); their `EOD_LOGGING_CONFIG` /
     `EOD_RECONCILE_LOGGING_CONFIG` literals there are the source of truth,
     passed explicitly on every `update-state-machine` / `create-state-machine`
-    call. The backlog-groom SF (`alpha-engine-groom-dispatch`) is also
-    script-managed and, as of config#2748-adjacent (2026-07-16), likewise
-    passes an explicit `GROOM_LOGGING_CONFIG` (ERROR level, a dedicated log
-    group) on every update — enabled live to aid active groom-driver incident
-    debugging, then codified here so deploys stop drifting from it. If groom's
-    `update_or_create` call ever omits the logging arg again without a
-    matching source update, this guard flags it as drift rather than
-    silently trusting either state.
+    call.
 
 This script parses both files (regex-based textual extraction — CFN's
 `!Ref`/`!GetAtt`/`!Sub` intrinsics aren't valid YAML for a stock loader, and
@@ -86,10 +79,12 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 CFN_TEMPLATE = REPO_ROOT / "infrastructure" / "cloudformation" / "alpha-engine-orchestration.yaml"
 DEPLOY_INFRA_SH = REPO_ROOT / "infrastructure" / "deploy-infrastructure.sh"
 
-# Fallback defaults used only to build the ARN this script queries AWS with
-# (mirrors infrastructure/eventbridge/check-drift.py's same constants).
+sys.path.insert(0, str(REPO_ROOT))
+from infrastructure.aws_account import account_id  # noqa: E402 - needs REPO_ROOT on sys.path
+
+# Used only to build the ARN this script queries AWS with. The account is the
+# caller's own (infrastructure/aws_account.py), so this public file names none.
 DEFAULT_REGION = "us-east-1"
-DEFAULT_ACCOUNT_ID = "711398986525"
 
 _TOP_LEVEL_KEY_RE = re.compile(r"^  ([A-Za-z0-9]+):\s*$", re.MULTILINE)
 
@@ -190,7 +185,7 @@ def _discover_expected_from_cfn() -> list[dict]:
 
 def _discover_expected_from_deploy_script() -> list[dict]:
     """Extract expected LoggingConfiguration for the script-managed SFs
-    (EOD + EOD reconcile = explicit logging config; groom = explicit too)."""
+    (EOD + EOD reconcile = explicit logging config)."""
     if not DEPLOY_INFRA_SH.is_file():
         return [{
             "sf_name": "<deploy-infrastructure-sh-missing>",
@@ -255,72 +250,6 @@ def _discover_expected_from_deploy_script() -> list[dict]:
                 ),
             })
 
-    # --- Groom: explicit LoggingConfiguration (config#2748-adjacent, 2026-07-16) ---
-    # ERROR-level logging was enabled live to aid active groom-driver incident
-    # debugging, then codified here mirroring EOD's pattern (log group created
-    # idempotently by deploy-infrastructure.sh, level/includeExecutionData
-    # parsed from the literal JSON, log group name from its own literal).
-    groom_arn_match = re.search(
-        r'GROOM_ARN="arn:aws:states:\$REGION:\$\{ACCOUNT_ID\}:stateMachine:([\w-]+)"',
-        text,
-    )
-    groom_log_group_match = re.search(r'GROOM_LOG_GROUP_NAME="([^"]+)"', text)
-    groom_config_match = re.search(r"GROOM_LOGGING_CONFIG='(\{.*?\})'", text)
-
-    if groom_arn_match and groom_log_group_match and groom_config_match:
-        groom_name = groom_arn_match.group(1)
-        groom_log_group_name = groom_log_group_match.group(1)
-        level_match = re.search(r'"level":"([^"]+)"', groom_config_match.group(1))
-        include_match = re.search(
-            r'"includeExecutionData":(true|false)', groom_config_match.group(1)
-        )
-        if level_match and include_match:
-            results.append({
-                "sf_name": groom_name,
-                "source_file": DEPLOY_INFRA_SH,
-                "expected_level": level_match.group(1),
-                "expected_include_execution_data": include_match.group(1) == "true",
-                "expected_log_group_name": groom_log_group_name,
-            })
-        else:
-            results.append({
-                "sf_name": groom_name,
-                "source_file": DEPLOY_INFRA_SH,
-                "error": (
-                    f"GROOM_LOGGING_CONFIG in {DEPLOY_INFRA_SH.name} didn't "
-                    f"parse as expected (level/includeExecutionData)"
-                ),
-            })
-    elif groom_arn_match:
-        # Logging-arg literals not found — either genuinely reverted to
-        # no-logging, or the deploy plumbing changed shape. Distinguish via
-        # the actual update_or_create call rather than guessing.
-        groom_call_match = re.search(
-            r'update_or_create\s+"\$GROOM_ARN"\s+"\$GROOM_STAMPED"\s+"[\w-]+"\s+"[^"]+"\s*(".*")?\s*$',
-            text,
-            re.MULTILINE,
-        )
-        has_logging_arg = bool(groom_call_match and groom_call_match.group(1))
-        if has_logging_arg:
-            results.append({
-                "sf_name": groom_arn_match.group(1),
-                "source_file": DEPLOY_INFRA_SH,
-                "error": (
-                    f"groom SF's update_or_create call in "
-                    f"{DEPLOY_INFRA_SH.name} passes a logging arg but "
-                    f"GROOM_LOG_GROUP_NAME/GROOM_LOGGING_CONFIG literals "
-                    f"weren't found — update this parser to match"
-                ),
-            })
-        else:
-            results.append({
-                "sf_name": groom_arn_match.group(1),
-                "source_file": DEPLOY_INFRA_SH,
-                "expected_level": "OFF",
-                "expected_include_execution_data": None,
-                "expected_log_group_name": None,
-            })
-
     return results
 
 
@@ -328,7 +257,7 @@ def _discover_expected_logging_configs() -> list[dict]:
     return _discover_expected_from_cfn() + _discover_expected_from_deploy_script()
 
 
-def _aws_stepfunctions(*args: str, allow_missing: bool = False):
+def _aws_stepfunctions(*args: str, allow_missing: bool = False) -> dict[str, dict[str, object]] | None:
     result = subprocess.run(
         ["aws", "stepfunctions", *args, "--output", "json"],
         capture_output=True,
@@ -356,7 +285,7 @@ def _live_log_group_name(logging_config: dict) -> str | None:
     arn = destinations[0].get("cloudWatchLogsLogGroup", {}).get("logGroupArn", "")
     # arn:aws:logs:<region>:<account>:log-group:<name>:* — pull just <name>,
     # so this comparison is immune to region/account differences between
-    # this script's DEFAULT_REGION/DEFAULT_ACCOUNT_ID and the live account.
+    # this script's DEFAULT_REGION and the live log group's.
     m = re.search(r"log-group:(.+?):(\*|\d+)?$", arn)
     return m.group(1) if m else arn or None
 
@@ -369,7 +298,7 @@ def _check_sf(entry: dict) -> list[str]:
 
     source_rel = entry["source_file"].relative_to(REPO_ROOT)
     arn = (
-        f"arn:aws:states:{DEFAULT_REGION}:{DEFAULT_ACCOUNT_ID}:"
+        f"arn:aws:states:{DEFAULT_REGION}:{account_id()}:"
         f"stateMachine:{sf_name}"
     )
 

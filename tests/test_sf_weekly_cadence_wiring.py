@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 _INFRA = Path(__file__).resolve().parent.parent / "infrastructure"
-_ALERTS_TOPIC_ARN = "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts"
+_ALERTS_TOPIC_ARN = "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts"
 _SSM_PARAM_NAME = "/alpha-engine/weekly-sf/exercise-cadence"
 
 

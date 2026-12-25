@@ -34,8 +34,7 @@
 # Intended to run on the Saturday Step Function via SSM on the always-on
 # EC2 instance. `set -euo pipefail` plus no `|| echo "non-fatal"`
 # swallowers means any ingestion failure aborts the script with a
-# non-zero exit, surfaces in SSM logs, fails the Step Function, and
-# fires flow-doctor.
+# non-zero exit, surfaces in SSM logs and fails the Step Function.
 #
 # Usage:
 #   bash rag/pipelines/run_weekly_ingestion.sh                 # full run

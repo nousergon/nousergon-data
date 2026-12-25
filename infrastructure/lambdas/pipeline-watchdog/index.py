@@ -10,9 +10,7 @@ of the 3 Step Functions, checks whether at least one execution started in
 the expected window. If a check fails, publishes an alert via
 ``nousergon_lib.alerts.publish`` to a DISTINCT SNS topic
 (``alpha-engine-watchdog-alerts``, NOT the existing ``alpha-engine-alerts``
-topic) and routes Telegram through flow-doctor forum topics
-(``PIPELINE_OBSERVER_TELEGRAM_TOPICS`` — config#1742 T2) — channel
-independence preserved per plan doc §3.5.
+topic) and to Telegram in the same call.
 
 **Per-SF watchdog semantics:**
 
@@ -160,8 +158,8 @@ early-warning once the median crosses ``WARN_TREND_TIME_PT``. Requires at
 least 3 of the 5 days present or the trend check is skipped (insufficient
 data), never fabricated from fewer points.
 
-No new SNS topic / Telegram channel — reuses ``WATCHDOG_SNS_TOPIC_ARN`` +
-``notify_via_flow_doctor`` exactly like the 3 existing checks, via a
+No new SNS topic / Telegram channel — reuses ``WATCHDOG_SNS_TOPIC_ARN``
+exactly like the 3 existing checks, via a
 shared ``_publish_watchdog_alert`` helper factored out of ``_check_sf``'s
 alert path (config#2412 PR — DRY, no behavior change to the 3 existing
 checks).
@@ -193,14 +191,12 @@ from nousergon_lib.trading_calendar import (
     next_trading_day,
     previous_trading_day,
 )
-from flow_doctor_telegram import notify_via_flow_doctor
-from nousergon_lib.flow_doctor_fleet import PIPELINE_OBSERVER_TELEGRAM_TOPICS
+from krepis.logging import monitor_handler, setup_logging
 
 # The weekly-SF silence deadman's slot derivation + classification
 # (alpha-engine-config#6738). ONE implementation, two entry points: the
 # operator CLI at ``scripts/weekly_sf_silence_deadman.py`` and this Lambda.
-# deploy.sh copies that file flat into the zip alongside index.py — the same
-# device already used for ``flow_doctor_telegram.py`` — so the scheduled check
+# deploy.sh copies that file flat into the zip alongside index.py, so the scheduled check
 # and the manual rerun can never diverge in what they consider a silent slot.
 # Its module-level imports are stdlib only (boto3 is imported inside its
 # ``main``), so this costs the Lambda no cold-start weight beyond the file.
@@ -229,41 +225,30 @@ except ModuleNotFoundError:  # in-repo layout (pytest, ci.yml glob runner)
     )
 
 
+# ERROR lines and an uncaught handler exception become alerts under the same
+# source as the watchdog's own alerts.
+setup_logging("pipeline-watchdog", alert_source="alpha-engine-pipeline-watchdog")
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
-_FLOW_NAME = "pipeline-watchdog"
-_DB_BASENAME = "flow_doctor_pipeline_watchdog"
-
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
+ACCOUNT_ID = ""
 
-SATURDAY_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-weekly-freshness-pipeline"
-)
-WEEKDAY_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-preopen-trading-pipeline"
-)
-EOD_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-trading-pipeline"
-)
+SATURDAY_SF_ARN = ""
+WEEKDAY_SF_ARN = ""
+EOD_SF_ARN = ""
 # The collector-dependent half of the post-close pipeline, split into its own
 # machine 2026-09-30 (alpha-engine-config-I11269 follow-up). Started by
 # alpha-engine-eod-backstop on ne-data-collection-eod's terminal event (~19:30-
 # 21:00 ET) or its 02:15 UTC reconcile backstop — both the same PT calendar day
 # as the trading day, so the PT-date bucketing below is exact for it too.
-RECONCILE_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-reconcile-pipeline"
-)
+RECONCILE_SF_ARN = ""
 
 # Watchdog-specific SNS topic — distinct from `alpha-engine-alerts` per
 # channel-independence requirement (§3.5). Audit subscribers (email,
 # pagerduty, anything operator wants) attach to THIS topic without
 # polluting the trade-decision alert channel.
-WATCHDOG_SNS_TOPIC_ARN = os.environ.get(
-    "WATCHDOG_SNS_TOPIC_ARN",
-    f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-watchdog-alerts",
-)
+WATCHDOG_SNS_TOPIC_ARN = ""
 
 # Per-SF expected-window seconds. Weekday cron fires at 12:45 UTC, which
 # is BEFORE the watchdog's 14:00 UTC cron firing, so a 24h calendar window
@@ -800,9 +785,8 @@ def _count_executions_in_window(
     )
 
 
-#: alpha-engine-config-I13257: flow-doctor >= 0.19.7 moves a sender's own
-#: ``Resolution:`` line into the Telegram footer in place of "none tracked
-#: yet". Message substring -> the tracked item that resolves it, first match
+#: alpha-engine-config-I13257: krepis.alerts.publish keeps a sender's own
+#: ``Resolution:`` line in place of its default "none tracked yet". Message substring -> the tracked item that resolves it, first match
 #: wins; no match leaves the default. Only durable arcs belong here, never a
 #: one-day incident (the nightly sweep files those).
 ALERT_RESOLUTIONS = (
@@ -843,38 +827,22 @@ def _publish_watchdog_alert(
         severity=severity,
         source="alpha-engine-pipeline-watchdog",
         sns=True,
-        telegram=False,
+        telegram=True,
         sns_topic_arn=WATCHDOG_SNS_TOPIC_ARN,
         dedup_key=dedup_key,
         dedup_window_min=dedup_window_min,
+        chat_cooldown="key",
     )
-    # Only an explicit True from publish() suppresses Telegram: a missing or
-    # malformed verdict must still page rather than silence the channel.
     dedup_skipped = getattr(cast(object, result), "dedup_skipped", False) is True
-    telegram_ok = False
-    if not dedup_skipped:
-        telegram_ok = notify_via_flow_doctor(
-            message,
-            silent=False,
-            severity=severity,
-            dedup_key=dedup_key,
-            flow_name=_FLOW_NAME,
-            topics=PIPELINE_OBSERVER_TELEGRAM_TOPICS,
-            db_basename=_DB_BASENAME,
-            context=context,  # pyright: ignore[reportUnknownArgumentType]
-            # Must match the SNS/bus alerts.publish() source= above exactly —
-            # both paths alert on the same event, and the registered
-            # `pipeline_watchdog_stuck_sf` class in playbooks.yaml keys on this
-            # string (config-I3513).
-            source="alpha-engine-pipeline-watchdog",
-        )
+    telegram_ok = getattr(getattr(cast(object, result), "telegram", None), "ok", False) is True
     logger.warning(
-        "watchdog ALERT: severity=%s dedup_key=%s sns_ok=%s telegram_ok=%s dedup_skipped=%s",
+        "watchdog ALERT: severity=%s dedup_key=%s sns_ok=%s telegram_ok=%s dedup_skipped=%s context=%s",
         severity,
         dedup_key,
         result.sns.ok,
         telegram_ok,
         dedup_skipped,
+        context,  # pyright: ignore[reportUnknownArgumentType]
     )
     return (
         f"sns_ok={result.sns.ok} telegram_ok={telegram_ok} "
@@ -1363,12 +1331,44 @@ MARKER_BUCKET = os.environ.get("COMPLETION_MARKER_BUCKET", "alpha-engine-researc
 # execution count comes from ``_weekly_real_statuses_for_day`` instead of
 # the generic ``_statuses_for_day`` — see ``_check_failed_day``'s
 # ``cadence`` branch.
-_FAILED_DAY_PIPELINES = (
-    ("Weekday SF", WEEKDAY_SF_ARN, "ne-preopen-trading-pipeline", "trading_day"),
-    ("EOD SF", EOD_SF_ARN, "ne-postclose-trading-pipeline", "trading_day"),
-    ("EOD reconcile SF", RECONCILE_SF_ARN, "ne-postclose-reconcile-pipeline", "trading_day"),
-    ("Weekly SF", SATURDAY_SF_ARN, "ne-weekly-freshness-pipeline", "weekly"),
-)
+_FAILED_DAY_PIPELINES = ()
+
+
+def _bind_account(account: str) -> None:
+    """Build every account-bearing ARN above on ``account``.
+
+    Called at import with the ``ACCOUNT_ID`` variable (empty when the deploy sets none),
+    and again by the handler with the account in this function's own ARN
+    (``_context_account``): this public repository commits no account id
+    (nousergon/strategy#221). The ``*_ARN`` overrides from the environment
+    still win where a statement reads one. Rebinding these names is the
+    point, hence the reportConstantRedefinition ignores.
+    """
+    global ACCOUNT_ID, SATURDAY_SF_ARN, WEEKDAY_SF_ARN, EOD_SF_ARN, RECONCILE_SF_ARN, WATCHDOG_SNS_TOPIC_ARN, _FAILED_DAY_PIPELINES
+    ACCOUNT_ID = account  # pyright: ignore[reportConstantRedefinition]
+    SATURDAY_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-weekly-freshness-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    WEEKDAY_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-preopen-trading-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    EOD_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-trading-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    RECONCILE_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-reconcile-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    WATCHDOG_SNS_TOPIC_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "WATCHDOG_SNS_TOPIC_ARN",
+        f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-watchdog-alerts",
+    )
+    _FAILED_DAY_PIPELINES = (  # pyright: ignore[reportConstantRedefinition]
+        ("Weekday SF", WEEKDAY_SF_ARN, "ne-preopen-trading-pipeline", "trading_day"),
+        ("EOD SF", EOD_SF_ARN, "ne-postclose-trading-pipeline", "trading_day"),
+        ("EOD reconcile SF", RECONCILE_SF_ARN, "ne-postclose-reconcile-pipeline", "trading_day"),
+        ("Weekly SF", SATURDAY_SF_ARN, "ne-weekly-freshness-pipeline", "weekly"),
+    )
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account(os.environ.get("ACCOUNT_ID", ""))
 
 
 @dataclass(frozen=True)
@@ -1553,7 +1553,9 @@ def _weekly_real_statuses_for_day(client: object, target_date: date) -> "dict[st
        run_date being carried.
     """
     since_anchor = target_date + timedelta(days=2)
-    records = fetch_execution_records(client, window_days=12, today=since_anchor)
+    records = fetch_execution_records(
+        client, window_days=12, today=since_anchor, sm_arn=SATURDAY_SF_ARN
+    )
     counts: "dict[str, int]" = {}
     for record in records:
         if record.role not in WEEKLY_CADENCE_ROLES:
@@ -2049,7 +2051,8 @@ def _check_weekly_silence(
         # The check reports UNKNOWN, never OK — an unreadable declaration is
         # never rendered as "no silent slots".
         reason = f"{type(exc).__name__}: {exc}"
-        logger.error(
+        # WARNING, not ERROR: the watchdog alert below is this failure's one alert.
+        logger.warning(
             "weekly-silence deadman DEGRADED: cannot read %s — %s",
             CADENCE_SSM_PARAM, reason,
         )
@@ -2082,7 +2085,7 @@ def _check_weekly_silence(
     # fetch window and the slot window can never be measured from different
     # instants (the deadman CLI keeps its own _today() default).
     executions = fetch_execution_records(
-        client, SILENCE_WINDOW_DAYS, today=now_utc.date()
+        client, SILENCE_WINDOW_DAYS, today=now_utc.date(), sm_arn=SATURDAY_SF_ARN
     )
     slots = compute_expected_slots(
         evaluation_date,
@@ -2165,11 +2168,14 @@ def _check_weekly_silence(
     )
 
 
-def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
+@monitor_handler
+def handler(event: dict, context: object) -> dict[str, object]:
     """EventBridge cron handler. Runs the 3 per-SF liveness checks, the
     preopen schedule-buffer canary, and the 2 prior-day failed-run checks,
     and returns a structured summary the Lambda console / CW logs can read
     at a glance."""
+    if account := _context_account(context):
+        _bind_account(account)
     now_utc = datetime.now(timezone.utc)
     is_trading_today = _is_trading_day_now(now_utc)
     is_sunday = now_utc.weekday() == 6  # Mon=0..Sun=6

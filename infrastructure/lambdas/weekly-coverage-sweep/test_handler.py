@@ -554,11 +554,11 @@ def test_the_alarm_this_feeds_is_the_one_the_ops_tree_declares():
 # ── C30: a rehearsal never publishes (alpha-engine-config-I12351) ─────────────
 
 _REHEARSAL_ARN = (
-    "arn:aws:states:us-east-1:711398986525:execution:"
+    "arn:aws:states:us-east-1:123456789012:execution:"
     "ne-weekly-freshness-pipeline:rehearsal-2026-10-16-2"
 )
 _PRODUCTION_ARN = (
-    "arn:aws:states:us-east-1:711398986525:execution:"
+    "arn:aws:states:us-east-1:123456789012:execution:"
     "ne-weekly-freshness-pipeline:eb30d967-fa2f-fbce-4264-24e54b54c5fb"
 )
 

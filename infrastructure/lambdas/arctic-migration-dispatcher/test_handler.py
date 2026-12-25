@@ -51,6 +51,14 @@ def _install_stubs(launch_impl, boto_clients):
     ec2_spot_mod.SpotQuotaExceededError = _SpotQuotaExceededError
     ec2_spot_mod.launch = launch_impl
     sys.modules["nousergon_lib.ec2_spot"] = ec2_spot_mod
+    # nousergon-lib >= v0.124.344's spot_dispatch imports krepis.ec2_spot itself
+    # (not the nousergon_lib.ec2_spot shim), so the stub stands in under that
+    # name too: in sys.modules and as the krepis package attribute, which
+    # `import krepis.ec2_spot as _ec2_spot` reads first.
+    sys.modules["krepis.ec2_spot"] = ec2_spot_mod
+    import krepis  # noqa: PLC0415
+
+    krepis.ec2_spot = ec2_spot_mod
 
     # boto3 stub: maps service name -> client for ec2, ssm, scheduler, s3
     boto3_mod = types.ModuleType("boto3")
@@ -88,7 +96,7 @@ class _FakeScheduler:
             raise _Conflict()
         self._existing.add(name)
         self.created.append(kw)
-        return {"ScheduleArn": f"arn:aws:scheduler:us-east-1:711398986525:schedule/default/{name}"}
+        return {"ScheduleArn": f"arn:aws:scheduler:us-east-1:123456789012:schedule/default/{name}"}
 
 
 # Exception type shared between _FakeS3.exceptions.NoSuchKey and the stub's
@@ -119,7 +127,7 @@ class _FakeContext:
     ``invoked_function_arn`` for the defer schedule's self-target + account-
     derived scheduler role ARN."""
     invoked_function_arn = (
-        "arn:aws:lambda:us-east-1:711398986525:function:"
+        "arn:aws:lambda:us-east-1:123456789012:function:"
         "alpha-engine-arctic-migration-dispatcher"
     )
 

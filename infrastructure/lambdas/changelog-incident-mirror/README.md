@@ -1,6 +1,6 @@
 # `changelog-incident-mirror` Lambda
 
-Subscribed to `arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts`.
+Subscribed to `arn:aws:sns:us-east-1:<account-id>:alpha-engine-alerts`.
 For every SNS message, writes one structured incident entry to:
 
   `s3://alpha-engine-research/changelog/entries/{YYYY-MM-DD}/{event_id}.json`
@@ -109,16 +109,16 @@ aws lambda create-function \
   --runtime python3.12 \
   --architectures arm64 \
   --handler index.handler \
-  --role "arn:aws:iam::711398986525:role/alpha-engine-changelog-incident-mirror" \
+  --role "arn:aws:iam::<account-id>:role/alpha-engine-changelog-incident-mirror" \
   --timeout 30 --memory-size 256 \
   --environment "Variables={CHANGELOG_BUCKET=alpha-engine-research,CHANGELOG_PREFIX=changelog/incidents,CHANGELOG_STRUCTURED_PREFIX=changelog/entries}" \
   --zip-file fileb:///tmp/fn.zip
 
 # 3. Subscribe to SNS topic
 aws sns subscribe \
-  --topic-arn arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts \
+  --topic-arn arn:aws:sns:us-east-1:<account-id>:alpha-engine-alerts \
   --protocol lambda \
-  --notification-endpoint arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-changelog-incident-mirror
+  --notification-endpoint arn:aws:lambda:us-east-1:<account-id>:function:alpha-engine-changelog-incident-mirror
 
 # 4. Allow SNS to invoke the function
 aws lambda add-permission \
@@ -126,7 +126,7 @@ aws lambda add-permission \
   --statement-id sns-alerts-invoke \
   --action lambda:InvokeFunction \
   --principal sns.amazonaws.com \
-  --source-arn arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts
+  --source-arn arn:aws:sns:us-east-1:<account-id>:alpha-engine-alerts
 ```
 
 ### Verify
@@ -134,7 +134,7 @@ aws lambda add-permission \
 ```bash
 # Publish a test message
 aws sns publish \
-  --topic-arn arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts \
+  --topic-arn arn:aws:sns:us-east-1:<account-id>:alpha-engine-alerts \
   --subject "Smoke test" --message "Verify mirror works"
 
 # Check the entry landed
@@ -146,8 +146,8 @@ aws s3 ls s3://alpha-engine-research/changelog/entries/$(date -u +%Y-%m-%d)/ --r
 ```bash
 # Find subscription ARN
 SUB_ARN=$(aws sns list-subscriptions-by-topic \
-  --topic-arn arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts \
-  --query "Subscriptions[?Endpoint=='arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-changelog-incident-mirror'].SubscriptionArn | [0]" \
+  --topic-arn arn:aws:sns:us-east-1:<account-id>:alpha-engine-alerts \
+  --query "Subscriptions[?Endpoint=='arn:aws:lambda:us-east-1:<account-id>:function:alpha-engine-changelog-incident-mirror'].SubscriptionArn | [0]" \
   --output text)
 
 aws sns unsubscribe --subscription-arn "$SUB_ARN"

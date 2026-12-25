@@ -32,8 +32,7 @@
 # UNKNOWN, never healthy; infrastructure/iam/check-drift.py is the second,
 # automatic detector for the same gap.
 # Alerts fire via nousergon_lib.alerts.publish to a DISTINCT SNS topic
-# (alpha-engine-watchdog-alerts) + flow-doctor forum topics for Telegram
-# (config#1742 T2) — channel independence preserved per plan doc §3.5.
+# (alpha-engine-watchdog-alerts) and to Telegram in the same call.
 #
 # Managed outside CloudFormation — same rationale as
 # sf-telegram-notifier / eod-success-friday-shell-trigger /
@@ -63,7 +62,9 @@ POLICY_NAME="alpha-engine-pipeline-watchdog-policy"
 RULE_NAME="alpha-engine-pipeline-watchdog-daily"
 SNS_TOPIC_NAME="alpha-engine-watchdog-alerts"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # DRY_RUN honors an ambient env var (true/1/yes) as well as the --dry-run
 # flag below, so DRY_RUN=1/true from a caller's shell actually no-ops
@@ -131,9 +132,8 @@ echo "Installing deps into ${PKG} (Lambda-safe Docker pip)..."
 bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements.txt"
 
 cp "${SCRIPT_DIR}/index.py" "${PKG}/index.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 # The weekly-SF silence deadman's slot derivation (config#6738). Packaged flat,
-# same device as flow_doctor_telegram.py above, so index.py's silence check and
+# beside index.py, so index.py's silence check and
 # the operator CLI (scripts/weekly_sf_silence_deadman.py --live) share ONE
 # implementation of "which run-slots the declaration expects" instead of a
 # scheduled copy that can drift from the one an operator reruns by hand.
@@ -220,7 +220,7 @@ if $BOOTSTRAP; then
       --zip-file "fileb://${ZIP}" \
       --timeout 60 \
       --memory-size 256 \
-      --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1}' \
+      --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1}' \
       --region "${REGION}" \
       --query 'FunctionArn' --output text
   else
@@ -275,10 +275,10 @@ verify_code_deployed "${FUNCTION_NAME}" "${REGION}" "${ZIP}"
 
 echo "✓ Code deployed."
 
-echo "Updating Lambda environment (flow-doctor SSM hydration)..."
+echo "Updating Lambda environment..."
 run aws lambda update-function-configuration \
   --function-name "${FUNCTION_NAME}" \
-  --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1}' \
+  --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1}' \
   --region "${REGION}" \
   --query 'LastUpdateStatus' --output text
 if ! $DRY_RUN; then

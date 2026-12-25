@@ -4,7 +4,6 @@ RUNNING, preflight and every other terminal send nothing to the chat."""
 from __future__ import annotations
 
 import importlib.util
-import sys
 import types
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,26 +18,25 @@ ARN = "arn:aws:states:us-east-1:111111111111:stateMachine:"
 def mod(monkeypatch):
     sent: list[dict] = []
     emitted: list[dict] = []
-    fdt = types.ModuleType("flow_doctor_telegram")
-    fdt.build_flow_doctor_config = lambda *a, **k: {}
-    fdt.notify_via_flow_doctor = lambda text, **kw: sent.append({"text": text, **kw}) or True
-    fleet = types.ModuleType("nousergon_lib.flow_doctor_fleet")
-    fleet.FleetTelegramTopic = types.SimpleNamespace(PIPELINE="pipeline")
-    fleet.PIPELINE_OBSERVER_TELEGRAM_TOPICS = ()
-    nl = types.ModuleType("nousergon_lib")
-    fe = types.ModuleType("krepis.fleet_events")
-    fe.emit_alert_event = lambda **kw: emitted.append(kw) or True
-    kr = types.ModuleType("krepis")
-    for name, m in {"flow_doctor_telegram": fdt, "nousergon_lib": nl,
-                    "nousergon_lib.flow_doctor_fleet": fleet,
-                    "krepis": kr, "krepis.fleet_events": fe}.items():
-        monkeypatch.setitem(sys.modules, name, m)
+    import krepis.fleet_events
+    monkeypatch.setattr(krepis.fleet_events, "emit_alert_event",
+                        lambda **kw: emitted.append(kw) or True)
     monkeypatch.syspath_prepend(str(LAMBDA))
     monkeypatch.syspath_prepend(str(LAMBDA.parent))
     spec = importlib.util.spec_from_file_location("sf_notifier_under_test", LAMBDA / "index.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     m._sent, m._emitted = sent, emitted
+    # The day message goes out through krepis.alerts.publish; ``_sender``
+    # stands in for its Telegram leg (True = delivered).
+    m._sender = lambda text, **kw: sent.append({"text": text, **kw}) or True
+
+    def _publish(message, **kw):
+        ok = bool(m._sender(message, **kw))
+        return types.SimpleNamespace(telegram=types.SimpleNamespace(ok=ok),
+                                     dedup_skipped=False, any_ok=ok)
+
+    monkeypatch.setattr(m.alerts, "publish", _publish)
     m._describes = {}
     monkeypatch.setattr(m, "_describe_execution",
                         lambda arn: m._describes.get(arn, {"input": "{}"}))
@@ -257,7 +255,7 @@ def test_a_failed_send_can_be_retried_by_a_later_closer(mod, monkeypatch):
     monkeypatch.setattr(mod, "format_eod_artifact_lines", lambda st: [])
     _all_green(mod)
     attempts: list[str] = []
-    monkeypatch.setattr(mod, "notify_via_flow_doctor",
+    monkeypatch.setattr(mod, "_sender",
                         lambda text, **kw: attempts.append(text) or len(attempts) > 1)
     assert mod.handler(_event(_RECONCILE, "SUCCEEDED"), None)["day_message_sent"] is False
     assert mod.handler(_event(_RECONCILE, "SUCCEEDED"), None)["day_message_sent"] is True
@@ -275,7 +273,7 @@ def test_an_unreadable_claim_store_still_sends(mod, monkeypatch):
 
 def test_a_send_that_raises_releases_the_claim_so_a_retry_can_still_send(mod, monkeypatch):
     """HIGH: the claim was released only on a False return. A raise from
-    notify_event / send_raw left it claimed, and every later closer terminal
+    the send left it claimed, and every later closer terminal
     or Lambda retry was refused, so the day's message was lost for good."""
     _all_green(mod)
     attempts: list[str] = []
@@ -286,7 +284,7 @@ def test_a_send_that_raises_releases_the_claim_so_a_retry_can_still_send(mod, mo
             raise RuntimeError("telegram send_raw blew up")
         return True
 
-    monkeypatch.setattr(mod, "notify_via_flow_doctor", flaky)
+    monkeypatch.setattr(mod, "_sender", flaky)
     detail = _event(_RECONCILE, "SUCCEEDED")["detail"]
     with pytest.raises(RuntimeError, match="send_raw"):
         mod._send_day_message(detail)

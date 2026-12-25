@@ -103,6 +103,7 @@ from typing import Any, cast
 # as a namespace package with the repo root on sys.path).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+from infrastructure.aws_account import account_id  # noqa: E402
 from scripts.weekly_sf_rerun import (  # noqa: E402
     list_all_executions,
 )
@@ -114,9 +115,6 @@ JsonDict = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # boto3 respons
 logger = logging.getLogger(__name__)
 
 STATE_MACHINE_NAME = "ne-weekly-freshness-pipeline"
-DEFAULT_STATE_MACHINE_ARN = (
-    f"arn:aws:states:us-east-1:711398986525:stateMachine:{STATE_MACHINE_NAME}"
-)
 DEFAULT_BUCKET = "alpha-engine-research"
 COMPLETION_PREFIX = f"_sf_completion/{STATE_MACHINE_NAME}/"
 COMPLETION_MARKER_RE = re.compile(
@@ -354,13 +352,18 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     ap.add_argument("--run-date", default=None, help="target run_date YYYY-MM-DD (default: latest _sf_completion marker)")
-    ap.add_argument("--state-machine-arn", default=DEFAULT_STATE_MACHINE_ARN)
+    ap.add_argument("--state-machine-arn", default=None, help="default: the weekly SF in the caller's own account")
     ap.add_argument("--bucket", default=DEFAULT_BUCKET)
     ap.add_argument("--region", default="us-east-1")
     ap.add_argument("--scan-cap", type=int, default=300, help="max executions to classify while scanning for the target run_date")
     ap.add_argument("--no-write", action="store_true", help="print the metric only; do not PUT it to S3")
     ap.add_argument("--no-alert", action="store_true", help="diagnostic mode: never publish an alert even if recovery_actions>1")
     args = ap.parse_args(argv)
+    # The caller's own account (infrastructure/aws_account.py): this public
+    # repository commits none (nousergon/strategy#221).
+    state_machine_arn: str = args.state_machine_arn or (
+        f"arn:aws:states:{args.region}:{account_id()}:stateMachine:{STATE_MACHINE_NAME}"
+    )
 
     import boto3  # deferred so the pure functions above stay import-light for tests
 
@@ -369,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run_date = args.run_date or resolve_latest_run_date(s3, args.bucket)
 
-    records = gather_records(sf, args.state_machine_arn, run_date, scan_cap=args.scan_cap)
+    records = gather_records(sf, state_machine_arn, run_date, scan_cap=args.scan_cap)
     counted = [r for r in records if r.classification == "counted"]
 
     if not counted:

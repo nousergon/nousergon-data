@@ -18,7 +18,6 @@ REPO=/home/ec2-user/alpha-engine-data
 CONFIG_REPO=/home/ec2-user/alpha-engine-config
 LOG=/home/ec2-user/daily-news.log   # user-writable (service runs as ec2-user)
 
-export FLOW_DOCTOR_ENABLED=1
 export ALPHA_ENGINE_DEPLOYED=1
 
 cd "$REPO"

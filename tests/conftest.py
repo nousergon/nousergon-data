@@ -155,6 +155,30 @@ def _isolate_secrets_from_ssm(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _placeholder_aws_account(monkeypatch):
+    """Every account-bearing ARN a test builds uses the placeholder account.
+
+    The resolvers (``infrastructure.aws_account.account_id`` and
+    ``sf_preflight._account``) read ``ACCOUNT_ID`` first and fall back to sts,
+    which in CI has no credentials and on a laptop answers with the real
+    account. Their caches are cleared on both sides so no answer outlives a test.
+    """
+    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
+
+    def _clear() -> None:
+        from infrastructure.aws_account import account_id
+
+        account_id.cache_clear()
+        sf_preflight = sys.modules.get("sf_preflight")
+        if sf_preflight is not None:
+            sf_preflight._account.cache_clear()
+
+    _clear()
+    yield
+    _clear()
+
+
+@pytest.fixture(autouse=True)
 def _botocore_dispatch_is_restored():
     """Fail the test that leaves ``BaseClient._make_api_call`` replaced.
 
