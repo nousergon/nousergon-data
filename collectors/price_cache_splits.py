@@ -151,6 +151,8 @@ class SplitRestater:
         self.restated: dict[str, list[str]] = {}
         self.unverified: dict[str, dict[str, str]] = {}
         self.checked = 0
+        # Whole-market, so reported only for a ticker this run refreshes.
+        self._conflicts: dict[str, dict[str, str]] = {}
 
     def _load(self) -> None:
         if self._loaded:
@@ -162,9 +164,23 @@ class SplitRestater:
             # The type only: a polygon error's text carries the request URL and its apiKey.
             self._scan_error = type(exc).__name__
             return
-        self._actions = [a for a in actions if getattr(a, "type", "split") == "split"]
-        for action in self._actions:
-            self._by_ticker.setdefault(_cache_ticker(action.ticker), []).extend([action])
+        # One action per (ticker, ex-date). An exact duplicate row would add the
+        # same event twice and compound the factor; two different ratios on one
+        # ex-date cannot both be right, so neither is applied (reported at ERROR).
+        by_key: dict[tuple[str, str], dict[str, CorporateAction]] = {}
+        for action in actions:
+            if getattr(action, "type", "split") != "split":
+                continue
+            key = (_cache_ticker(action.ticker), str(action.ex_date)[:10])
+            by_key.setdefault(key, {})[action.action_id] = action
+        for (ticker, ex), variants in sorted(by_key.items()):
+            if len(variants) > 1:
+                ratios = sorted(f"{a.split_from}:{a.split_to}" for a in variants.values())
+                self._conflicts.setdefault(ticker, {})[ex] = f"conflicting split ratios {ratios}"
+                continue
+            action = next(iter(variants.values()))
+            self._actions += [action]
+            self._by_ticker.setdefault(ticker, []).extend([action])
 
     def within(self, start: str, end: str) -> list[CorporateAction]:
         """The scan's splits with an ex-date in ``[start, end]``; raises when the scan failed."""
@@ -242,7 +258,10 @@ class SplitRestater:
     # ── restatement ──────────────────────────────────────────────────────
     def restate(self, ticker: str, frame: pd.DataFrame) -> pd.DataFrame:
         """``frame`` with every split it does not yet carry folded in."""
+        self._load()
         events: list[dict[str, object]] = []
+        for ex, why in self._conflicts.get(ticker, {}).items():
+            self.unverified.setdefault(ticker, {})[ex] = why
         for action in sorted(self.actions_for(ticker), key=lambda a: str(a.ex_date)):
             state, reason = self.verdict(ticker, frame, action)
             if state == NOT_SPANNED:

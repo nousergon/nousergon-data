@@ -822,12 +822,16 @@ def _fill_vwap_from_same_basis_delta(
 
 def _splits_past_cache_end(
     ticker: str, actions: list[ca.CorporateAction], cache: pd.DataFrame,
+    *, registry: ca.CorporateActionRegistry, run_id: str,
 ) -> list[ca.CorporateAction]:
     """The splits in ``actions`` that go ex after ``cache``'s last bar.
 
     Only those are restated by the weekly backfill: every cache row is still on
     the old basis for them. A split the cache spans is the price-cache
-    refresh's to carry (``collectors.price_cache_splits``), and is logged here.
+    refresh's to carry (``collectors.price_cache_splits``). It is marked applied
+    to the universe store, because the universe is rewritten from that cache:
+    without the marker the daily path, whose evidence gate cannot tell a near-1
+    split, would restate the rewritten series a second time.
     """
     last = _safe_last_date(cache.index)
     if last is None:
@@ -840,6 +844,14 @@ def _splits_past_cache_end(
             "are carried on the cache's basis, not restated again: %s",
             ticker, len(owned), cache_end, [a.action_id for a in owned],
         )
+    for action in owned:
+        try:
+            registry.mark_applied(action, _RESTATE_STORE, run_id=run_id)  # pyright: ignore[reportUnknownMemberType] - registry action parameter is untyped
+        except Exception as exc:  # noqa: BLE001 - a marker miss is logged; the write itself is unaffected
+            log.warning(
+                "%s: could not mark %s applied to %s (%s) — the daily path may "
+                "re-check it", ticker, action.action_id, _RESTATE_STORE, type(exc).__name__,
+            )
     return [a for a in actions if str(a.ex_date)[:10] > cache_end]
 
 
@@ -1064,7 +1076,7 @@ def _apply_daily_delta(
         # restated series (the daily snapshot loads the restated ArcticDB) is a
         # no-op rather than a double-apply.
         ticker_actions = actions_by_ticker.get(ticker)
-        if ticker_actions and not override_base:
+        if ticker_actions and not override_base and registry is not None:
             # The weekly backfill's base is the price cache, and the price-cache
             # refresh (collectors.price_cache_splits) puts every scanned split it
             # spans on the adjusted basis. Restating those rows again here would
@@ -1072,6 +1084,7 @@ def _apply_daily_delta(
             # evidence gate in ``ca.apply`` cannot tell.
             ticker_actions = _splits_past_cache_end(
                 ticker, cast("list[ca.CorporateAction]", ticker_actions), slim_df,
+                registry=registry, run_id=f"apply_daily_delta:{date_str}",
             )
         if ticker_actions:
             combined, applied = ca.apply(

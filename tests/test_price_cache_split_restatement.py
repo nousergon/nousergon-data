@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import io
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pandas as pd
 import pytest
@@ -168,6 +168,9 @@ def test_fresh_parquet_missing_a_stock_dividend_is_refetched():
 
 
 class _Registry:
+    def __init__(self) -> None:
+        self.marked: list[tuple[str, str]] = []
+
     def list_actions(self, types: list[str]) -> list:
         return [STOCK_DIVIDEND]
 
@@ -178,7 +181,7 @@ class _Registry:
         pass
 
     def mark_applied(self, action: CorporateAction, store: str, run_id: str | None = None) -> None:
-        raise AssertionError("the rebuild must not restate a cache that spans the ex-date")
+        self.marked += [(action.action_id, store)]
 
 
 def test_rebuild_carries_the_restated_cache_without_restating_it_again(monkeypatch):
@@ -197,11 +200,80 @@ def test_rebuild_carries_the_restated_cache_without_restating_it_again(monkeypat
         lambda *a, **k: {"CBSH": [{"date": pd.Timestamp("2026-12-04"), **delta.loc["CBSH"].to_dict()}]},
     )
 
+    registry = _Registry()
     out, split_tickers = _c._apply_daily_delta(
         None, "b", "2026-12-04", {"CBSH": cache.copy(), "PIN": pin},
-        registry=_Registry(), override_base=False,  # pyright: ignore[reportArgumentType] - minimal registry fake
+        registry=registry, override_base=False,  # pyright: ignore[reportArgumentType] - minimal registry fake
     )
     cbsh = out["CBSH"]["Close"]
     assert cbsh.loc["2026-11-30"] == pytest.approx(53.73 / 1.05)
     assert cbsh.loc["2026-12-04"] == 48.9
     assert "CBSH" not in split_tickers
+    # Marked applied to the universe, so the daily path cannot restate the
+    # rewritten series again (its near-1 evidence gate cannot tell).
+    assert registry.marked == [(STOCK_DIVIDEND.action_id, _c._RESTATE_STORE)]
+
+
+def test_duplicate_scan_rows_restate_once_and_conflicting_ratios_restate_none():
+    twin = CorporateAction.from_split("CBSH", EX, 1, 1.05)
+    out = _restater(STOCK_DIVIDEND, twin).restate("CBSH", _vendor_frame(adjusted=False))
+    assert out.loc["2026-11-30", "Close"] == pytest.approx(53.73 / 1.05)
+
+    clash = CorporateAction.from_split("CBSH", EX, 2, 1)
+    restater = _restater(STOCK_DIVIDEND, clash)
+    vendor = _vendor_frame(adjusted=False)
+    pd.testing.assert_frame_equal(restater.restate("CBSH", vendor), vendor)
+    assert "conflicting split ratios" in restater.unverified["CBSH"][EX]
+
+
+class _CarryS3:
+    """The stored cache parquet plus the persisted scans for the hole's neighbours."""
+
+    def __init__(self, cache: pd.DataFrame) -> None:
+        self.cache = cache
+        scan = {"complete": True, "splits": [
+            {"ticker": "CBSH", "execution_date": EX, "split_from": 1, "split_to": 1.05},
+        ], "dividends_ex": []}
+        self.scans = {"2026-11-30": {"complete": True, "splits": [], "dividends_ex": []}, EX: scan}
+
+    def get_object(self, Bucket: str, Key: str) -> dict:
+        import json
+
+        if Key.startswith("corporate_actions/scans/"):
+            day = Key.rsplit("/", 1)[1][:-5]
+            if day in self.scans:
+                return {"Body": io.BytesIO(json.dumps(self.scans[day]).encode())}
+        if Key == "cache/CBSH.parquet":
+            buf = io.BytesIO()
+            self.cache.to_parquet(buf)
+            return {"Body": io.BytesIO(buf.getvalue())}
+        raise KeyError(Key)
+
+
+def test_a_carried_forward_hole_beside_a_restated_split_is_stable_across_refreshes():
+    """CBSH 2026-11-30: the vendor omits the session, the hole filler carries it
+    from the (restated) cache, and the restater restates the frame. Before the
+    filler's volume followed the kind of change, the bar's volume grew 5% a run."""
+    from collectors.price_cache_holes import SessionHoleFiller
+
+    vendor_full = _vendor_frame(adjusted=False)
+    vendor_full["Volume"] = [1_000_000 + 1_000 * i for i in range(len(vendor_full))]
+    vendor = vendor_full.drop(pd.Timestamp("2026-11-30"))
+    s3 = _CarryS3(vendor_full)  # the first stored copy is the vendor's, unadjusted
+    published = []
+    for _ in range(3):
+        filler = SessionHoleFiller(
+            s3, "b", window_start=date(2026, 11, 24), expected_last=date(2026, 12, 3),
+            cache_keys=lambda t: ["cache/CBSH.parquet"],
+        )
+        filled = filler.fill("CBSH", vendor.copy())
+        assert filler.filled == {"CBSH": {date(2026, 11, 30): "cache"}}
+        s3.cache = _restater(STOCK_DIVIDEND).restate("CBSH", filled)
+        published += [s3.cache.loc["2026-11-30"]]
+    first, *later = published
+    assert first["Close"] == pytest.approx(53.73 / 1.05)
+    assert first["Volume"] == round(vendor_full.loc["2026-11-30", "Volume"] * 1.05)
+    for row in later:
+        assert row["Close"] == pytest.approx(first["Close"])
+        assert row["Volume"] == first["Volume"]
+

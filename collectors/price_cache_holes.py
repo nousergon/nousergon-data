@@ -79,8 +79,35 @@ CORPORATE_ACTION_SCAN_KEY = "corporate_actions/scans/{day}.json"
 HOLE_FILL_FACTOR_AGREEMENT = 1e-3
 
 #: A basis factor this far from 1 is a split-scale change, which (unlike a
-#: dividend) also rescales volume.
+#: dividend) also rescales volume. Used only when the neighbours' volumes do not
+#: say which kind of change the factor is (see :func:`_volume_scale`).
 _SPLIT_SCALE_THRESHOLD = 0.2
+
+#: Max relative distance of the neighbours' measured volume ratio from 1 (no
+#: share-count change: a cash dividend, or the same basis) or from ``1/k`` (a
+#: split or stock dividend, which moves volume inversely to price). Volume is
+#: not dividend-adjusted, so on the same bars the ratio is exact up to feed noise.
+VOLUME_BASIS_AGREEMENT = 0.02
+
+
+def _volume_scale(k: float, volume_ratios: "list[float]") -> float:
+    """Factor to multiply a source bar's volume by to put it on the fetch's basis.
+
+    The kind of change behind the price factor ``k`` decides it, not its size: a
+    split or stock dividend divides volume by ``k``, a cash dividend leaves it.
+    The neighbours' own ``fetched.Volume / source.Volume`` tells the two apart.
+    A 5% stock dividend restated into the cache (``collectors.price_cache_splits``)
+    is the case a size rule missed: kept unchanged and then restated again on
+    every refresh, the carried-forward volume grew 5% a run (CBSH 2026-11-30).
+    When the volumes settle nothing (no volume, or a ratio near neither answer),
+    the size rule decides, as before.
+    """
+    finite = [r for r in volume_ratios if math.isfinite(r) and r > 0]
+    if finite and all(abs(r - 1.0) <= VOLUME_BASIS_AGREEMENT for r in finite):
+        return 1.0
+    if finite and all(abs(r * k - 1.0) <= VOLUME_BASIS_AGREEMENT for r in finite):
+        return 1.0 / k
+    return 1.0 / k if abs(k - 1.0) > _SPLIT_SCALE_THRESHOLD else 1.0
 
 #: An unfilled hole this many NYSE sessions old or newer pages at ERROR: the
 #: D19 staging file for it should still exist (``staging/`` expires after 7
@@ -128,6 +155,20 @@ def _index_dates(index: pd.Index) -> list[date]:
     if getattr(idx, "tz", None) is not None:
         idx = idx.tz_convert("UTC").tz_localize(None)
     return [ts.date() for ts in idx.normalize()]
+
+
+def _ratio(fetched: pd.DataFrame, source: pd.DataFrame, f_ts: object, s_ts: object, col: str) -> float:
+    """``fetched[col] / source[col]`` on one neighbour, or NaN when either is unusable."""
+    if col not in fetched.columns or col not in source.columns:
+        return float("nan")
+    try:
+        f_val = float(cast("float", fetched.at[f_ts, col]))
+        s_val = float(cast("float", source.at[s_ts, col]))
+    except (TypeError, ValueError, KeyError):
+        return float("nan")
+    if not (math.isfinite(f_val) and math.isfinite(s_val)) or f_val <= 0 or s_val <= 0:
+        return float("nan")
+    return f_val / s_val
 
 
 class SessionHoleFiller:
@@ -375,6 +416,7 @@ class SessionHoleFiller:
         before = fetched.index[fetched.index < h]
         after = fetched.index[fetched.index > h]
         factors: list[float] = []
+        volume_ratios: list[float] = []
         neighbours: list[date] = []
         for ts in (before.max(), after.min()):
             day = pd.Timestamp(ts.date())
@@ -386,8 +428,10 @@ class SessionHoleFiller:
             if not (math.isfinite(f_close) and math.isfinite(s_close)) or f_close <= 0 or s_close <= 0:
                 return None, f"unusable close on neighbour {ts.date()}"
             factors += [f_close / s_close]
+            volume_ratios += [_ratio(fetched, source, cast("object", ts), day, "Volume")]
         if abs(factors[0] / factors[1] - 1.0) <= HOLE_FILL_FACTOR_AGREEMENT:
             k = (factors[0] + factors[1]) / 2.0
+            v_scale = _volume_scale(k, volume_ratios)
         else:
             # A split or dividend between the neighbours moves the basis on one
             # side only: the hole takes the factor of the neighbour on its own
@@ -400,6 +444,7 @@ class SessionHoleFiller:
                     f"{factors[1]:.6f}) — a corporate action adjacent to it"
                 )
             k = factors[side]
+            v_scale = _volume_scale(k, [volume_ratios[side]])
         bar = source.loc[h]
         close = float(bar.get("Close", float("nan")))
         if not math.isfinite(close) or close <= 0:
@@ -414,7 +459,7 @@ class SessionHoleFiller:
                 if pd.isna(vol):
                     row[col] = float("nan")
                 else:
-                    vol = float(vol) / k if abs(k - 1.0) > _SPLIT_SCALE_THRESHOLD else float(vol)
+                    vol = float(vol) * v_scale
                     row[col] = int(round(vol)) if pd.api.types.is_integer_dtype(fetched[col]) else vol
             else:
                 row[col] = float("nan")
