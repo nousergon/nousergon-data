@@ -139,6 +139,34 @@ def is_near_one_action(action: CorporateAction) -> bool:
         return False
 
 
+def one_split_per_ex_date(
+    actions: "list[CorporateAction]",
+) -> "tuple[list[CorporateAction], dict[str, dict[str, str]]]":
+    """``actions`` with one split per (ticker, ex-date), and the refused ones as
+    ``{ticker: {ex_date: why}}``.
+
+    An exact duplicate row would add the same event twice and compound the
+    factor; two different ratios on one ex-date cannot both be right, so neither
+    is kept. Actions of any other type pass through unchanged.
+    """
+    kept: list[CorporateAction] = []
+    by_key: dict[tuple[str, str], dict[str, CorporateAction]] = {}
+    for action in actions:
+        if getattr(action, "type", "split") != "split":
+            kept += [action]
+            continue
+        key = (_cache_ticker(action.ticker), str(action.ex_date)[:10])
+        by_key.setdefault(key, {})[action.action_id] = action
+    conflicts: dict[str, dict[str, str]] = {}
+    for (ticker, ex), variants in sorted(by_key.items()):
+        if len(variants) > 1:
+            ratios = sorted(f"{a.split_from}:{a.split_to}" for a in variants.values())
+            conflicts.setdefault(ticker, {})[ex] = f"conflicting split ratios {ratios}"
+            continue
+        kept += [next(iter(variants.values()))]
+    return kept, conflicts
+
+
 class SplitRestater:
     """Restate refreshed price-cache frames for every split the scan reports.
 
@@ -181,23 +209,10 @@ class SplitRestater:
             # The type only: a polygon error's text carries the request URL and its apiKey.
             self._scan_error = type(exc).__name__
             return
-        # One action per (ticker, ex-date). An exact duplicate row would add the
-        # same event twice and compound the factor; two different ratios on one
-        # ex-date cannot both be right, so neither is applied (reported at ERROR).
-        by_key: dict[tuple[str, str], dict[str, CorporateAction]] = {}
-        for action in actions:
-            if getattr(action, "type", "split") != "split":
-                continue
-            key = (_cache_ticker(action.ticker), str(action.ex_date)[:10])
-            by_key.setdefault(key, {})[action.action_id] = action
-        for (ticker, ex), variants in sorted(by_key.items()):
-            if len(variants) > 1:
-                ratios = sorted(f"{a.split_from}:{a.split_to}" for a in variants.values())
-                self._conflicts.setdefault(ticker, {})[ex] = f"conflicting split ratios {ratios}"
-                continue
-            action = next(iter(variants.values()))
-            self._actions += [action]
-            self._by_ticker.setdefault(ticker, []).extend([action])
+        splits = [a for a in actions if getattr(a, "type", "split") == "split"]
+        self._actions, self._conflicts = one_split_per_ex_date(splits)
+        for action in self._actions:
+            self._by_ticker.setdefault(_cache_ticker(action.ticker), []).extend([action])
 
     def within(self, start: str, end: str) -> list[CorporateAction]:
         """The scan's splits with an ex-date in ``[start, end]``; raises when the scan failed."""

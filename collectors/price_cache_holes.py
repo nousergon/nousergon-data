@@ -78,11 +78,6 @@ CORPORATE_ACTION_SCAN_KEY = "corporate_actions/scans/{day}.json"
 #: correcting: a filled bar is never further than this from the right basis.
 HOLE_FILL_FACTOR_AGREEMENT = 1e-3
 
-#: A basis factor this far from 1 is a split-scale change, which (unlike a
-#: dividend) also rescales volume. Used only when the neighbours' volumes do not
-#: say which kind of change the factor is (see :func:`_volume_scale`).
-_SPLIT_SCALE_THRESHOLD = 0.2
-
 #: Below this distance from 1, a basis factor's effect on volume is immaterial
 #: (smaller than any stock dividend and than two volume feeds' own disagreement),
 #: so volume is carried unchanged without asking the neighbours.
@@ -105,9 +100,10 @@ def _volume_scale(k: float, volume_ratios: "list[float]") -> "float | None":
     unchanged and then restated again on every refresh, the carried-forward
     volume grew 5% a run (CBSH 2026-11-30).
 
-    When the ratios settle nothing (none usable, mixed, or near neither), a
-    factor more than 20% from 1 can only be a split, so volume is divided by
-    ``k``. A nearer factor returns None: guessing is how the CBSH volume grew.
+    When the ratios settle nothing (none usable, mixed, or near neither), it
+    returns None, whatever the size of ``k``: a spin-off moves price by as much
+    as a split (100:239, GE 1.25) without changing the share count, and
+    guessing is how the CBSH volume grew.
     """
     if k <= 0 or not math.isfinite(k):
         return None
@@ -130,8 +126,6 @@ def _volume_scale(k: float, volume_ratios: "list[float]") -> "float | None":
     if picks == {"keep"}:
         return 1.0
     if picks == {"split"}:
-        return 1.0 / k
-    if abs(k - 1.0) > _SPLIT_SCALE_THRESHOLD:
         return 1.0 / k
     return None
 

@@ -56,6 +56,7 @@ from collectors.price_cache_splits import (
     UNREFLECTED,
     SplitRestater,
     is_near_one_action,
+    one_split_per_ex_date,
 )
 from features.cross_sectional import apply_factor_zscores
 from features.factor_momentum import DEFAULT_FACTOR_LOADINGS, compute_factor_momentum_feature
@@ -900,7 +901,16 @@ def _settle_cache_splits(
       one; marked only when applied;
     * unsettled, near 1, or refused: written on the cache's basis and reported
       at ERROR. The marker is left as it is, never written here.
+
+    Two ratios for one ex-date are refused first, as the refresh refuses them
+    (``one_split_per_ex_date``), so neither is applied nor marked.
     """
+    actions, conflicts = one_split_per_ex_date(actions)
+    if conflicts:
+        log.error(
+            "%s: conflicting split records refused, neither applied nor marked: %s",
+            ticker, conflicts,
+        )
     last = _safe_last_date(cache.index)
     if last is None:
         return cache, actions, False

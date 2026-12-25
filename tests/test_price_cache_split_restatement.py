@@ -415,6 +415,61 @@ def test_spinoff_record_restates_price_but_never_volume(ratio: tuple[int, int]):
     assert (out["Volume"] == 1_000_000).all()
 
 
+SHARE_SPLITS = [(30, 1), (50, 1), (100, 1), (1, 30), (20, 1), (3, 2), (4, 5), (1, 1.05), (50, 51), (100, 103),
+                (1, 1.5), (1, 2.0)]
+#: Spin-off and other distribution adjustment factors polygon writes as split
+#: ratios. CCBC 1:1.2 and GE 1.25 reduce to clean fractions (6/5, 5/4).
+DISTRIBUTIONS = [(1, 1.2), (1, 1.25), (1000, 1061), (100, 239), (1000, 1226), (1000, 1260), (1, 1.0517),
+                 (1000, 985), (20.625, 21.625)]
+
+
+@pytest.mark.parametrize("ratio", SHARE_SPLITS)
+def test_share_split_ratios_are_share_splits(ratio: tuple[float, float]):
+    from corporate_actions.share_split import is_share_split
+
+    assert is_share_split(*ratio)
+
+
+@pytest.mark.parametrize("ratio", DISTRIBUTIONS)
+def test_distribution_with_a_clean_fraction_ratio_is_not_a_share_split(ratio: tuple[float, float]):
+    from corporate_actions.share_split import is_share_split
+
+    assert not is_share_split(*ratio)
+
+
+@pytest.mark.parametrize("ratio", [(1, 1.2), (1, 1.25)])
+def test_ccbc_and_ge_distribution_records_never_restate_volume(ratio: tuple[float, float]):
+    """CCBC 1:1.2 and GE 1.25 are spin-off adjustments: price moves, volume does not."""
+    from corporate_actions import restate_series_for_splits
+
+    idx = pd.bdate_range(end="2026-10-02", periods=10)
+    frame = pd.DataFrame({"Close": 10.0, "Volume": 3_000_000.0}, index=idx)
+    ex = idx[5].strftime("%Y-%m-%d")
+    out = restate_series_for_splits(frame, [{"execution_date": ex, "split_from": ratio[0], "split_to": ratio[1]}])
+    assert out.loc[idx[0], "Close"] == pytest.approx(10.0 * ratio[0] / ratio[1])
+    assert (out["Volume"] == 3_000_000.0).all()
+
+
+def test_rebuild_refuses_two_ratios_for_one_ticker_and_ex_date_instead_of_compounding(caplog):
+    """The weekly rebuild must apply the restater's one-action-per-ex-date refusal
+    too: two ratios on one ex-date cannot both be right, and applying both
+    compounds the factor."""
+    from features import compute as _c
+
+    clash = CorporateAction.from_split("CBSH", EX, 2, 1)
+    registry = _Registry()
+    cache = _vendor_frame(adjusted=False)
+    with caplog.at_level(logging.ERROR):
+        out, later, restated = _c._settle_cache_splits(
+            "CBSH", [STOCK_DIVIDEND, clash], cache.copy(),
+            registry=registry, run_id="r", checker=_restater(),  # pyright: ignore[reportArgumentType] - minimal registry fake
+        )
+    pd.testing.assert_frame_equal(out, cache)
+    assert later == [] and restated is False
+    assert registry.marked == []
+    assert "conflicting split ratios" in caplog.text
+
+
 def test_duplicate_scan_rows_restate_once_and_conflicting_ratios_restate_none():
     twin = CorporateAction.from_split("CBSH", EX, 1, 1.05)
     out = _restater(STOCK_DIVIDEND, twin).restate("CBSH", _vendor_frame(adjusted=False))
@@ -489,7 +544,6 @@ def test_a_carried_forward_hole_beside_a_restated_split_is_stable_across_refresh
         (1.05, [1 / 1.05], 1 / 1.05),  # CBSH: stock dividend, measured on the neighbour
         (1.02, [1 / 1.02], 1 / 1.02),  # a 2% stock dividend still resolves
         (0.99, [1.0], 1.0),  # cash dividend: volume kept
-        (0.5, [float("nan")], 2.0),  # a 2:1 split needs no volume evidence
         (1.003, [float("nan")], 1.0),  # immaterial factor
     ],
 )
@@ -514,6 +568,17 @@ def test_near_one_factor_with_ambiguous_volume_evidence_is_refused(ratios: list[
     from collectors.price_cache_holes import _volume_scale  # pyright: ignore[reportPrivateUsage]
 
     assert _volume_scale(1.05, ratios) is None
+
+
+@pytest.mark.parametrize("k", [100 / 239, 1 / 1.25, 1 / 1.2, 0.5])
+def test_far_factor_without_volume_evidence_never_moves_volume_for_a_distribution(k: float):
+    """A measured price factor cannot tell a spin-off (100:239, GE 1.25, CCBC
+    1:1.2) from a split, so with no usable neighbour volume it is refused, never
+    read as a split by its size."""
+    from collectors.price_cache_holes import _volume_scale  # pyright: ignore[reportPrivateUsage]
+
+    assert _volume_scale(k, [float("nan")]) is None
+    assert _volume_scale(k, [1.0]) == 1.0  # the neighbour shows volume unchanged: a distribution
 
 
 def test_a_refused_volume_fills_price_only_and_reports_ticker_date_and_k(caplog):
