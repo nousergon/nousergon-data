@@ -10,7 +10,6 @@ updates:
   - package-ecosystem: pip
     directories:
       - "/"
-      - "/infrastructure/lambdas/eval-judge-spot-dispatcher"
       - "/infrastructure/lambdas/substrate-health-gate"
       - "/infrastructure/lambdas/thinktank-spot-dispatcher"
       - "/infrastructure/lambdas/weekly-freshness-spot-dispatcher"
