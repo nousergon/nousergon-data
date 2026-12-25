@@ -20,6 +20,14 @@
 # with no blast radius: `python3.12 -m venv .venv-intraday` +
 # `pip install -r requirements.txt`, created by the installer.
 #
+# DEPENDENCIES move with the code (nousergon/strategy#255). The checkout is
+# advanced by the box's puller on every merge; this venv used to be installed by
+# hand, once. When #2658 added a newer nousergon-lib import to run_units.py,
+# every tick died on import for 29 hours. ExecStartPre now converges the venv to
+# the `box` extra in the checkout's own pyproject.toml before each run (a hash
+# compare when nothing changed) and refuses to start the job if the result cannot
+# import it. See infrastructure/sync-box-venv.sh.
+#
 # MEMORY: measured, not guessed — shared-application-host-policy.md §4.3 requires
 # a footprint measured BEFORE install. Three real in-session runs on 2026-07-29:
 # peak RSS 184 MB, wall clock 3.2-3.7s, 7 quotes + 4 indices + 2 fund proxies.
@@ -41,6 +49,7 @@ Wants=network-online.target
 Type=oneshot
 User=ec2-user
 WorkingDirectory=/home/ec2-user/alpha-engine-data
+ExecStartPre=/bin/bash /home/ec2-user/alpha-engine-data/infrastructure/sync-box-venv.sh /home/ec2-user/alpha-engine-data/.venv-intraday collectors.metron_market_data
 ExecStart=/home/ec2-user/alpha-engine-data/.venv-intraday/bin/python -m collectors.metron_market_data --only-intraday
 TimeoutStartSec=300
 MemoryHigh=260M

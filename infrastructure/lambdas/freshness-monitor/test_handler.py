@@ -6223,8 +6223,11 @@ def test_preopen_deadline_does_not_page_before_it_falls(fake_s3, monkeypatch):
     )
     assert (alerted, paged) == (0, set())
     publish_mock.assert_not_called()
-    for _spec, result in pairs:
-        assert result.state == "fresh"
+    for spec, result in pairs:
+        # A fixed key that does not exist at all is `missing`, never `fresh`
+        # (nousergon/strategy#255), and still does not page before the deadline.
+        assert result.state == ("fresh" if "{" in spec.s3_key_template else "missing")
+        assert result.sla_violated_by_minutes == 0
         assert "absence is expected before the declared deadline" in result.reason
 
 
@@ -6765,3 +6768,91 @@ def test_the_lift_composes_with_live_trigger_resolution(monkeypatch, fake_s3, fi
     out = index.lift_declared_off_on_live_producer(
         _suppressed_do(index, fixed_now), triggers, suppression)
     assert out["champion_feed"]["suppressed"] is False
+
+
+# ── nousergon/strategy#255: a session-windowed row nobody measured ──────────
+
+
+_METRON_ROW = b"""\
+  - artifact_id: metron_intraday_quotes
+    s3_key_template: "market_data/intraday/latest.json"
+    cadence: continuous
+    interval_minutes: 5
+    sla_minutes_after_cron: 25
+    severity: critical
+    owner_repo: nousergon-data
+    calendar_aware: false
+    run_calendar: market_hours
+    active_hours_utc: [15, 17]
+    created_at: "2025-01-01"
+"""
+
+
+def test_a_session_windowed_row_is_probed_by_the_intraday_pass(
+    monkeypatch, intraday_registry_body, fake_s3
+):
+    """2026-12-24: metron-intraday wrote nothing all session. Its row was not in
+    the intraday pass, and the only other probe is the 12:00Z sweep, before every
+    session, where the idle gate answers fresh. Probed at 16:00Z inside the
+    window, a quote last written 12-23 21:05Z must page. (The row pages only at
+    `severity: critical`: a warning is console-only, and the intraday pass writes
+    no console surface.)"""
+    monkeypatch.setenv("FRESHNESS_MONITOR_ENABLED", "true")
+    fake_s3._registry_body = intraday_registry_body + _METRON_ROW
+    now = datetime(2026, 12, 24, 16, 0, tzinfo=timezone.utc)
+    fake_s3._head_returns.update({
+        "market_data/intraday/latest.json": {
+            "LastModified": datetime(2026, 12, 23, 21, 5, tzinfo=timezone.utc)},
+        "trades/open_orders/latest.json": {"LastModified": now},
+        "_freshness_monitor/heartbeat.json": {"LastModified": now},
+        "claude_code_usage/plan/last_measured.json": {"LastModified": now},
+        "ops/checks/codex_draft/ring/latest.json": {"LastModified": now},
+    })
+
+    import importlib
+    import index
+    importlib.reload(index)
+    _patch_now(monkeypatch, now)
+    monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
+    publish = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
+    monkeypatch.setattr(index, "publish", publish)
+
+    result = index.handler({"mode": "intraday"}, None)
+
+    assert result["n_entries_checked"] == 5
+    assert result["alerted"] == 1
+    assert "metron_intraday_quotes" in publish.call_args.args[0]
+
+
+def test_an_idle_row_never_reads_fresh_without_its_last_write(fake_s3):
+    """The 12-25 sweep reported metron_intraday_quotes fresh with
+    last_modified null: the idle gate never read the object. The row must carry
+    the real time of the last write, so a dead producer and a resting one look
+    different; an object that does not exist is missing, not fresh."""
+    import index
+
+    spec = index.ArtifactSpec(
+        artifact_id="metron_intraday_quotes",
+        s3_key_template="market_data/intraday/latest.json",
+        s3_bucket="alpha-engine-research",
+        cadence="continuous",
+        interval_minutes=5,
+        sla_minutes_after_cron=25,
+        severity="warning",
+        owner_repo="nousergon-data",
+        calendar_aware=False,
+        run_calendar="market_hours",
+        active_hours_utc=(15, 17),
+        created_at=date(2025, 1, 1),
+    )
+    holiday = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+    absent, _ = index._check_one(fake_s3, spec, holiday)
+    assert absent.state == "missing"
+    assert absent.sla_violated_by_minutes == 0  # idle: no page, no recovery
+
+    written = datetime(2026, 12, 23, 21, 5, tzinfo=timezone.utc)
+    fake_s3._head_returns["market_data/intraday/latest.json"] = {"LastModified": written}
+    present, _ = index._check_one(fake_s3, spec, holiday)
+    assert present.state == "fresh"
+    assert present.last_modified == written
