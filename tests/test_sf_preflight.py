@@ -18,6 +18,15 @@ import sf_preflight as sfp
 from collectors import constituents
 
 
+@pytest.fixture(autouse=True)
+def _placeholder_account(monkeypatch):
+    """ARNs are built for the placeholder account, never resolved through a mocked sts."""
+    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
+    sfp._account.cache_clear()
+    yield
+    sfp._account.cache_clear()
+
+
 def _ctx(bucket: str = "test-bucket") -> sfp.PreflightContext:
     return sfp.PreflightContext(
         bucket=bucket,

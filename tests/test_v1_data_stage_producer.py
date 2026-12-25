@@ -42,7 +42,18 @@ V1_DEFINITIONS = {
     "ne-postclose-reconcile-pipeline": REPO / "infrastructure" / "step_function_eod_reconcile.json",
 }
 DISPATCHER = "alpha-engine-data-spot-dispatcher"
-WEEKLY, PREOPEN, POSTCLOSE = m.V1_DATA_STAGE_STATE_MACHINE_ARNS
+ACCOUNT = "123456789012"
+V1_ARNS = m.v1_data_stage_state_machine_arns(ACCOUNT)
+WEEKLY, PREOPEN, POSTCLOSE = V1_ARNS
+
+
+@pytest.fixture(autouse=True)
+def _caller_account(monkeypatch):
+    """The survey's default machines are in the caller's own account."""
+    monkeypatch.setenv("ACCOUNT_ID", ACCOUNT)
+    m.account_id.cache_clear()
+    yield
+    m.account_id.cache_clear()
 
 
 def _dt(y, mo, d, h=0, mi=0):
@@ -98,12 +109,12 @@ CUTOVER = _dt(2026, 9, 28, 22, 30)
 
 
 def test_all_three_v1_machines_are_surveyed():
-    assert [a.rsplit(":", 1)[-1] for a in m.V1_DATA_STAGE_STATE_MACHINE_ARNS] == list(
+    assert [a.rsplit(":", 1)[-1] for a in V1_ARNS] == list(
         cut.V1_STATE_MACHINE_NAMES
     )
     sfn = _FakeSFN({}, {})
     result = m.count_executions_since_cutover(sfn, cutover=CUTOVER, now=NOW)
-    assert sfn.listed == list(m.V1_DATA_STAGE_STATE_MACHINE_ARNS)
+    assert sfn.listed == list(V1_ARNS)
     assert [c.state_machine for c in result.machines] == list(cut.V1_STATE_MACHINE_NAMES)
 
 
@@ -182,7 +193,7 @@ def test_scan_cap_is_per_machine_and_raises_naming_the_machine():
         for i in range(5)
     ]
     # 3 per machine is under a cap of 3 for each: the cap is NOT the total.
-    three = {arn: many[:3] for arn in m.V1_DATA_STAGE_STATE_MACHINE_ARNS}
+    three = {arn: many[:3] for arn in V1_ARNS}
     result = m.count_executions_since_cutover(
         _FakeSFN(three, {}), cutover=_dt(2020, 1, 1), scan_cap=3, now=NOW
     )

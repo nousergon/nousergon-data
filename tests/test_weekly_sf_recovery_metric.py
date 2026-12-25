@@ -26,6 +26,8 @@ import pytest
 
 from scripts import weekly_sf_recovery_metric as m
 
+WEEKLY_ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline"
+
 
 UTC = timezone.utc
 
@@ -201,7 +203,7 @@ def test_clean_single_run_day_zero_recovery_actions():
         _dt(2026, 8, 8, 9, 0), _dt(2026, 8, 8, 11, 0),
     )
     sf = _FakeSF(executions=[ex], describe_by_arn={"arn:clean": desc})
-    records = m.gather_records(sf, m.DEFAULT_STATE_MACHINE_ARN, "2026-08-08")
+    records = m.gather_records(sf, WEEKLY_ARN, "2026-08-08")
     metric = m.build_metric("2026-08-08", records)
     assert metric["executions_total"] == 1
     assert metric["recovery_actions"] == 0
@@ -228,7 +230,7 @@ def test_20260801_shape_one_failed_plus_six_watch_reruns():
         "startDate": _dt(2026, 8, 1, 15, 0), "stopDate": _dt(2026, 8, 1, 17, 0),
     })
     sf = _FakeSF(executions=executions, describe_by_arn=describe)
-    records = m.gather_records(sf, m.DEFAULT_STATE_MACHINE_ARN, "2026-08-01")
+    records = m.gather_records(sf, WEEKLY_ARN, "2026-08-01")
     metric = m.build_metric("2026-08-01", records)
     assert metric["executions_total"] == 7
     assert metric["recovery_actions"] == 6
@@ -250,7 +252,7 @@ def test_20260725_shape_sixteen_manual_attempts():
             "startDate": _dt(2026, 7, 25, 10, i), "stopDate": _dt(2026, 7, 25, 10, i, 30),
         })
     sf = _FakeSF(executions=executions, describe_by_arn=describe)
-    records = m.gather_records(sf, m.DEFAULT_STATE_MACHINE_ARN, "2026-07-25")
+    records = m.gather_records(sf, WEEKLY_ARN, "2026-07-25")
     metric = m.build_metric("2026-07-25", records)
     assert metric["executions_total"] == 17
     assert metric["recovery_actions"] == 16
@@ -271,7 +273,7 @@ def test_exercise_and_gate_skip_excluded_from_counted_but_visible():
         executions=[weekly_ex, exercise_ex],
         describe_by_arn={"arn:real": weekly_desc, "arn:ex": exercise_desc},
     )
-    records = m.gather_records(sf, m.DEFAULT_STATE_MACHINE_ARN, "2026-08-08")
+    records = m.gather_records(sf, WEEKLY_ARN, "2026-08-08")
     metric = m.build_metric("2026-08-08", records)
     assert metric["executions_total"] == 1
     assert metric["recovery_actions"] == 0
@@ -286,7 +288,7 @@ def test_gate_skip_only_day_is_no_data_not_a_false_clean_run():
     ex, desc = _weekly_exec("arn:gate2", "uuid-gate2", "SUCCEEDED", start, stop,
                             output=_gate_out_output())
     sf = _FakeSF(executions=[ex], describe_by_arn={"arn:gate2": desc})
-    records = m.gather_records(sf, m.DEFAULT_STATE_MACHINE_ARN, "2026-08-06")
+    records = m.gather_records(sf, WEEKLY_ARN, "2026-08-06")
     counted = [r for r in records if r.classification == "counted"]
     assert counted == []
     metric = m.build_metric("2026-08-06", records)

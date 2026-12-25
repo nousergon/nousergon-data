@@ -79,10 +79,12 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 CFN_TEMPLATE = REPO_ROOT / "infrastructure" / "cloudformation" / "alpha-engine-orchestration.yaml"
 DEPLOY_INFRA_SH = REPO_ROOT / "infrastructure" / "deploy-infrastructure.sh"
 
-# Fallback defaults used only to build the ARN this script queries AWS with
-# (mirrors infrastructure/eventbridge/check-drift.py's same constants).
+sys.path.insert(0, str(REPO_ROOT))
+from infrastructure.aws_account import account_id  # noqa: E402 - needs REPO_ROOT on sys.path
+
+# Used only to build the ARN this script queries AWS with. The account is the
+# caller's own (infrastructure/aws_account.py), so this public file names none.
 DEFAULT_REGION = "us-east-1"
-DEFAULT_ACCOUNT_ID = "711398986525"
 
 _TOP_LEVEL_KEY_RE = re.compile(r"^  ([A-Za-z0-9]+):\s*$", re.MULTILINE)
 
@@ -283,7 +285,7 @@ def _live_log_group_name(logging_config: dict) -> str | None:
     arn = destinations[0].get("cloudWatchLogsLogGroup", {}).get("logGroupArn", "")
     # arn:aws:logs:<region>:<account>:log-group:<name>:* — pull just <name>,
     # so this comparison is immune to region/account differences between
-    # this script's DEFAULT_REGION/DEFAULT_ACCOUNT_ID and the live account.
+    # this script's DEFAULT_REGION and the live log group's.
     m = re.search(r"log-group:(.+?):(\*|\d+)?$", arn)
     return m.group(1) if m else arn or None
 
@@ -296,7 +298,7 @@ def _check_sf(entry: dict) -> list[str]:
 
     source_rel = entry["source_file"].relative_to(REPO_ROOT)
     arn = (
-        f"arn:aws:states:{DEFAULT_REGION}:{DEFAULT_ACCOUNT_ID}:"
+        f"arn:aws:states:{DEFAULT_REGION}:{account_id()}:"
         f"stateMachine:{sf_name}"
     )
 

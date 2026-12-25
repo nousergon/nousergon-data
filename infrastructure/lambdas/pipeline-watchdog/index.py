@@ -232,34 +232,23 @@ logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
+ACCOUNT_ID = ""
 
-SATURDAY_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-weekly-freshness-pipeline"
-)
-WEEKDAY_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-preopen-trading-pipeline"
-)
-EOD_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-trading-pipeline"
-)
+SATURDAY_SF_ARN = ""
+WEEKDAY_SF_ARN = ""
+EOD_SF_ARN = ""
 # The collector-dependent half of the post-close pipeline, split into its own
 # machine 2026-09-30 (alpha-engine-config-I11269 follow-up). Started by
 # alpha-engine-eod-backstop on ne-data-collection-eod's terminal event (~19:30-
 # 21:00 ET) or its 02:15 UTC reconcile backstop — both the same PT calendar day
 # as the trading day, so the PT-date bucketing below is exact for it too.
-RECONCILE_SF_ARN = (
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-reconcile-pipeline"
-)
+RECONCILE_SF_ARN = ""
 
 # Watchdog-specific SNS topic — distinct from `alpha-engine-alerts` per
 # channel-independence requirement (§3.5). Audit subscribers (email,
 # pagerduty, anything operator wants) attach to THIS topic without
 # polluting the trade-decision alert channel.
-WATCHDOG_SNS_TOPIC_ARN = os.environ.get(
-    "WATCHDOG_SNS_TOPIC_ARN",
-    f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-watchdog-alerts",
-)
+WATCHDOG_SNS_TOPIC_ARN = ""
 
 # Per-SF expected-window seconds. Weekday cron fires at 12:45 UTC, which
 # is BEFORE the watchdog's 14:00 UTC cron firing, so a 24h calendar window
@@ -1342,12 +1331,44 @@ MARKER_BUCKET = os.environ.get("COMPLETION_MARKER_BUCKET", "alpha-engine-researc
 # execution count comes from ``_weekly_real_statuses_for_day`` instead of
 # the generic ``_statuses_for_day`` — see ``_check_failed_day``'s
 # ``cadence`` branch.
-_FAILED_DAY_PIPELINES = (
-    ("Weekday SF", WEEKDAY_SF_ARN, "ne-preopen-trading-pipeline", "trading_day"),
-    ("EOD SF", EOD_SF_ARN, "ne-postclose-trading-pipeline", "trading_day"),
-    ("EOD reconcile SF", RECONCILE_SF_ARN, "ne-postclose-reconcile-pipeline", "trading_day"),
-    ("Weekly SF", SATURDAY_SF_ARN, "ne-weekly-freshness-pipeline", "weekly"),
-)
+_FAILED_DAY_PIPELINES = ()
+
+
+def _bind_account(account: str) -> None:
+    """Build every account-bearing ARN above on ``account``.
+
+    Called at import with the ``ACCOUNT_ID`` variable (empty when the deploy sets none),
+    and again by the handler with the account in this function's own ARN
+    (``_context_account``): this public repository commits no account id
+    (nousergon/strategy#221). The ``*_ARN`` overrides from the environment
+    still win where a statement reads one. Rebinding these names is the
+    point, hence the reportConstantRedefinition ignores.
+    """
+    global ACCOUNT_ID, SATURDAY_SF_ARN, WEEKDAY_SF_ARN, EOD_SF_ARN, RECONCILE_SF_ARN, WATCHDOG_SNS_TOPIC_ARN, _FAILED_DAY_PIPELINES
+    ACCOUNT_ID = account  # pyright: ignore[reportConstantRedefinition]
+    SATURDAY_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-weekly-freshness-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    WEEKDAY_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-preopen-trading-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    EOD_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-trading-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    RECONCILE_SF_ARN = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-reconcile-pipeline"  # pyright: ignore[reportConstantRedefinition]
+    WATCHDOG_SNS_TOPIC_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "WATCHDOG_SNS_TOPIC_ARN",
+        f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-watchdog-alerts",
+    )
+    _FAILED_DAY_PIPELINES = (  # pyright: ignore[reportConstantRedefinition]
+        ("Weekday SF", WEEKDAY_SF_ARN, "ne-preopen-trading-pipeline", "trading_day"),
+        ("EOD SF", EOD_SF_ARN, "ne-postclose-trading-pipeline", "trading_day"),
+        ("EOD reconcile SF", RECONCILE_SF_ARN, "ne-postclose-reconcile-pipeline", "trading_day"),
+        ("Weekly SF", SATURDAY_SF_ARN, "ne-weekly-freshness-pipeline", "weekly"),
+    )
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account(os.environ.get("ACCOUNT_ID", ""))
 
 
 @dataclass(frozen=True)
@@ -1532,7 +1553,9 @@ def _weekly_real_statuses_for_day(client: object, target_date: date) -> "dict[st
        run_date being carried.
     """
     since_anchor = target_date + timedelta(days=2)
-    records = fetch_execution_records(client, window_days=12, today=since_anchor)
+    records = fetch_execution_records(
+        client, window_days=12, today=since_anchor, sm_arn=SATURDAY_SF_ARN
+    )
     counts: "dict[str, int]" = {}
     for record in records:
         if record.role not in WEEKLY_CADENCE_ROLES:
@@ -2062,7 +2085,7 @@ def _check_weekly_silence(
     # fetch window and the slot window can never be measured from different
     # instants (the deadman CLI keeps its own _today() default).
     executions = fetch_execution_records(
-        client, SILENCE_WINDOW_DAYS, today=now_utc.date()
+        client, SILENCE_WINDOW_DAYS, today=now_utc.date(), sm_arn=SATURDAY_SF_ARN
     )
     slots = compute_expected_slots(
         evaluation_date,
@@ -2146,11 +2169,13 @@ def _check_weekly_silence(
 
 
 @monitor_handler
-def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict[str, object]:
     """EventBridge cron handler. Runs the 3 per-SF liveness checks, the
     preopen schedule-buffer canary, and the 2 prior-day failed-run checks,
     and returns a structured summary the Lambda console / CW logs can read
     at a glance."""
+    if account := _context_account(context):
+        _bind_account(account)
     now_utc = datetime.now(timezone.utc)
     is_trading_today = _is_trading_day_now(now_utc)
     is_sunday = now_utc.weekday() == 6  # Mon=0..Sun=6

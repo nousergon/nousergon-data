@@ -98,7 +98,30 @@ logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
+ACCOUNT_ID = ""
+
+
+def _bind_account(account: str) -> None:
+    """Build every account-bearing ARN above on ``account``.
+
+    Called at import with the ``ACCOUNT_ID`` variable (empty when the deploy sets none),
+    and again by the handler with the account in this function's own ARN
+    (``_context_account``): this public repository commits no account id
+    (nousergon/strategy#221). The ``*_ARN`` overrides from the environment
+    still win where a statement reads one. Rebinding these names is the
+    point, hence the reportConstantRedefinition ignores.
+    """
+    global ACCOUNT_ID
+    ACCOUNT_ID = account  # pyright: ignore[reportConstantRedefinition]
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account(os.environ.get("ACCOUNT_ID", ""))
 
 WATCH_BUCKET = os.environ.get("WATCH_BUCKET", "alpha-engine-research")
 STATE_KEY = os.environ.get(
@@ -1991,7 +2014,7 @@ def _compute_reconciliation(registry: JsonDict) -> JsonDict:
 
 
 @monitor_handler
-def handler(event: JsonDict, context: object) -> JsonDict:  # noqa: ARG001 — Lambda contract
+def handler(event: JsonDict, context: object) -> JsonDict:
     """Scheduled (EventBridge) entrypoint. Iterates the playbook registry,
     runs every declared liveness check read-only, dedups PER PROBLEM
     (alpha-engine-config-I5207), and LOUD-alerts only when NEW problems appear.
@@ -2009,6 +2032,8 @@ def handler(event: JsonDict, context: object) -> JsonDict:  # noqa: ARG001 — L
     so the rest of the plane is still observed (alpha-engine-config-I4473);
     the per-problem dedup means a single new check failure does not re-page
     every other standing check's problem."""
+    if account := _context_account(context):
+        _bind_account(account)
     now = datetime.now(timezone.utc)
     # main renamed `problems` -> structured `findings`; this branch added the
     # 5th return value. The branch's `_problem_fingerprint(problems)` line is

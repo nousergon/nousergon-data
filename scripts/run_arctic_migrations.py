@@ -81,6 +81,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import run_units  # noqa: E402
 from dates import default_run_date  # noqa: E402
 from validators import expectations  # noqa: E402
+from infrastructure.aws_account import AccountIdUnresolved, account_id as caller_account_id  # noqa: E402
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -96,7 +97,6 @@ DEFAULT_REGION = os.environ.get("AWS_REGION", "us-east-1")
 #: box's checkout IS that sha and a value carried in the dispatch is not
 #: dependent on git being callable from this working directory.
 _REAL_SHA = re.compile(r"^(?!0{40}$)[0-9a-f]{40}$")
-ACCOUNT_ID = os.environ.get("ARCTIC_MIGRATION_ACCOUNT_ID", "711398986525")
 
 # The three fleet trading Step Functions a migration full-rewrite must never
 # interleave with (see module docstring's MUTEX GOTCHA). Same three names the
@@ -142,11 +142,20 @@ def _stepfunctions_client(region: str) -> Any:  # pyright: ignore[reportExplicit
 
 
 def running_pipeline_executions(
-    region: str = DEFAULT_REGION, account_id: str = ACCOUNT_ID
+    region: str = DEFAULT_REGION, account_id: str | None = None
 ) -> list[str]:
     """Return the subset of GUARDED_PIPELINES with a RUNNING execution right
     now. Raises MutexProbeError (never returns a fail-open guess) if the
-    States API itself errors for any pipeline — see module docstring."""
+    States API itself errors for any pipeline — see module docstring.
+
+    The account defaults to ``ARCTIC_MIGRATION_ACCOUNT_ID``, else the box's
+    own (infrastructure/aws_account.py): this public repository commits none
+    (nousergon/strategy#221). An account that cannot be resolved is a probe
+    failure too, never an empty answer."""
+    try:
+        account_id = account_id or os.environ.get("ARCTIC_MIGRATION_ACCOUNT_ID") or caller_account_id()
+    except AccountIdUnresolved as exc:
+        raise MutexProbeError(f"cannot resolve the AWS account to probe: {exc}") from exc
     sfn = _stepfunctions_client(region)
     running: list[str] = []
     for name in GUARDED_PIPELINES:

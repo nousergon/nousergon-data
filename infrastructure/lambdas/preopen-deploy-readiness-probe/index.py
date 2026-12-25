@@ -76,6 +76,7 @@ import time
 import urllib.request
 from datetime import date, datetime, timezone
 from urllib.error import HTTPError
+from typing import Any
 
 import boto3
 from nousergon_lib import alerts
@@ -85,7 +86,7 @@ logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
+ACCOUNT_ID = ""
 BUCKET = os.environ.get("PROBE_BUCKET", "alpha-engine-research")
 VERDICT_PREFIX = os.environ.get("PROBE_VERDICT_PREFIX", "deploy_readiness")
 
@@ -93,10 +94,34 @@ DRIFT_PROBE_FUNCTION = os.environ.get(
     "DRIFT_PROBE_FUNCTION", "alpha-engine-predictor-inference:live"
 )
 
-SNS_TOPIC_ARN = os.environ.get(
-    "ALPHA_ENGINE_ALERTS_SNS_TOPIC_ARN",
-    f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-alerts",
-)
+SNS_TOPIC_ARN = ""
+
+
+def _bind_account(account: str) -> None:
+    """Build every account-bearing ARN above on ``account``.
+
+    Called at import with the ``ACCOUNT_ID`` variable (empty when the deploy sets none),
+    and again by the handler with the account in this function's own ARN
+    (``_context_account``): this public repository commits no account id
+    (nousergon/strategy#221). The ``*_ARN`` overrides from the environment
+    still win where a statement reads one. Rebinding these names is the
+    point, hence the reportConstantRedefinition ignores.
+    """
+    global ACCOUNT_ID, SNS_TOPIC_ARN
+    ACCOUNT_ID = account  # pyright: ignore[reportConstantRedefinition]
+    SNS_TOPIC_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "ALPHA_ENGINE_ALERTS_SNS_TOPIC_ARN",
+        f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-alerts",
+    )
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account(os.environ.get("ACCOUNT_ID", ""))
 
 # Same fine-grained PAT SSM parameter saturday-sf-watch-dispatcher already
 # reads (see that Lambda's `_get_github_pat` / `GITHUB_PAT_SSM_PARAM`) —
@@ -136,7 +161,9 @@ def _get_github_pat() -> str:
     return resp["Parameter"]["Value"]
 
 
-def _invoke_check_deploy_drift(lam_client) -> dict:
+def _invoke_check_deploy_drift(
+    lam_client: Any,  # pyright: ignore[reportExplicitAny]  # untyped boto3 client
+) -> dict[str, object]:
     """Call the SAME `action=check_deploy_drift` handler DeployDriftCheck
     invokes inside the preopen SF (alpha-engine-predictor Lambda). Raises on
     any invoke-level failure — this is the primary probe, fail-loud."""
@@ -318,7 +345,7 @@ def _page(drift: dict, self_heal_detail: str) -> None:
     )
 
 
-def _write_verdict(s3client, today: date, verdict: dict) -> None:
+def _write_verdict(s3client: Any, today: date, verdict: dict[str, object]) -> None:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client
     key = f"{VERDICT_PREFIX}/{today.isoformat()}.json"
     s3client.put_object(
         Bucket=BUCKET,
@@ -329,7 +356,9 @@ def _write_verdict(s3client, today: date, verdict: dict) -> None:
     logger.info("verdict written to s3://%s/%s", BUCKET, key)
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict[str, object], context: object) -> dict[str, object]:
+    if account := _context_account(context):
+        _bind_account(account)
     today = datetime.now(timezone.utc).date()
 
     if not is_trading_day(today):
@@ -341,7 +370,7 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
 
     drift = _invoke_check_deploy_drift(lam_client)
     state = _drift_state(drift)
-    verdict: dict = {
+    verdict: dict[str, object] = {
         "date": str(today),
         "sf_drift_initial": drift.get("sf_drift"),
         "sf_drift_state_initial": state,

@@ -15,9 +15,21 @@ import datetime as dt
 import gzip
 import json
 
+import pytest
+
 from data_gate.producers import executor_profile as m
 
 UTC = dt.timezone.utc
+
+
+@pytest.fixture(autouse=True)
+def _placeholder_account(monkeypatch):
+    """Every default archive prefix resolves to the placeholder account, never the caller's."""
+    monkeypatch.setenv("AWS_ACCOUNT_ID", "123456789012")
+    monkeypatch.delenv("ACCOUNT_ID", raising=False)
+    m.account_id.cache_clear()
+    yield
+    m.account_id.cache_clear()
 
 
 def _day(y, mo, d):
@@ -31,14 +43,14 @@ def _record(event_name, key, role_arn, *, event_source="s3.amazonaws.com", bucke
         "requestParameters": {"bucketName": bucket, "key": key},
         "userIdentity": {
             "type": "AssumedRole",
-            "arn": f"arn:aws:sts::711398986525:assumed-role/{role_arn.rsplit('/', 1)[-1]}/session",
+            "arn": f"arn:aws:sts::123456789012:assumed-role/{role_arn.rsplit('/', 1)[-1]}/session",
             "sessionContext": {"sessionIssuer": {"type": "Role", "arn": role_arn}},
         },
     }
 
 
-_EXECUTOR = "arn:aws:iam::711398986525:role/alpha-engine-executor-role"
-_COLLECTOR = "arn:aws:iam::711398986525:role/nousergon-data-collection-box-role"
+_EXECUTOR = "arn:aws:iam::123456789012:role/alpha-engine-executor-role"
+_COLLECTOR = "arn:aws:iam::123456789012:role/nousergon-data-collection-box-role"
 
 
 class _FakeS3:
@@ -78,7 +90,7 @@ def test_uncovered_day_is_a_gap_not_a_zero():
     result = m.count_collection_writes(
         s3,
         archive_bucket="archive",
-        archive_prefix="AWSLogs/711398986525/CloudTrail",
+        archive_prefix="AWSLogs/123456789012/CloudTrail",
         region="us-east-1",
         start=_day(2026, 9, 1),
         end=_day(2026, 9, 3),
@@ -89,7 +101,7 @@ def test_uncovered_day_is_a_gap_not_a_zero():
 
 
 def test_only_executor_writes_into_collection_prefixes_count():
-    key = "AWSLogs/711398986525/CloudTrail/us-east-1/2026/09/01/obj.json.gz"
+    key = "AWSLogs/123456789012/CloudTrail/us-east-1/2026/09/01/obj.json.gz"
     records = [
         _record("PutObject", "market_data/weekly/2026-09-01/bundle.json", _EXECUTOR),
         _record("GetObject", "market_data/weekly/2026-09-01/bundle.json", _EXECUTOR),  # read, not a write
@@ -101,7 +113,7 @@ def test_only_executor_writes_into_collection_prefixes_count():
     result = m.count_collection_writes(
         s3,
         archive_bucket="archive",
-        archive_prefix="AWSLogs/711398986525/CloudTrail",
+        archive_prefix="AWSLogs/123456789012/CloudTrail",
         region="us-east-1",
         start=_day(2026, 9, 1),
         end=_day(2026, 9, 1),
@@ -118,7 +130,7 @@ def _batch_delete_child(key, role_arn, *, bucket="alpha-engine-research"):
     record = _record("DeleteObject", key, role_arn, bucket=bucket)
     record["requestParameters"] = None
     record["resources"] = [
-        {"accountId": "711398986525", "type": "AWS::S3::Bucket", "ARN": f"arn:aws:s3:::{bucket}"},
+        {"accountId": "123456789012", "type": "AWS::S3::Bucket", "ARN": f"arn:aws:s3:::{bucket}"},
         {"type": "AWS::S3::Object", "ARN": f"arn:aws:s3:::{bucket}/{key}"},
     ]
     record["additionalEventData"] = {"parentRequestID": "HA5SRS3HWH35JCJT"}
@@ -126,7 +138,7 @@ def _batch_delete_child(key, role_arn, *, bucket="alpha-engine-research"):
 
 
 def test_batch_delete_child_events_count_from_their_resources():
-    key = "AWSLogs/711398986525/CloudTrail/us-east-1/2026/09/28/obj.json.gz"
+    key = "AWSLogs/123456789012/CloudTrail/us-east-1/2026/09/28/obj.json.gz"
     batch_parent = _record("DeleteObjects", "", _EXECUTOR)  # the batch call itself: no key, never counted
     batch_parent["requestParameters"] = {"bucketName": "alpha-engine-research", "delete": ""}
     records = [
@@ -141,7 +153,7 @@ def test_batch_delete_child_events_count_from_their_resources():
     result = m.count_collection_writes(
         s3,
         archive_bucket="archive",
-        archive_prefix="AWSLogs/711398986525/CloudTrail",
+        archive_prefix="AWSLogs/123456789012/CloudTrail",
         region="us-east-1",
         start=_day(2026, 9, 28),
         end=_day(2026, 9, 28),
@@ -186,7 +198,7 @@ def _day_of_objects(n, *, day="2026/09/01"):
     """`n` archive objects for one day; object i carries one executor write
     whose key encodes i, plus one non-matching record."""
     return {
-        f"AWSLogs/711398986525/CloudTrail/us-east-1/{day}/obj-{i:04d}.json.gz": [
+        f"AWSLogs/123456789012/CloudTrail/us-east-1/{day}/obj-{i:04d}.json.gz": [
             _record("PutObject", f"market_data/obj-{i:04d}.json", _EXECUTOR),
             _record("GetObject", f"market_data/obj-{i:04d}.json", _EXECUTOR),
         ]
@@ -202,7 +214,7 @@ def test_archive_objects_are_fetched_concurrently():
     result = m.iter_archive_records(
         s3,
         bucket="archive",
-        prefix="AWSLogs/711398986525/CloudTrail",
+        prefix="AWSLogs/123456789012/CloudTrail",
         region="us-east-1",
         day=_day(2026, 9, 1),
         keep=lambda r: r["eventName"] == "PutObject",
@@ -220,7 +232,7 @@ def test_concurrent_walk_matches_a_serial_walk_exactly():
     objects = _day_of_objects(25)
     kwargs = dict(
         bucket="archive",
-        prefix="AWSLogs/711398986525/CloudTrail",
+        prefix="AWSLogs/123456789012/CloudTrail",
         region="us-east-1",
         day=_day(2026, 9, 1),
         keep=lambda r: r["eventName"] == "PutObject",
@@ -246,7 +258,7 @@ def test_a_failed_object_fetch_still_propagates():
         m.iter_archive_records(
             _OneBadObject(_day_of_objects(8)),
             bucket="archive",
-            prefix="AWSLogs/711398986525/CloudTrail",
+            prefix="AWSLogs/123456789012/CloudTrail",
             region="us-east-1",
             day=_day(2026, 9, 1),
             keep=lambda r: True,
@@ -283,7 +295,7 @@ def test_resolve_archive_defaults_to_the_fleet_wide_trail(monkeypatch):
     monkeypatch.delenv(m.ARCHIVE_VAR, raising=False)
     bucket, prefix = m._resolve_archive(None)
     assert bucket == m.DEFAULT_ARCHIVE_BUCKET
-    assert prefix == m.DEFAULT_ARCHIVE_PREFIX
+    assert prefix == "AWSLogs/123456789012/CloudTrail"
 
 
 def test_resolve_archive_honors_env_override(monkeypatch):
@@ -355,7 +367,7 @@ def test_stdout_never_carries_a_cloudtrail_write_event_even_if_the_metric_grew_o
     `write_events` into the metric dict does not silently start leaking it
     to this public repo's Actions log — it would have to touch this
     assertion too."""
-    key = "AWSLogs/711398986525/CloudTrail/us-east-1/2026/09/01/obj.json.gz"
+    key = "AWSLogs/123456789012/CloudTrail/us-east-1/2026/09/01/obj.json.gz"
     record = _record("PutObject", "market_data/weekly/2026-09-01/bundle.json", _EXECUTOR)
     s3 = _PutCapturingS3({key: [record]})
 
@@ -408,16 +420,16 @@ def test_main_writes_an_error_run_record_and_still_raises(monkeypatch):
 def _timed(record, when, session="i-0abc"):
     record["eventTime"] = when
     role = record["userIdentity"]["sessionContext"]["sessionIssuer"]["arn"].rsplit("/", 1)[-1]
-    record["userIdentity"]["arn"] = f"arn:aws:sts::711398986525:assumed-role/{role}/{session}"
+    record["userIdentity"]["arn"] = f"arn:aws:sts::123456789012:assumed-role/{role}/{session}"
     return record
 
 
 def _count(records, *, day=(2026, 10, 1)):
-    key = "AWSLogs/711398986525/CloudTrail/us-east-1/%04d/%02d/%02d/obj.json.gz" % day
+    key = "AWSLogs/123456789012/CloudTrail/us-east-1/%04d/%02d/%02d/obj.json.gz" % day
     return m.count_collection_writes(
         _FakeS3({key: records}),
         archive_bucket="archive",
-        archive_prefix="AWSLogs/711398986525/CloudTrail",
+        archive_prefix="AWSLogs/123456789012/CloudTrail",
         region="us-east-1",
         start=_day(*day),
         end=_day(*day),
@@ -522,7 +534,7 @@ def test_write_set_carries_the_metric_coverage_so_a_partial_window_reads_partial
 
 
 def test_write_set_never_reaches_stdout_and_can_go_to_a_local_file(monkeypatch, capsys, tmp_path):
-    key = "AWSLogs/711398986525/CloudTrail/us-east-1/2026/09/01/obj.json.gz"
+    key = "AWSLogs/123456789012/CloudTrail/us-east-1/2026/09/01/obj.json.gz"
     record = _timed(_record("PutObject", "trades/eod_pnl.csv", _EXECUTOR), "2026-09-01T21:05:00Z")
     s3 = _PutCapturingS3({key: [record]})
 

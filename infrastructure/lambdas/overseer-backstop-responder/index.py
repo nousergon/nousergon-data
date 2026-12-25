@@ -75,7 +75,6 @@ from pathlib import Path
 import boto3
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT = os.environ.get("AWS_ACCOUNT_ID", "711398986525")
 
 # Kill switch. Set to "false" to make this responder report-and-page only,
 # without ever attempting a recovery action.

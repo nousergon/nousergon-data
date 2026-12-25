@@ -545,7 +545,7 @@ def test_run_check_wires_every_state_machine():
     sf_client = MagicMock()
     sf_client.get_paginator.return_value.paginate.return_value = [{"executions": []}]
 
-    recs = run_check(sf_client)
+    recs = run_check(sf_client, account_id="123456789012")
     names = {r.state_name for r in recs}
     assert names == set(STATE_TO_STATE_MACHINE)
 

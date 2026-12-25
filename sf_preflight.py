@@ -47,13 +47,15 @@ What this CANNOT catch:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
+import os
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -67,11 +69,38 @@ DEFAULT_BUCKET = "alpha-engine-research"
 
 # ── SF IAM-reachability constants (check_sf_iam_reachability) ─────────────────
 _REGION = "us-east-1"
-_ACCOUNT = "711398986525"
-_WEEKLY_SF_ARN = (
-    f"arn:aws:states:{_REGION}:{_ACCOUNT}:stateMachine:ne-weekly-freshness-pipeline"
-)
-_SF_ROLE_ARN = f"arn:aws:iam::{_ACCOUNT}:role/alpha-engine-step-functions-role"
+_WEEKLY_SF_NAME = "ne-weekly-freshness-pipeline"
+_SF_ROLE_NAME = "alpha-engine-step-functions-role"
+
+
+@functools.cache
+def _account() -> str:
+    """The caller's account id, resolved at run time (nousergon/strategy#221).
+
+    ``ACCOUNT_ID`` / ``AWS_ACCOUNT_ID`` when the caller sets one, else one
+    ``sts:GetCallerIdentity`` per process (it needs no IAM grant). This file is
+    packaged alone into the weekly-preflight Lambda, so it cannot share
+    ``infrastructure/aws_account.py``, which shells out to the AWS CLI.
+    """
+    for var in ("ACCOUNT_ID", "AWS_ACCOUNT_ID"):
+        value = os.environ.get(var, "").strip()
+        if value:
+            return value
+    import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 ships no inline types
+
+    sts = boto3.client("sts", region_name=_REGION)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # untyped boto3 client
+    account = str(sts.get_caller_identity()["Account"])  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  # untyped boto3 client
+    if not (len(account) == 12 and account.isdigit()):
+        raise RuntimeError(f"sts get-caller-identity returned {account!r}, not a twelve-digit account id")
+    return account
+
+
+def _weekly_sf_arn() -> str:
+    return f"arn:aws:states:{_REGION}:{_account()}:stateMachine:{_WEEKLY_SF_NAME}"
+
+
+def _sf_role_arn() -> str:
+    return f"arn:aws:iam::{_account()}:role/{_SF_ROLE_NAME}"
 
 # Name tag the weekly SF's per-execution dispatch box carries. Every
 # ssm:SendCommand grant against that box is tag-scoped, not instance-scoped,
@@ -87,8 +116,8 @@ _WEEKLY_SPOT_TAG = "alpha-engine-weekly-freshness-spot"
 # role's grant but left substrate-health-gate's enumerating two static instance
 # ARNs, so the first post-merge rehearsal died on AccessDeniedException. Adding
 # a Lambda that sends SSM to this box without adding it here reopens that gap.
-_SSM_SENDING_ROLES = [
-    f"arn:aws:iam::{_ACCOUNT}:role/alpha-engine-substrate-health-gate-role",
+_SSM_SENDING_ROLE_NAMES = [
+    "alpha-engine-substrate-health-gate-role",
 ]
 
 # Same threshold daily_append uses (DAILY_APPEND_MISSING_THRESHOLD).
@@ -1026,7 +1055,7 @@ def check_tool_contracts(ctx: PreflightContext) -> CheckResult:
     sfn = _boto3.client("stepfunctions", region_name=_REGION)
     try:
         live = _json.loads(
-            sfn.describe_state_machine(stateMachineArn=_WEEKLY_SF_ARN)["definition"]
+            cast(str, sfn.describe_state_machine(stateMachineArn=_weekly_sf_arn())["definition"])  # pyright: ignore[reportUnknownMemberType]  # untyped boto3 client
         )
     except Exception as exc:  # noqa: BLE001 — surfaced as fail, not swallowed
         return CheckResult(
@@ -1306,7 +1335,7 @@ def _build_proposed_input(skip_flags: dict[str, bool] | None = None) -> dict:
     base = {
         "pipeline_role": "weekly",
         "run_date": "2026-07-28",
-        "sns_topic_arn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts",  # any account: a static path check
         "ec2_instance_id": "i-0123456789abcdef0",
         "mode": "",
         "research_dry": False,
@@ -1384,7 +1413,7 @@ def check_definition_input_coherence(ctx: PreflightContext) -> CheckResult:
     sfn = _boto3.client("stepfunctions", region_name=_REGION)
     try:
         live = _json.loads(
-            sfn.describe_state_machine(stateMachineArn=_WEEKLY_SF_ARN)["definition"]
+            cast(str, sfn.describe_state_machine(stateMachineArn=_weekly_sf_arn())["definition"])  # pyright: ignore[reportUnknownMemberType]  # untyped boto3 client
         )
     except Exception as exc:  # noqa: BLE001
         return CheckResult(
@@ -1802,7 +1831,7 @@ def check_lambda_memory_headroom(ctx: PreflightContext) -> CheckResult:
 
     try:
         live = _json.loads(
-            sfn.describe_state_machine(stateMachineArn=_WEEKLY_SF_ARN)["definition"]
+            cast(str, sfn.describe_state_machine(stateMachineArn=_weekly_sf_arn())["definition"])  # pyright: ignore[reportUnknownMemberType]  # untyped boto3 client
         )
     except Exception as exc:  # noqa: BLE001
         return CheckResult(
@@ -2274,7 +2303,7 @@ def check_sf_iam_reachability(ctx: PreflightContext) -> CheckResult:
        allowed ``lambda:InvokeFunction`` on it.
     2. The SF execution role is allowed ``ssm:SendCommand`` against the
        per-execution spot box's tag.
-    3. Every additional role in ``_SSM_SENDING_ROLES`` — identities that are
+    3. Every additional role in ``_SSM_SENDING_ROLE_NAMES`` — identities that are
        NOT the SF role but still send SSM to that same box — is likewise
        allowed. This is the sibling-role gap: a fix applied to the role
        someone was looking at, while its twin went untouched.
@@ -2300,7 +2329,7 @@ def check_sf_iam_reachability(ctx: PreflightContext) -> CheckResult:
 
     try:
         live = json.loads(
-            sfn.describe_state_machine(stateMachineArn=_WEEKLY_SF_ARN)["definition"]
+            cast(str, sfn.describe_state_machine(stateMachineArn=_weekly_sf_arn())["definition"])  # pyright: ignore[reportUnknownMemberType]  # untyped boto3 client
         )
     except Exception as exc:  # noqa: BLE001 — surfaced as a fail, not swallowed
         return CheckResult(
@@ -2323,10 +2352,10 @@ def check_sf_iam_reachability(ctx: PreflightContext) -> CheckResult:
                 f"will 404 the moment it executes"
             )
             continue
-        arn = f"arn:aws:lambda:{_REGION}:{_ACCOUNT}:function:{_lambda_base_name(fn)}"
-        if not _simulate(iam, _SF_ROLE_ARN, "lambda:InvokeFunction", arn):
+        arn = f"arn:aws:lambda:{_REGION}:{_account()}:function:{_lambda_base_name(fn)}"
+        if not _simulate(iam, _sf_role_arn(), "lambda:InvokeFunction", arn):
             failures.append(
-                f"{fn}: {_SF_ROLE_ARN.rsplit('/', 1)[-1]} is not allowed "
+                f"{fn}: {_SF_ROLE_NAME} is not allowed "
                 f"lambda:InvokeFunction on it"
             )
 
@@ -2339,8 +2368,9 @@ def check_sf_iam_reachability(ctx: PreflightContext) -> CheckResult:
             "ContextKeyType": "string",
         }
     ]
-    any_instance = f"arn:aws:ec2:{_REGION}:{_ACCOUNT}:instance/*"
-    for role_arn in [_SF_ROLE_ARN, *_SSM_SENDING_ROLES]:
+    any_instance = f"arn:aws:ec2:{_REGION}:{_account()}:instance/*"
+    ssm_sending_roles = [f"arn:aws:iam::{_account()}:role/{name}" for name in _SSM_SENDING_ROLE_NAMES]
+    for role_arn in [_sf_role_arn(), *ssm_sending_roles]:
         checked += 1
         if not _simulate(iam, role_arn, "ssm:SendCommand", any_instance, spot_ctx):
             failures.append(
@@ -2364,7 +2394,7 @@ def check_sf_iam_reachability(ctx: PreflightContext) -> CheckResult:
         message=(
             f"{checked} identity/target pair(s) reachable "
             f"({len(lambda_names)} SF-invoked Lambda(s) exist and are invokable; "
-            f"{1 + len(_SSM_SENDING_ROLES)} role(s) can SendCommand to the spot box)"
+            f"{1 + len(_SSM_SENDING_ROLE_NAMES)} role(s) can SendCommand to the spot box)"
         ),
         details={"lambdas": lambda_names},
         elapsed_seconds=elapsed,

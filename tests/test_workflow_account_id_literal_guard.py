@@ -1,5 +1,5 @@
-"""`alpha-engine-config-I10973` — no AWS account id or S3 bucket literal in any
-workflow's EXECUTABLE lines.
+"""`alpha-engine-config-I10973` — no S3 bucket literal in any workflow's
+EXECUTABLE lines.
 
 This repository is public and its run logs are public. `data-gate.yml` used to
 hardcode `arn:aws:iam::<account>:role/...` and the S3 bucket name; the fix
@@ -8,12 +8,13 @@ VARIABLES (`vars.AWS_ACCOUNT_ID`, `vars.DATA_STORE_URI`) plus an
 `::add-mask::` step ahead of the credentials step, because GitHub masks
 SECRETS and does NOT mask repository variables.
 
-`tests/test_data_report.py::test_the_workflow_carries_no_account_id_or_bucket_literal`
-covered one file. This is the class-level guard the I10973 sweep commissioned:
-every workflow in this directory, with an explicit, rationale-carrying
-allowlist for any hit deliberately left in place (comment lines are already
-exempt — a comment is never executed, so it cannot leak into a run log; this
-guard checks CODE lines only).
+The account id half of this guard moved to
+`tests/test_no_aws_account_id_in_tracked_files.py`, which covers every tracked
+file by pattern without naming the id (nousergon/strategy#221). This file keeps
+the bucket literal, which is workflow-specific: every workflow in this
+directory, with an explicit, rationale-carrying allowlist for any hit
+deliberately left in place (comment lines are exempt — a comment is never
+executed, so it cannot leak into a run log; this guard checks CODE lines only).
 """
 
 from __future__ import annotations
