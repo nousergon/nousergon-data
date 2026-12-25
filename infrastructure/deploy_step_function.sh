@@ -173,17 +173,8 @@ GIT_SHA="${GITHUB_SHA:-$(git -C "$SCRIPT_DIR/.." rev-parse HEAD 2>/dev/null || e
 echo "  Stamping definition with GIT_SHA=${GIT_SHA}"
 STAMPED_ASL="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 trap 'rm -f "$STAMPED_ASL"' EXIT
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-# Strip any existing [git:…] prefix so re-stamping is idempotent
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$ASL_FILE" "$STAMPED_ASL" "$GIT_SHA"
+# Fills the ${ACCOUNT_ID} placeholder too (nousergon/strategy#221).
+python3 "$SCRIPT_DIR/sf_definitions.py" render "$ASL_FILE" "$STAMPED_ASL" --account-id "$ACCOUNT_ID" --git-sha "$GIT_SHA"
 
 # (b) S3 upload FIRST — the CFN read-source must never lag the live machine.
 echo "  Uploading stamped definition to s3://${WEEKLY_SF_S3_BUCKET}/${WEEKLY_SF_S3_KEY}..."
@@ -255,7 +246,7 @@ echo "  State machine ARN: $SM_ARN"
 #
 # This script's remaining responsibility is the SF state machine JSON
 # (upload to S3 + update-state-machine), plus the bootstrap IAM role
-# the CFN template's EventBridgeSfnRoleArn parameter references
+# the CFN template's EventBridge SF targets reference
 # (kept here so a fresh region/account can still be bootstrapped via
 # this script alone; idempotent ``|| true`` on re-runs).
 #

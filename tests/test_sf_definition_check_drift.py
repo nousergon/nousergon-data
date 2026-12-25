@@ -72,7 +72,11 @@ def fake_repo(cd, tmp_path, monkeypatch):
     (infra / "fake.json").write_text(json.dumps(_SAMPLE_DEF, indent=2))
     monkeypatch.setattr(cd, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(cd, "INFRA_DIR", infra)
-    return {"sf_name": "fake-sf", "definition_file": "fake.json"}
+    # The caller's account, as the deploy would resolve it; no sts call.
+    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
+    cd.account_id.cache_clear()
+    yield {"sf_name": "fake-sf", "definition_file": "fake.json"}
+    cd.account_id.cache_clear()
 
 
 # ── codified map against the real repo ──────────────────────────────────────
@@ -156,6 +160,23 @@ def test_check_sf_clean_when_all_three_copies_match(cd, fake_repo):
         cd.subprocess,
         "run",
         side_effect=_dispatcher(live_def=_stamped(_SAMPLE_DEF), s3_def=_stamped(_SAMPLE_DEF)),
+    ):
+        findings = cd._check_sf(fake_repo)
+    assert findings == []
+
+
+def test_check_sf_renders_the_account_placeholder_before_comparing(cd, fake_repo, tmp_path):
+    """The codified file carries ${ACCOUNT_ID} where live AWS holds the account
+    (nousergon/strategy#221). Comparing the raw file would page drift on every
+    definition that names an ARN."""
+    codified = json.loads(json.dumps(_SAMPLE_DEF))
+    codified["States"]["A"]["Result"] = "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts"
+    (tmp_path / "infrastructure" / "fake.json").write_text(json.dumps(codified, indent=2))
+    deployed = json.loads(json.dumps(codified).replace("${ACCOUNT_ID}", "123456789012"))
+    with patch.object(
+        cd.subprocess,
+        "run",
+        side_effect=_dispatcher(live_def=_stamped(deployed), s3_def=_stamped(deployed)),
     ):
         findings = cd._check_sf(fake_repo)
     assert findings == []

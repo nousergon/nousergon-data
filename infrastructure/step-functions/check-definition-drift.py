@@ -24,7 +24,9 @@ regex/JSON parsing of repo sources, live state via the AWS CLI, exit 0/1/2.
 ``[git:<sha>] `` prefix (see deploy-infrastructure.sh); the repo file is
 unstamped. The comparison strips that stamp from both sides and compares
 canonical JSON (sorted keys) — so a stamp-only difference is NOT drift, but
-any real Comment/state/field change is.
+any real Comment/state/field change is. The repo file is first rendered with
+the caller's account in place of its ``${ACCOUNT_ID}`` placeholder
+(``infrastructure/sf_definitions.py``), exactly as the deploy renders it.
 
 Drift cases (all exit non-zero):
   * Live definition differs from the repo file (normalized) — the live
@@ -89,10 +91,13 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 REPO_ROOT = SCRIPT_DIR.parent.parent
 INFRA_DIR = REPO_ROOT / "infrastructure"
 
-# Fallback defaults used only to build the ARN this script queries AWS with
-# (mirrors step-functions/check-drift.py's same constants).
+sys.path.insert(0, str(REPO_ROOT))
+from infrastructure.aws_account import account_id  # noqa: E402 - needs REPO_ROOT on sys.path
+from infrastructure.sf_definitions import render_text  # noqa: E402 - needs REPO_ROOT on sys.path
+
+# Used only to build the ARN this script queries AWS with. The account is the
+# caller's own (infrastructure/aws_account.py), so this public file names none.
 DEFAULT_REGION = "us-east-1"
-DEFAULT_ACCOUNT_ID = "711398986525"
 
 # The S3 bucket/prefix every deploy path stages definitions to — MUST match
 # deploy-infrastructure.sh ($BUCKET) and the CFN DefinitionS3Location keys.
@@ -184,7 +189,7 @@ def _aws_cli(*args: str, allow_missing_patterns: tuple[str, ...] = ()) -> str | 
 
 def _fetch_live_definition(sf_name: str) -> dict | None:
     """Live definition dict, or None when the state machine doesn't exist."""
-    arn = f"arn:aws:states:{DEFAULT_REGION}:{DEFAULT_ACCOUNT_ID}:stateMachine:{sf_name}"
+    arn = f"arn:aws:states:{DEFAULT_REGION}:{account_id()}:stateMachine:{sf_name}"
     out = _aws_cli(
         "stepfunctions",
         "describe-state-machine",
@@ -349,7 +354,7 @@ def stale_checkout_note(stale: list[str], upstream: str = "origin/main") -> str:
     )
 
 
-def _check_sf(entry: dict) -> list[str]:
+def _check_sf(entry: dict[str, str]) -> list[str]:
     sf_name = entry["sf_name"]
     definition_path = INFRA_DIR / entry["definition_file"]
     source_rel = definition_path.relative_to(REPO_ROOT)
@@ -360,7 +365,9 @@ def _check_sf(entry: dict) -> list[str]:
             f"file been renamed without updating SF_DEFINITIONS in this script?"
         ]
     try:
-        repo_def = json.loads(definition_path.read_text())
+        # Rendered the way every deploy path renders it: the codified file
+        # carries a ${ACCOUNT_ID} placeholder where AWS holds the account.
+        repo_def = json.loads(render_text(definition_path.read_text(), account_id()))
     except json.JSONDecodeError as exc:
         return [f"{sf_name}: {source_rel} is not valid JSON ({exc})"]
 

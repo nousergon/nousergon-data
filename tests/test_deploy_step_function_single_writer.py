@@ -152,7 +152,7 @@ def test_definition_is_stamped_from_the_repo_file() -> None:
         "the deploy must read the repo file infrastructure/step_function.json "
         "— it is the sole source of truth (config#2273)."
     )
-    assert '"$ASL_FILE" "$STAMPED_ASL" "$GIT_SHA"' in text, (
+    assert 'sf_definitions.py" render "$ASL_FILE" "$STAMPED_ASL" --account-id "$ACCOUNT_ID" --git-sha "$GIT_SHA"' in text, (
         "the git-SHA stamp step (repo file -> stamped artifact) is missing — "
         "both deploy paths must emit byte-identical stamped artifacts for the "
         "same commit (mirrors deploy-infrastructure.sh)."

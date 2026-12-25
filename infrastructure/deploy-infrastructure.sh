@@ -104,47 +104,16 @@ DAILY_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 EOD_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 EOD_RECONCILE_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 trap "rm -f '$SAT_STAMPED' '$DAILY_STAMPED' '$EOD_STAMPED' '$EOD_RECONCILE_STAMPED'" EXIT
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-# Strip any existing [git:…] prefix so re-stamping is idempotent
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function.json" "$SAT_STAMPED" "$GIT_SHA"
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function_daily.json" "$DAILY_STAMPED" "$GIT_SHA"
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function_eod.json" "$EOD_STAMPED" "$GIT_SHA"
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function_eod_reconcile.json" "$EOD_RECONCILE_STAMPED" "$GIT_SHA"
+# sf_definitions.py render fills the ${ACCOUNT_ID} placeholder the codified
+# definitions carry (this repo is public, nousergon/strategy#221) and stamps
+# the Comment. It is the one writer every deploy path shares.
+render_sf() {
+    python3 "$SCRIPT_DIR/sf_definitions.py" render "$1" "$2" --account-id "$ACCOUNT_ID" --git-sha "$GIT_SHA"
+}
+render_sf "$SCRIPT_DIR/step_function.json" "$SAT_STAMPED"
+render_sf "$SCRIPT_DIR/step_function_daily.json" "$DAILY_STAMPED"
+render_sf "$SCRIPT_DIR/step_function_eod.json" "$EOD_STAMPED"
+render_sf "$SCRIPT_DIR/step_function_eod_reconcile.json" "$EOD_RECONCILE_STAMPED"
 
 # ── 2b. Validate-ALL preflight BEFORE any S3 upload or update (config#1897) ──
 # All-or-nothing gate. `aws stepfunctions validate-state-machine-definition` is
@@ -250,7 +219,7 @@ EOD_RECONCILE_ARN="arn:aws:states:$REGION:${ACCOUNT_ID}:stateMachine:ne-postclos
 # alpha-engine-config-I2544/I2545: CFN-managed pair, same update-if-present/
 # defer-to-CFN-if-absent pattern as SAT_ARN/DAILY_ARN (both are
 # AWS::StepFunctions::StateMachine resources in the CFN template now).
-# Shared SF execution role (the CFN StepFunctionsRoleArn default; all three
+# Shared SF execution role (the role the CFN template names for the SFs; all three
 # orchestration SFs run under it). Used only for the EOD create-if-absent path.
 SF_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/alpha-engine-step-functions-role"
 
@@ -372,7 +341,7 @@ python3 "$SCRIPT_DIR/weekly_cadence_drift.py" --enforce
 # The CFN template's WeekdayPipelineSchedule (AWS::Scheduler::Schedule, migrated
 # from AWS::Events::Rule in #816) is fired by EventBridge Scheduler, which — at
 # CreateSchedule/UpdateSchedule time — validates that its RoleArn
-# (EventBridgeSfnRoleArn → alpha-engine-eventbridge-sfn-role) is assumable by
+# (alpha-engine-eventbridge-sfn-role) is assumable by
 # scheduler.amazonaws.com. Before #816 this role backed only AWS::Events::Rule
 # targets, so its trust policy listed only events.amazonaws.com. The
 # scheduler.amazonaws.com grant was added ONLY to the manual deploy_step_function.sh

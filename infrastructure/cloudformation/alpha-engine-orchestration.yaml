@@ -19,47 +19,12 @@ Parameters:
     Default: i-018eb3307a21329bf
     Description: Trading EC2 instance ID (runs executor, started/stopped daily)
 
-  ResearchLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-research-runner:live
-
-  DataCollectorLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-data-collector:live
-
-  # alpha-engine-config-I2722 (2026-07-16): the predictor-health-check Lambda
-  # is managed OUTSIDE this stack (operator-deployed, no --bootstrap IAM here)
-  # — same pattern as the other Lambda ARN Parameters above, this stack only
-  # wires EventBridge glue to it by ARN.
-  PredictorHealthCheckLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-predictor-health-check:live
-
-  # config-I7249: operator-deployed like every Lambda ARN Parameter above.
-  PreflightSweepDispatcherLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-preflight-sweep-dispatcher
-
-  StepFunctionsRoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/alpha-engine-step-functions-role
-
-  EventBridgeSfnRoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/alpha-engine-eventbridge-sfn-role
-
-  EventBridgeEc2RoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/alpha-engine-eventbridge-role
-
-  # alpha-engine-config-I12323 (C41): the Firehose delivery role for the alert
-  # log below. Codified and bootstrapped in nous-ergon-ops
-  # (infrastructure/iam/nousergon-alert-log-firehose-role/), not here. This
-  # repo is public and this stack holds no IAM, the same as every role
-  # parameter above.
-  AlertLogFirehoseRoleArn:
-    Type: String
-    Default: arn:aws:iam::711398986525:role/nousergon-alert-log-firehose-role
+  # The Lambda and IAM role ARNs this stack wires to are built in place with
+  # !Sub from AWS::Region and AWS::AccountId, so this public template names no
+  # account (nousergon/strategy#221). They were Parameters with account-bearing
+  # Defaults that no deploy ever overrode. The Lambdas are operator-deployed
+  # outside this stack (config-I2722, config-I7249); the roles are codified and
+  # bootstrapped in nous-ergon-ops (infrastructure/iam/), not here.
 
   AlertEmail:
     Type: String
@@ -193,7 +158,7 @@ Resources:
     Type: AWS::StepFunctions::StateMachine
     Properties:
       StateMachineName: ne-weekly-freshness-pipeline
-      RoleArn: !Ref StepFunctionsRoleArn
+      RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-step-functions-role'
       DefinitionS3Location:
         Bucket: alpha-engine-research
         Key: infrastructure/step_function.json
@@ -229,7 +194,7 @@ Resources:
     Type: AWS::StepFunctions::StateMachine
     Properties:
       StateMachineName: ne-preopen-trading-pipeline
-      RoleArn: !Ref StepFunctionsRoleArn
+      RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-step-functions-role'
       DefinitionS3Location:
         Bucket: alpha-engine-research
         Key: infrastructure/step_function_daily.json
@@ -280,7 +245,7 @@ Resources:
         # FILE; the deploy scripts no longer touch EventBridge.
         - Id: saturday-pipeline
           Arn: !Ref SaturdayPipeline
-          RoleArn: !Ref EventBridgeSfnRoleArn
+          RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-sfn-role'
           # pipeline_role tag (Option-D 2026-05-25): identifies this as the
           # canonical Saturday weekly cadence run. Page 25 filters to
           # role="weekly" by default so smoke / recovery / operator-replay
@@ -472,7 +437,7 @@ Resources:
         # input — the same payload the old AWS::Events::Rule target's
         # top-level Input carried verbatim.
         Arn: 'arn:aws:scheduler:::aws-sdk:sfn:startExecution'
-        RoleArn: !Ref EventBridgeSfnRoleArn
+        RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-sfn-role'
         # pipeline_role="daily" (Option-D 2026-05-25): identifies this as
         # the canonical weekday trading-cadence run. Page 25 filters to
         # role="daily" by default for the Weekday section.
@@ -536,7 +501,7 @@ Resources:
       State: ENABLED
       Targets:
         - Id: predictor-health-check
-          Arn: !Ref PredictorHealthCheckLambdaArn
+          Arn: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:alpha-engine-predictor-health-check:live'
           Input: '{"action": "check"}'
           # Bounded retry: a once-a-day check needs at most a couple of
           # re-deliveries, not the AWS default of 185 (cost gate).
@@ -547,7 +512,7 @@ Resources:
   PredictorHealthCheckTriggerPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Ref PredictorHealthCheckLambdaArn
+      FunctionName: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:alpha-engine-predictor-health-check:live'
       Action: lambda:InvokeFunction
       Principal: events.amazonaws.com
       SourceArn: !GetAtt PredictorHealthCheckTrigger.Arn
@@ -578,7 +543,7 @@ Resources:
       State: ENABLED
       Target:
         Arn: 'arn:aws:scheduler:::aws-sdk:ec2:stopInstances'
-        RoleArn: !Ref EventBridgeEc2RoleArn
+        RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-role'
         Input: !Sub '{"InstanceIds": ["${TradingInstanceId}"]}'
 
   # --------------------------------------------------------------------------
@@ -697,7 +662,7 @@ Resources:
       State: ENABLED
       Targets:
         - Id: preflight-sweep
-          Arn: !Ref PreflightSweepDispatcherLambdaArn
+          Arn: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:alpha-engine-preflight-sweep-dispatcher'
           Input: '{"mode": "scheduled"}'
 
   # --------------------------------------------------------------------------
@@ -747,7 +712,7 @@ Resources:
       DeliveryStreamType: DirectPut
       ExtendedS3DestinationConfiguration:
         BucketARN: arn:aws:s3:::alpha-engine-research
-        RoleARN: !Ref AlertLogFirehoseRoleArn
+        RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/nousergon-alert-log-firehose-role'
         Prefix: 'ops/alerts/v1/dt=!{timestamp:yyyy-MM-dd}/'
         ErrorOutputPrefix: 'ops/alerts/v1-errors/!{firehose:error-output-type}/dt=!{timestamp:yyyy-MM-dd}/'
         BufferingHints:
@@ -775,7 +740,7 @@ Resources:
       Targets:
         - Id: nousergon-alert-log
           Arn: !GetAtt AlertLogDeliveryStream.Arn
-          RoleArn: !Ref EventBridgeSfnRoleArn
+          RoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/alpha-engine-eventbridge-sfn-role'
 
   # alpha-engine-config-I13040: metric source for the ArcticDB delete alarm.
   # The bucket has EventBridge notifications on, so S3 emits `Object Deleted`
