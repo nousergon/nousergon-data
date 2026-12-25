@@ -687,6 +687,8 @@ def _alert_over_budget(rows: list[dict[str, Any]], period: str) -> bool:  # pyri
         return alerts.publish(
             text, severity="warning", source="expense-collector", sns=False,
             dedup_key=dedup_key, dedup_window_min=_DEDUP_WINDOW_MIN, chat_cooldown="key",
+            # Without a declared operator action krepis records it tracked-only.
+            action="top up this provider balance before it reaches zero",
             raise_on_total_failure=False,  # delivery surface only
         ).any_ok
     except Exception as exc:  # noqa: BLE001 — delivery surface only
@@ -765,6 +767,8 @@ def _alert_balance_depletion(row: dict, period: str) -> bool:
         return alerts.publish(
             text, severity="critical", source=BALANCE_ALERT_SOURCE, sns=False,
             dedup_key=dedup_key, dedup_window_min=_DEDUP_WINDOW_MIN, chat_cooldown="key",
+            # Without a declared operator action krepis records it tracked-only.
+            action="top up this provider balance before it reaches zero",
             raise_on_total_failure=False,  # delivery surface only
         ).any_ok
     except Exception as exc:  # noqa: BLE001 — delivery surface only

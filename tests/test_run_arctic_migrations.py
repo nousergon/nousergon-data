@@ -394,6 +394,22 @@ def test_notify_passes_explicit_source_to_alerts_publish(mod, monkeypatch):
     assert calls[0]["source"] == "arctic-migration"
 
 
+def test_a_critical_migration_alert_declares_an_operator_action_so_it_reaches_chat(mod, monkeypatch):
+    """krepis records a critical with no declared operator action tracked-only,
+    whatever the registry row says, so a failed or refused migration would page
+    no one. Judged by krepis's own rule; an info outcome stays action-free."""
+    from krepis import alerts
+
+    calls = []
+    monkeypatch.setattr(alerts, "publish", lambda text, **kw: calls.append((text, kw)))
+
+    mod.notify(outcome="failure", severity="critical", text="failed", dedup_key="k", context={})
+    mod.notify(outcome="success", severity="info", text="ok", dedup_key="k2", context={})
+    (crit_text, crit_kw), (_, info_kw) = calls
+    assert alerts.declares_operator_action(crit_text, crit_kw.get("action"))
+    assert info_kw.get("action") is None
+
+
 def test_write_completion_marker_swallows_s3_failure(mod, monkeypatch):
     class _BoomS3:
         def put_object(self, **kw):

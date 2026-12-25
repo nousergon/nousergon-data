@@ -242,6 +242,12 @@ def write_completion_marker(
         return False
 
 
+ARCTIC_MIGRATION_ACTION = (
+    "read the migration run log, fix the failing migration, then re-run the "
+    "ArcticDB migration workflow"
+)
+
+
 def notify(
     *, outcome: str, severity: str, text: str, dedup_key: str, context: Mapping[str, object]
 ) -> None:
@@ -263,6 +269,9 @@ def notify(
             source="arctic-migration",
             sns=False,
             silent=True if severity == "info" else None,
+            # krepis holds a warning/error/critical with no declared operator
+            # action off the chat (tracked-only); these criticals need one.
+            action=None if severity == "info" else ARCTIC_MIGRATION_ACTION,
             dedup_key=dedup_key,
             dedup_window_min=1440,
             chat_cooldown="key",

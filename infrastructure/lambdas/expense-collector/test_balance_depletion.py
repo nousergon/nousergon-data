@@ -267,3 +267,23 @@ def test_balance_alert_publishes_under_its_own_paging_source():
              "days_to_zero": 2.0, "mtd_cost_usd": 15.0}, "2026-08")
     assert captured["source"] == index.BALANCE_ALERT_SOURCE
     assert captured["source"] == "expense-collector/balance-depletion"
+
+
+def test_balance_alert_declares_an_operator_action_so_krepis_does_not_hold_it():
+    """krepis records a critical with no declared operator action tracked-only
+    (no chat), whatever its registry row says. The balance alert must declare
+    one, judged by krepis's own rule, not by a copy of it."""
+    from krepis.alerts import declares_operator_action
+
+    captured = {}
+
+    def _notify(text, **kw):
+        captured.update(kw)
+        captured["text"] = text
+        return mock.MagicMock(any_ok=True)
+
+    with mock.patch.object(index.alerts, "publish", _notify):
+        index._alert_balance_depletion(
+            {"key": "deepseek", "label": "DeepSeek", "funded_balance_usd": 1.0,
+             "days_to_zero": 2.0, "mtd_cost_usd": 15.0}, "2026-08")
+    assert declares_operator_action(captured["text"], captured.get("action"))
