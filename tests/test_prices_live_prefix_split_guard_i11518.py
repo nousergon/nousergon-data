@@ -278,13 +278,13 @@ def test_production_split_scan_maps_polygon_events(monkeypatch):
     import polygon_client
 
     client = MagicMock()
-    client.get_recent_splits.return_value = [
+    client.get_all_splits_between.return_value = [
         {"ticker": "NVDA", "execution_date": "2026-09-22", "split_from": 1, "split_to": 10},
     ]
     monkeypatch.setattr(polygon_client, "polygon_client", lambda *a, **k: client)
     (action,) = prices._polygon_split_scan("2026-08-25", THU)
     assert (action.ticker, action.ex_date, action.split_to) == ("NVDA", "2026-09-22", 10)
-    client.get_recent_splits.assert_called_once_with("2026-08-25", THU)
+    client.get_all_splits_between.assert_called_once_with("2026-08-25", THU)
 
 
 # ── collect() carries the guard's decisions ─────────────────────────────────

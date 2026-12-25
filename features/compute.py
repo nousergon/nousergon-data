@@ -820,6 +820,29 @@ def _fill_vwap_from_same_basis_delta(
     return base
 
 
+def _splits_past_cache_end(
+    ticker: str, actions: list[ca.CorporateAction], cache: pd.DataFrame,
+) -> list[ca.CorporateAction]:
+    """The splits in ``actions`` that go ex after ``cache``'s last bar.
+
+    Only those are restated by the weekly backfill: every cache row is still on
+    the old basis for them. A split the cache spans is the price-cache
+    refresh's to carry (``collectors.price_cache_splits``), and is logged here.
+    """
+    last = _safe_last_date(cache.index)
+    if last is None:
+        return actions
+    cache_end = last.strftime("%Y-%m-%d")
+    owned = [a for a in actions if str(a.ex_date)[:10] <= cache_end]
+    if owned:
+        log.info(
+            "%s: %d split(s) with an ex-date inside the price cache (through %s) "
+            "are carried on the cache's basis, not restated again: %s",
+            ticker, len(owned), cache_end, [a.action_id for a in owned],
+        )
+    return [a for a in actions if str(a.ex_date)[:10] > cache_end]
+
+
 def _apply_daily_delta(
     s3: Any,  # pyright: ignore[reportExplicitAny] - untyped S3 SDK / recording client
     bucket: str, date_str: str, price_data: dict[str, pd.DataFrame],
@@ -1041,6 +1064,15 @@ def _apply_daily_delta(
         # restated series (the daily snapshot loads the restated ArcticDB) is a
         # no-op rather than a double-apply.
         ticker_actions = actions_by_ticker.get(ticker)
+        if ticker_actions and not override_base:
+            # The weekly backfill's base is the price cache, and the price-cache
+            # refresh (collectors.price_cache_splits) puts every scanned split it
+            # spans on the adjusted basis. Restating those rows again here would
+            # double-adjust them, and for a near-1 factor (a stock dividend) the
+            # evidence gate in ``ca.apply`` cannot tell.
+            ticker_actions = _splits_past_cache_end(
+                ticker, cast("list[ca.CorporateAction]", ticker_actions), slim_df,
+            )
         if ticker_actions:
             combined, applied = ca.apply(
                 combined, ticker_actions,

@@ -1,0 +1,207 @@
+"""Every split or stock dividend the polygon scan reports reaches the price
+cache, whatever the size of its boundary move (collectors/price_cache_splits.py).
+
+Measured 2026-12-25 (read-only): CBSH's 5% stock dividend (polygon ``1:1.05``,
+ex 2026-12-01) was missing from every vendor refresh, so the cache held 11-27
+54.16 and 11-30 53.73 where the adjusted closes are 51.58 and 51.17. The move
+on the ex-date (~ -7%) is below the jump audit's screen, the split guard skips
+near-1 factors, and the rebuild's restatement was already marked applied, so
+nothing restated it. The prices here are synthetic, shaped like that case.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+from datetime import datetime, timezone
+
+import pandas as pd
+import pytest
+
+from collectors import prices
+from collectors.price_cache_splits import (
+    REFLECTED,
+    UNREFLECTED,
+    SplitRestater,
+)
+from corporate_actions import CorporateAction
+
+EX = "2026-12-01"
+STOCK_DIVIDEND = CorporateAction.from_split("CBSH", EX, 1, 1.05)
+
+# Unadjusted market closes around the ex-date (what polygon adjusted=false serves).
+RAW = {
+    "2026-11-24": 53.69, "2026-11-25": 54.02, "2026-11-26": 54.10, "2026-11-27": 54.16,
+    "2026-11-30": 53.73, "2026-12-01": 49.92, "2026-12-02": 49.35, "2026-12-03": 48.48,
+}
+
+
+def _vendor_frame(*, adjusted: bool) -> pd.DataFrame:
+    idx = pd.DatetimeIndex(list(RAW))
+    close = pd.Series(list(RAW.values()), index=idx)
+    if adjusted:
+        close[close.index < pd.Timestamp(EX)] /= 1.05
+    return pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Volume": 1_050_000},
+        index=idx,
+    )
+
+
+def _raw_reference(calls: list[str] | None = None):
+    def bars(ticker: str, start: str, end: str) -> pd.DataFrame:
+        if calls is not None:
+            calls.append(ticker)
+        idx = pd.DatetimeIndex(list(RAW))
+        return pd.DataFrame({"Close": list(RAW.values())}, index=idx)
+    return bars
+
+
+def _restater(*actions: CorporateAction, reference=None) -> SplitRestater:
+    return SplitRestater(lambda: list(actions), reference_bars=reference or _raw_reference())
+
+
+def test_small_stock_dividend_is_restated():
+    from features.compute import _ACTION_JUMP_SCREEN_THRESHOLD
+
+    vendor = _vendor_frame(adjusted=False)
+    move = vendor.loc[EX, "Close"] / vendor.loc["2026-11-30", "Close"] - 1
+    assert abs(move) < _ACTION_JUMP_SCREEN_THRESHOLD  # the jump audit never sees it
+
+    restater = _restater(STOCK_DIVIDEND)
+    out = restater.restate("CBSH", vendor)
+
+    assert out.loc["2026-11-30", "Close"] == pytest.approx(53.73 / 1.05)
+    assert out.loc["2026-11-27", "Close"] == pytest.approx(54.16 / 1.05)
+    assert out.loc[EX, "Close"] == 49.92  # the ex-date and after are the market's own
+    assert out.loc["2026-11-30", "Volume"] == round(1_050_000 * 1.05)
+    assert out["Volume"].dtype == vendor["Volume"].dtype
+    assert restater.restated == {"CBSH": [EX]}
+    assert restater.report()["splits_restated"] == 1
+
+
+def test_already_adjusted_series_is_not_double_adjusted():
+    vendor = _vendor_frame(adjusted=True)
+    restater = _restater(STOCK_DIVIDEND)
+
+    assert restater.verdict("CBSH", vendor, STOCK_DIVIDEND)[0] == REFLECTED
+    out = restater.restate("CBSH", vendor)
+    pd.testing.assert_frame_equal(out, vendor)
+    assert restater.restated == {}
+
+    # Restating our own output is a no-op too: the evidence is the market's
+    # unadjusted closes, never the series' own history.
+    once = _restater(STOCK_DIVIDEND).restate("CBSH", _vendor_frame(adjusted=False))
+    pd.testing.assert_frame_equal(_restater(STOCK_DIVIDEND).restate("CBSH", once), once)
+
+
+def test_unverifiable_stock_dividend_is_uploaded_as_sent_and_reported(caplog):
+    def down(ticker: str, start: str, end: str) -> pd.DataFrame:
+        raise ConnectionError("polygon down ?apiKey=SECRET")
+
+    vendor = _vendor_frame(adjusted=False)
+    restater = _restater(STOCK_DIVIDEND, reference=down)
+    with caplog.at_level(logging.ERROR):
+        out = restater.restate("CBSH", vendor)
+        summary = restater.report()
+    pd.testing.assert_frame_equal(out, vendor)
+    assert summary["splits_unverified"] == 1
+    assert "could not be verified" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_large_split_the_vendor_missed_is_restated_from_the_boundary_alone():
+    split = CorporateAction.from_split("NVDA", "2026-09-22", 1, 4)
+    idx = pd.bdate_range(end="2026-10-02", periods=20)
+    closes = [400.0 + i for i in range(20)]
+    frame = pd.DataFrame({"Close": closes}, index=idx)
+    frame.loc[frame.index >= pd.Timestamp("2026-09-22"), "Close"] /= 4
+    calls: list[str] = []
+    restater = _restater(split, reference=_raw_reference(calls))
+
+    out = restater.restate("NVDA", frame)
+    assert out.loc["2026-09-21", "Close"] == pytest.approx(frame.loc["2026-09-21", "Close"] / 4)
+    assert calls == []  # a 4:1 boundary settles itself; no polygon call
+    assert restater.restate("NVDA", out).equals(out)
+
+
+def test_split_scan_failure_is_reported_never_read_as_no_splits(caplog):
+    def broken() -> list:
+        raise ConnectionError("polygon down")
+
+    restater = SplitRestater(broken, reference_bars=_raw_reference())
+    vendor = _vendor_frame(adjusted=False)
+    with caplog.at_level(logging.ERROR):
+        assert restater.restate("CBSH", vendor) is vendor
+        assert restater.report()["split_scan_failed"] == 1
+    assert "split scan failed" in caplog.text
+    with pytest.raises(RuntimeError):
+        restater.within("2026-11-01", "2026-12-26")
+
+
+class _FakeS3:
+    def __init__(self, frame: pd.DataFrame) -> None:
+        self._frame = frame
+
+    def get_object(self, Bucket: str, Key: str) -> dict:
+        buf = io.BytesIO()
+        self._frame.to_parquet(buf)
+        return {"Body": io.BytesIO(buf.getvalue())}
+
+
+def test_fresh_parquet_missing_a_stock_dividend_is_refetched():
+    """The split guard re-fetches a fresh parquet whose near-1 split it can now verify."""
+    written = datetime(2026, 12, 3, 22, 0, tzinfo=timezone.utc)
+    fresh = {"CBSH": ("reference/price_cache/CBSH.parquet", written)}
+    restater = _restater(STOCK_DIVIDEND)
+
+    forced = prices._split_guard(
+        _FakeS3(_vendor_frame(adjusted=False)), "b", fresh, pd.Timestamp("2026-12-04").date(),
+        split_scan=restater.within, split_restater=restater,
+    )
+    assert "does not carry it" in forced["CBSH"]
+
+    assert prices._split_guard(
+        _FakeS3(_vendor_frame(adjusted=True)), "b", fresh, pd.Timestamp("2026-12-04").date(),
+        split_scan=restater.within, split_restater=restater,
+    ) == {}
+    assert restater.verdict("CBSH", _vendor_frame(adjusted=False), STOCK_DIVIDEND)[0] == UNREFLECTED
+
+
+class _Registry:
+    def list_actions(self, types: list[str]) -> list:
+        return [STOCK_DIVIDEND]
+
+    def is_applied(self, store: str, action_id: str) -> bool:
+        return False
+
+    def record_detected(self, action: CorporateAction, run_id: str) -> None:
+        pass
+
+    def mark_applied(self, action: CorporateAction, store: str, run_id: str | None = None) -> None:
+        raise AssertionError("the rebuild must not restate a cache that spans the ex-date")
+
+
+def test_rebuild_carries_the_restated_cache_without_restating_it_again(monkeypatch):
+    """The weekly ArcticDB rebuild (override_base=False) writes the cache's basis."""
+    from features import compute as _c
+
+    cache = _vendor_frame(adjusted=True)
+    pin = cache.iloc[:3].copy()  # a stale cache that pins the delta window before the ex-date
+    monkeypatch.setattr(_c, "_detect_split_actions", lambda *a, **k: {"CBSH": [STOCK_DIVIDEND]})
+    delta = pd.DataFrame(
+        {"Open": [48.9], "High": [48.9], "Low": [48.9], "Close": [48.9], "Volume": [1.0]},
+        index=pd.Index(["CBSH"], name="ticker"),
+    )
+    monkeypatch.setattr(
+        _c, "_load_delta_from_daily_closes",
+        lambda *a, **k: {"CBSH": [{"date": pd.Timestamp("2026-12-04"), **delta.loc["CBSH"].to_dict()}]},
+    )
+
+    out, split_tickers = _c._apply_daily_delta(
+        None, "b", "2026-12-04", {"CBSH": cache.copy(), "PIN": pin},
+        registry=_Registry(), override_base=False,  # pyright: ignore[reportArgumentType] - minimal registry fake
+    )
+    cbsh = out["CBSH"]["Close"]
+    assert cbsh.loc["2026-11-30"] == pytest.approx(53.73 / 1.05)
+    assert cbsh.loc["2026-12-04"] == 48.9
+    assert "CBSH" not in split_tickers
