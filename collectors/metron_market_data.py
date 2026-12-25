@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import time
 from bisect import bisect_left
 from datetime import date, datetime, timezone
@@ -1667,6 +1668,25 @@ D20_SPINE_WINDOW_SESSIONS = 5
 #: instruments that cannot do better, while 1 still names each lag-2 day.
 D20_MAX_BAR_LAG_SESSIONS = 1
 
+#: The lag class for mutual funds: their oldest bar that still counts as covered.
+#: A fund strikes one NAV after the close and the vendor often lands it late, so
+#: lag 1 is its normal state and lag 2 happens occasionally (2026-12-23: three
+#: funds' 12-22 NAV absent at the fetch, lag 2, D20 degraded; 12-24: lag 1). Two
+#: still names a fund whose NAV is a full session overdue.
+D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS = 2
+
+#: A US mutual fund by its symbol, the Nasdaq Fund Network convention: five
+#: letters, the fifth an ``X`` (FNILX, VMFXX). No listed security takes that
+#: form, and an exchange-suffixed listing (``1299.HK``) cannot match.
+_MUTUAL_FUND_SYMBOL = re.compile(r"^[A-Z]{4}X$")
+
+
+def d20_max_bar_lag(yf_symbol: str) -> int:
+    """The bar-lag limit for ``yf_symbol``'s class: mutual funds get their own."""
+    if _MUTUAL_FUND_SYMBOL.match(yf_symbol):
+        return D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS
+    return D20_MAX_BAR_LAG_SESSIONS
+
 
 def _grade_spine_window(s3_client: Any, bucket: str, run_date: str, *, denominator) -> dict:
     """D20's spine-window reading, as one manifest guard entry (`alpha-engine-config-I10780`).
@@ -1676,7 +1696,8 @@ def _grade_spine_window(s3_client: Any, bucket: str, run_date: str, *, denominat
     the reading is of what a consumer will read, not of what this process meant
     to write — and grades them with ``validators/expectations.py::check_spine_window``:
     a missing, empty or misdated session, and a symbol whose bar is older than
-    :data:`D20_MAX_BAR_LAG_SESSIONS`, are each named. Runs on the failure path
+    :data:`D20_MAX_BAR_LAG_SESSIONS` (mutual funds:
+    :data:`D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS`), are each named. Runs on the failure path
     too, so a run whose write failed still records which sessions the spine has.
 
     Staged on ``expectations.SPINE_WINDOW_GUARD`` (`sf-pipeline-policy` §7a),
@@ -1702,6 +1723,7 @@ def _grade_spine_window(s3_client: Any, bucket: str, run_date: str, *, denominat
             documents=documents,
             denominator_symbols=denominator,
             max_bar_lag_sessions=D20_MAX_BAR_LAG_SESSIONS,
+            max_bar_lag_for=d20_max_bar_lag,
             bar_lag=lambda bar, session: trading_days_stale(date.fromisoformat(bar), session),
             floor=D20_COMPLETENESS_FLOOR,
         )

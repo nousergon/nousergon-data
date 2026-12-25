@@ -346,3 +346,53 @@ def test_the_proposed_values_are_the_ones_the_collector_grades_with():
     to either is a visible diff in review rather than a silent edit."""
     assert metron_market_data.D20_SPINE_WINDOW_SESSIONS == 5
     assert metron_market_data.D20_MAX_BAR_LAG_SESSIONS == 1
+    assert metron_market_data.D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS == 2
+
+
+# ── The mutual-fund lag class (2026-12-23: three funds' NAV at lag 2 degraded D20) ──
+
+
+def _check_with_classes(closes: dict):
+    return expectations.check_spine_window(
+        unit_id="D20",
+        session=SESSION,
+        documents=_window(**{SESSION: _doc(SESSION, closes=closes)}),
+        denominator_symbols=UNIVERSE,
+        max_bar_lag_sessions=metron_market_data.D20_MAX_BAR_LAG_SESSIONS,
+        max_bar_lag_for=metron_market_data.d20_max_bar_lag,
+        bar_lag=_lag,
+        exclusions=EXCLUSIONS,
+        suffix_map=SUFFIX_MAP,
+        class_rules=expectations.load_class_rules(),
+    )
+
+
+def _closes_with(symbol: str, bar_date: str) -> dict:
+    closes = dict(_doc(SESSION)["closes"])
+    closes[symbol] = {"close": 1.0, "currency": "USD", "bar_date": bar_date}
+    return closes
+
+
+def test_a_late_mutual_fund_nav_does_not_degrade_the_spine():
+    reading = _check_with_classes(_closes_with("FNILX", "2026-09-30"))  # lag 2
+    assert reading.verdict == "ok", reading.detail
+
+
+def test_an_equity_two_sessions_stale_still_degrades_the_spine():
+    reading = _check_with_classes(_closes_with("AAPL", "2026-09-30"))  # lag 2
+    assert reading.verdict == "below_floor"
+    assert "AAPL@2026-09-30 (lag 2)" in reading.detail
+
+
+def test_a_mutual_fund_three_sessions_stale_still_degrades_the_spine():
+    reading = _check_with_classes(_closes_with("FNILX", "2026-09-29"))  # lag 3
+    assert reading.verdict == "below_floor"
+    assert "FNILX@2026-09-29 (lag 3, class limit 2)" in reading.detail
+
+
+@pytest.mark.parametrize(
+    ("symbol", "limit"),
+    [("FNILX", 2), ("VMFXX", 2), ("AAPL", 1), ("XOMX", 1), ("1299.HK", 1), ("GOOGL", 1), ("ATAI.CVR", 1)],
+)
+def test_only_mutual_fund_symbols_get_the_fund_lag_class(symbol, limit):
+    assert metron_market_data.d20_max_bar_lag(symbol) == limit
