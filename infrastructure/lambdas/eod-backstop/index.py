@@ -25,17 +25,20 @@ event it receives:
     EventBridge redelivery is an ``ExecutionAlreadyExists`` no-op). A FAILED or
     TIMED_OUT collection still starts it: the reconcile's precondition probe
     and self-heal loop are what act on a collection that did not land.
-  * the RECONCILE BACKSTOP — ``alpha-engine-eod-reconcile-backstop-daily``
+  * the EOD COLLECTION BACKSTOP — ``alpha-engine-eod-reconcile-backstop-daily``
     (02:15 UTC TUE-SAT = 22:15 EDT / 21:15 EST, after the collection's cron plus
     the declared caps of every workload it runs) sends ``{"mode":
-    "reconcile-backstop"}``. If the day's eod_pnl row is still missing, no
-    reconcile and no EOD collection is RUNNING, and this backstop has not
-    already fired for the day, it starts the reconcile pipeline. That covers
-    the collection's trigger never firing (the reconcile's own heal loop then
-    starts the collection) and this Lambda's event path failing. A second miss
-    is a page, not another boot: ``alpha-engine-eod-snapshot-existence-check``
-    (23:30 ET) pages on the missing eod_pnl row independently, and every raise
-    here trips the Lambda-error alarm.
+    "reconcile-backstop"}``. REPOINTED for strategy#233: ne-postclose-reconcile-
+    pipeline goes off on 2027-01-07, and with it the heal loop that restarted the
+    collection. If the session's EOD partition is still missing (the answer of
+    ``alpha-engine-eod-precondition-probe``, the same probe the collection's own
+    PreconditionGate asks) and no ``ne-data-collection-eod`` execution is
+    RUNNING, it starts that collection directly, with the input its schedule
+    carries, once per session (the execution name carries the session, so a
+    second start is ``ExecutionAlreadyExists``). That covers the schedule never
+    firing and an execution that ended before healing itself. The collection's
+    own gate re-runs and pages from there; every raise here trips the
+    Lambda-error alarm and the function's invocations floor watches it run.
 
 The original post-close backstop's history follows, unchanged in substance.
 
@@ -77,8 +80,8 @@ is retained purely to TAG the dispatch (``triggered_by``) for observability,
 never to gate it.
 
 If the box is already stopped, EOD either ran (success or failure — both end
-in stopping the box, and a completed EOD leaves its eod_pnl row, caught by
-the ``_eod_did_its_job`` guard) or the box never
+in stopping the box, and a completed EOD leaves its snapshot, caught by
+the ``_snapshot_present`` guard) or the box never
 booted (caught by the widened dispatch above). The late-discovery case (box
 long gone, gap found days later) is NOT this Lambda's job — that is the IBKR
 Flex Query ``eod_pnl`` backfill (config#1229).
@@ -86,7 +89,7 @@ Flex Query ``eod_pnl`` backfill (config#1229).
 The EOD SF's own DynamoDB mutex (``AcquireMutex``) is the concurrency
 backstop: if a daemon-triggered EOD is mid-flight when this fires, our
 StartExecution would only hit ``MutexConflict`` and fail cleanly — but the
-``_eod_did_its_job`` guard means we don't even attempt it.
+``_eod_running`` guard means we don't even attempt it.
 
 CaptureSnapshot on a freshly-booted box (config-I6690 evidence, verified
 against crucible-executor + step_function_eod.json, not assumed): IB Gateway
@@ -130,14 +133,12 @@ import os
 import time
 from datetime import date, datetime, timezone
 from datetime import time as dtime
-from typing import Optional
+from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import boto3
 
 from nousergon_lib.trading_calendar import is_trading_day, last_closed_trading_day
-
-from eod_artifact_verification import verify_eod_artifacts
 
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -181,7 +182,18 @@ COLLECTION_TRIGGERED_BY = {
     "TIMED_OUT": "collection-timed-out",
 }
 EVENT_EXECUTION_PREFIX = "eod-reconcile-"
-RECONCILE_BACKSTOP_PREFIX = "eod-reconcile-backstop-"
+#: The collection backstop's execution name is this plus the session date, so a
+#: session gets at most one backstop start: a second is ExecutionAlreadyExists.
+COLLECTION_BACKSTOP_PREFIX = "eod-collection-backstop-"
+#: The EOD collection's schedule. Its Target.Input is the one home of the
+#: collection's input; the backstop starts the machine with exactly that.
+COLLECTION_SCHEDULE_GROUP = os.environ.get("COLLECTION_SCHEDULE_GROUP", "nousergon-data-collection")
+COLLECTION_SCHEDULE_NAME = os.environ.get("COLLECTION_SCHEDULE_NAME", "data-collection-eod")
+#: Answers "did the session's EOD partition land": the macro and universe
+#: freshness sentinels D32 writes after reading ArcticDB back.
+PRECONDITION_PROBE_FUNCTION = os.environ.get(
+    "PRECONDITION_PROBE_FUNCTION", "alpha-engine-eod-precondition-probe"
+)
 #: The live-IB snapshot the post-close pipeline's CaptureSnapshot writes. Its
 #: presence is that pipeline's "did its job" predicate since the split.
 SNAPSHOT_BUCKET = "alpha-engine-research"
@@ -202,60 +214,6 @@ SNS_TOPIC_ARN = os.environ.get(
 # dispatch isn't gated on box state); this guard's job is preventing a
 # double-start, including racing a mid-flight (RUNNING) EOD.
 _STARTED_STATUSES = ("RUNNING", "SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED")
-
-
-def _eod_did_its_job(trading_day: str, s3_client: Optional[object] = None) -> bool:
-    """True iff ``trading_day``'s EOD produced its load-bearing ARTIFACT.
-
-    alpha-engine-config-I7582. This replaced ``_eod_ran_today`` as the dispatch
-    predicate. That one asked "did an execution START today", which covers *the
-    EOD never fired* and not *the EOD fired and did not do its job* — and this
-    module's whole reason for existing, in its own words above, is "the
-    load-bearing failure — NO ``eod_pnl`` ROW for the day".
-
-    Measured 2026-08-17: the EOD SF started at 20:00 UTC and ended at 21:55 UTC
-    in ``DegradedRun`` (``reason: eod_reconcile_skipped_data_gap``) with no
-    ArcticDB append, no ``EODReconcile`` and no ``eod_pnl`` row. This Lambda's
-    22:30 UTC firing was a no-op, CORRECTLY per its own predicate, on exactly
-    the day it exists for.
-
-    Keyed on the ARTIFACT, not on the terminal's colour, and deliberately so: a
-    ``DegradedRun`` whose degradation is unrelated to the row
-    (``mutex_acquire_degraded``, ``weekly_exercise_launch_failed``) has already
-    produced it, and re-dispatching would cost a second live-IB snapshot
-    capture — the exact thing ``skip_capture_snapshot`` exists to avoid.
-
-    The check itself is ``eod_artifact_verification``, the same module
-    sf-telegram-notifier uses to decide whether a terminal message may read
-    clean. Two consumers, one definition of "did the EOD do its job": a
-    backstop that stands down on a day the notifier would call incomplete is
-    the gap this closes, reopened.
-
-    ``verify_eod_artifacts`` fails TOWARD absent on any non-404 S3 fault, which
-    is the correct direction here too — an unverifiable day dispatches a
-    backstop run rather than silently skipping one.
-
-    Since the 2026-09-30 split this is the RECONCILE backstop's predicate
-    (``_handle_reconcile_backstop``): the row is written by
-    ``ne-postclose-reconcile-pipeline``'s EODReconcile, and re-running that
-    machine never re-touches live IB. The post-close pipeline's own backstop
-    keys on the snapshot instead (``_snapshot_present``).
-    """
-    if s3_client is None:  # pragma: no cover — production path
-        s3_client = boto3.client("s3", region_name=REGION)
-    status = verify_eod_artifacts(s3_client, trading_day)
-    if status is None:
-        logger.warning(
-            "EOD artifact verification returned no status for %s — treating as "
-            "NOT done so the backstop dispatches rather than silently skipping.",
-            trading_day,
-        )
-        return False
-    logger.info(
-        "EOD artifacts for %s: completion_marker=%s pnl_row=%s",
-        trading_day, status.completion_marker_present, status.pnl_row_present,
-    )
-    return status.pnl_row_present
 
 
 def _eod_running(sf_client: Optional[object] = None) -> bool:
@@ -344,8 +302,9 @@ def _trading_box_running(ec2_client: Optional[object] = None) -> bool:
 # EOD execution start since 00:00 UTC", which is not the question this Lambda
 # exists to ask, and on 2026-08-17 it correctly returned True for an execution
 # that produced no eod_pnl row — so the backstop stood down on exactly the day
-# it was written for. Replaced by _eod_did_its_job (the artifact) + _eod_running
-# (concurrency) + _backstop_already_fired_today (one retry per day). Deleted
+# it was written for. Replaced by an artifact predicate (now _snapshot_present)
+# + _eod_running (concurrency) + _backstop_already_fired_today (one retry per
+# day). Deleted
 # rather than left dormant: champion-challenger-policy.md §6.
 def _start_eod(trading_day: str, triggered_by: str, sf_client: Optional[object] = None) -> str:
     """Start the EOD SF with the same input shape the daemon uses (config-I6690:
@@ -432,36 +391,6 @@ def _collection_running(sf_client: Optional[object] = None) -> bool:
     """The EOD collection is still working; its terminal event will start the
     reconcile, so the scheduled backstop must stand down rather than race it."""
     return _running(COLLECTION_SF_ARN, sf_client)
-
-
-def _reconcile_backstop_already_fired(
-    trading_day: str, sf_client: Optional[object] = None
-) -> bool:
-    """True iff THIS Lambda's scheduled reconcile backstop already started a
-    reconcile for ``trading_day``. Keyed on the execution NAME, which carries
-    the trading day, so a firing after 00:00 UTC still recognises the same
-    evening's earlier attempt. One retry per day: a second miss is a page."""
-    if sf_client is None:  # pragma: no cover — production path
-        sf_client = boto3.client("stepfunctions", region_name=REGION)
-    prefix = f"{RECONCILE_BACKSTOP_PREFIX}{trading_day}-"
-    for status_filter in _STARTED_STATUSES:
-        next_token: Optional[str] = None
-        while True:
-            kwargs = {
-                "stateMachineArn": RECONCILE_SF_ARN,
-                "statusFilter": status_filter,
-                "maxResults": 100,
-            }
-            if next_token:
-                kwargs["nextToken"] = next_token
-            resp = sf_client.list_executions(**kwargs)
-            for row in resp.get("executions") or []:
-                if str(row.get("name") or "").startswith(prefix):
-                    return True
-            next_token = resp.get("nextToken")
-            if not next_token:
-                break
-    return False
 
 
 def _start_reconcile(
@@ -588,43 +517,90 @@ def _handle_collection_terminal(event: dict) -> dict:
     }
 
 
-def _handle_reconcile_backstop(now_utc: datetime) -> dict:
-    """Scheduled 02:15 UTC TUE-SAT: start the reconcile if nothing produced the
-    evening's eod_pnl row and nothing is still working on it."""
+def _boto3_client(service: str) -> Any:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
+    return boto3.client(service, region_name=REGION)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # untyped boto3 (no stubs)
+
+
+def _eod_partition_present(trading_day: str, lambda_client: Any = None) -> bool:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
+    """True iff ``trading_day``'s EOD partition landed, per the precondition
+    probe (both freshness sentinels name the session). A probe error RAISES:
+    "could not check" must page through the Lambda-error alarm, never read as
+    either answer."""
+    if lambda_client is None:  # pragma: no cover — production path
+        lambda_client = _boto3_client("lambda")
+    resp = lambda_client.invoke(
+        FunctionName=PRECONDITION_PROBE_FUNCTION,
+        Payload=json.dumps({"run_date": trading_day}).encode("utf-8"),
+    )
+    body = json.loads(resp["Payload"].read() or b"{}")
+    if resp.get("FunctionError"):
+        raise RuntimeError(f"{PRECONDITION_PROBE_FUNCTION} failed for {trading_day}: {body!r}")
+    present = body.get("precondition_met") is True
+    logger.info("EOD partition for %s present=%s: %s", trading_day, present, body.get("reason"))
+    return present
+
+
+def _start_collection(
+    trading_day: str,
+    sf_client: Any = None,  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
+    scheduler_client: Any = None,  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
+) -> Optional[str]:
+    """Start ``ne-data-collection-eod`` with its schedule's own input, named for
+    the session. Returns the execution ARN, or None when this session's backstop
+    start already exists."""
+    if sf_client is None:  # pragma: no cover — production path
+        sf_client = _boto3_client("stepfunctions")
+    if scheduler_client is None:  # pragma: no cover — production path
+        scheduler_client = _boto3_client("scheduler")
+    schedule = scheduler_client.get_schedule(
+        GroupName=COLLECTION_SCHEDULE_GROUP, Name=COLLECTION_SCHEDULE_NAME
+    )
+    try:
+        resp = sf_client.start_execution(
+            stateMachineArn=COLLECTION_SF_ARN,
+            name=f"{COLLECTION_BACKSTOP_PREFIX}{trading_day}",
+            input=schedule["Target"]["Input"],
+        )
+    except Exception as exc:  # noqa: BLE001 — classify, re-raise everything else
+        code = str((getattr(exc, "response", {}) or {}).get("Error", {}).get("Code", ""))
+        if code != "ExecutionAlreadyExists":
+            raise
+        return None
+    arn = str(resp.get("executionArn", ""))
+    logger.warning(
+        "EOD-COLLECTION-BACKSTOP started %s for trading_day=%s: the EOD partition is missing",
+        arn, trading_day,
+    )
+    return arn
+
+
+def _handle_reconcile_backstop(now_utc: datetime) -> dict[str, object]:
+    """Scheduled 02:15 UTC TUE-SAT: start the EOD collection if the session's
+    partition is missing and no collection is still working on it."""
     session_day = now_utc.astimezone(ET).date()
     if not is_trading_day(session_day):
-        logger.info("Not a NYSE trading day (%s ET) — no reconcile expected; no-op.", session_day)
+        logger.info("Not a NYSE trading day (%s ET) — no EOD partition expected; no-op.", session_day)
         return {"action": "noop", "reason": "not_a_trading_day", "date": str(session_day)}
     trading_day = session_day.isoformat()
 
     # Cheapest and most decisive first; each no-op reason is distinct.
-    if _reconcile_running():
-        return {"action": "noop", "reason": "reconcile_currently_running", "trading_day": trading_day}
     if _collection_running():
-        # Its terminal event starts the reconcile; racing it would reconcile
-        # against a collection that is still writing.
+        # Its own PreconditionGate re-runs and pages; a second execution would
+        # race it as a second writer.
         return {"action": "noop", "reason": "collection_still_running", "trading_day": trading_day}
-    if _eod_did_its_job(trading_day):
-        logger.info("eod_pnl row present for %s — no-op.", trading_day)
-        return {"action": "noop", "reason": "eod_row_present", "trading_day": trading_day}
-    if _reconcile_backstop_already_fired(trading_day):
+    if _eod_partition_present(trading_day):
+        return {"action": "noop", "reason": "eod_partition_present", "trading_day": trading_day}
+    execution_arn = _start_collection(trading_day)
+    if execution_arn is None:
         logger.error(
-            "EOD-RECONCILE-BACKSTOP EXHAUSTED: already started a reconcile for "
-            "trading_day=%s and the eod_pnl row is STILL missing. Not starting "
-            "again — operator action required (config#1229 NAV continuity).",
+            "EOD-COLLECTION-BACKSTOP EXHAUSTED: already started the collection for "
+            "trading_day=%s and the EOD partition is STILL missing. Not starting "
+            "again: that execution paged when its re-run failed.",
             trading_day,
         )
-        return {
-            "action": "noop",
-            "reason": "backstop_already_fired_and_row_still_missing",
-            "trading_day": trading_day,
-        }
-    execution_arn = _start_reconcile(
-        trading_day,
-        "reconcile-backstop",
-        f"{RECONCILE_BACKSTOP_PREFIX}{trading_day}-{int(time.time())}",
-    )
-    return {"action": "started_reconcile", "trading_day": trading_day, "execution_arn": execution_arn}
+        return {"action": "noop", "reason": "backstop_already_fired_and_partition_still_missing",
+                "trading_day": trading_day}
+    return {"action": "started_collection", "trading_day": trading_day, "execution_arn": execution_arn}
 
 
 def _is_collection_status_event(event: dict) -> bool:
@@ -634,7 +610,7 @@ def _is_collection_status_event(event: dict) -> bool:
     )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda contract  # pyright: ignore[reportMissingTypeArgument]  # baselined before strategy#233
     event = event if isinstance(event, dict) else {}
     if _is_collection_status_event(event):
         return _handle_collection_terminal(event)

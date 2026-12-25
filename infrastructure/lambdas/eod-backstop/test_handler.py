@@ -4,9 +4,10 @@ config-I6690, split 2026-09-30).
 The 22:30 UTC firing starts the POST-CLOSE SF IFF it is a trading day and the
 day's CaptureSnapshot artifact is missing — regardless of trading-box state
 (StartTradingInstance boots it either way). Since the alpha-engine-config-I11269
-follow-up split, the same Lambda also starts ne-postclose-reconcile-pipeline:
-on ne-data-collection-eod's terminal event, and from a 02:15 UTC reconcile
-backstop keyed on the eod_pnl row. No-op otherwise; fail-loud on AWS errors.
+follow-up split, the same Lambda also starts ne-postclose-reconcile-pipeline
+on ne-data-collection-eod's terminal event; its 02:15 UTC backstop starts
+ne-data-collection-eod itself when the session's EOD partition is missing
+(strategy#233). No-op otherwise; fail-loud on AWS errors.
 """
 
 from __future__ import annotations
@@ -412,91 +413,114 @@ class TestCollectionTerminal:
         assert len(replay) <= 80, replay
 
 
-# ── Reconcile backstop (02:15 UTC TUE-SAT) ────────────────────────────────────
+# ── EOD collection backstop (02:15 UTC TUE-SAT, strategy#233) ─────────────────
 
 
-class TestReconcileBackstop:
+class TestCollectionBackstop:
     # 2026-09-30 02:15 UTC = 2026-09-29 22:15 EDT (a Tuesday session).
     NOW = datetime(2026, 9, 30, 2, 15, tzinfo=timezone.utc)
 
-    def _run(self, *, trading_day=True, reconcile_running=False, collection_running=False,
-             row_present=False, fired=False):
+    def _run(self, *, trading_day=True, collection_running=False, partition_present=False,
+             started="arn:exec:cb"):
         with patch("index.datetime") as dt, \
              patch("index.is_trading_day", return_value=trading_day) as itd, \
-             patch("index._reconcile_running", return_value=reconcile_running), \
              patch("index._collection_running", return_value=collection_running), \
-             patch("index._eod_did_its_job", return_value=row_present), \
-             patch("index._reconcile_backstop_already_fired", return_value=fired), \
-             patch("index._start_reconcile", return_value="arn:exec:rb") as start, \
+             patch("index._eod_partition_present", return_value=partition_present) as probe, \
+             patch("index._start_collection", return_value=started) as start, \
+             patch("index._start_reconcile") as start_reconcile, \
              patch("index._start_eod") as start_eod:
             dt.now.return_value = self.NOW
             result = index.handler({"mode": "reconcile-backstop"}, None)
+        # ne-postclose-reconcile-pipeline goes off 2027-01-07: never started here.
+        start_reconcile.assert_not_called()
         start_eod.assert_not_called()
-        return result, start, itd
+        return result, start, probe, itd
 
-    def test_starts_the_reconcile_when_the_row_is_missing(self):
-        result, start, itd = self._run()
-        assert result["action"] == "started_reconcile"
-        assert result["trading_day"] == "2026-09-29"
+    def test_backstop_starts_the_collection_when_the_partition_is_missing_and_none_is_running(self):
+        result, start, probe, itd = self._run()
+        assert result == {"action": "started_collection", "trading_day": "2026-09-29",
+                          "execution_arn": "arn:exec:cb"}
         itd.assert_called_once_with(datetime(2026, 9, 29).date())
-        assert start.call_args.args[0] == "2026-09-29"
-        assert start.call_args.args[1] == "reconcile-backstop"
-        assert start.call_args.args[2].startswith("eod-reconcile-backstop-2026-09-29-")
+        probe.assert_called_once_with("2026-09-29")
+        start.assert_called_once_with("2026-09-29")
 
-    def test_THE_2026_08_17_CASE_a_run_that_produced_no_row_is_redispatched(self):
-        """The defect alpha-engine-config-I7582 exists for, re-homed with the
-        eod_pnl row it keys on: an execution RAN and wrote no row (2026-08-17:
-        DegradedRun, no EODReconcile). The backstop must start the reconcile."""
-        result, start, _ = self._run(row_present=False)
-        assert result["action"] == "started_reconcile"
-        start.assert_called_once()
-
-    def test_noop_when_the_row_is_present(self):
-        result, start, _ = self._run(row_present=True)
-        assert result["reason"] == "eod_row_present"
+    def test_noop_when_the_partition_is_present(self):
+        result, start, _, _ = self._run(partition_present=True)
+        assert result["reason"] == "eod_partition_present"
         start.assert_not_called()
 
-    def test_noop_while_a_reconcile_is_running(self):
-        result, start, _ = self._run(reconcile_running=True)
-        assert result["reason"] == "reconcile_currently_running"
-        start.assert_not_called()
-
-    def test_stands_down_while_the_collection_is_still_running(self):
-        """Its terminal event starts the reconcile; racing it would reconcile
-        against a collection that is still writing."""
-        result, start, _ = self._run(collection_running=True)
+    def test_stands_down_while_a_collection_is_running(self):
+        """That execution's own PreconditionGate re-runs and pages; a second
+        one would be a second writer."""
+        result, start, probe, _ = self._run(collection_running=True)
         assert result["reason"] == "collection_still_running"
         start.assert_not_called()
+        probe.assert_not_called()
 
-    def test_one_retry_per_day_then_page(self):
-        result, start, _ = self._run(fired=True)
-        assert result["reason"] == "backstop_already_fired_and_row_still_missing"
-        start.assert_not_called()
+    def test_one_start_per_session_then_stand_down(self):
+        result, _, _, _ = self._run(started=None)
+        assert result["reason"] == "backstop_already_fired_and_partition_still_missing"
 
     def test_not_a_trading_day(self):
-        result, start, _ = self._run(trading_day=False)
+        result, start, _, _ = self._run(trading_day=False)
         assert result["reason"] == "not_a_trading_day"
         start.assert_not_called()
 
 
-class TestReconcileBackstopAlreadyFired:
-    def test_keys_on_the_trading_day_in_the_name(self):
-        sf = MagicMock()
-        sf.list_executions.side_effect = lambda **kw: (
-            {"executions": [{"name": "eod-reconcile-backstop-2026-09-29-1790000000"}]}
-            if kw["statusFilter"] == "SUCCEEDED" else {"executions": []}
-        )
-        assert index._reconcile_backstop_already_fired("2026-09-29", sf) is True
-        assert index._reconcile_backstop_already_fired("2026-09-30", sf) is False
-        assert all(
-            c.kwargs["stateMachineArn"] == index.RECONCILE_SF_ARN
-            for c in sf.list_executions.call_args_list
-        )
+class TestStartCollection:
+    INPUT = '{"collection": "eod", "workloads": ["post-market-data"], "require_trading_day": true, "verify_units": ["D03"]}'
 
-    def test_an_event_triggered_reconcile_is_not_a_backstop_dispatch(self):
-        sf = MagicMock()
-        sf.list_executions.return_value = {"executions": [{"name": "eod-reconcile-2026-09-29-abcd1234"}]}
-        assert index._reconcile_backstop_already_fired("2026-09-29", sf) is False
+    def _clients(self):
+        sf, sched = MagicMock(), MagicMock()
+        sched.get_schedule.return_value = {"Target": {"Input": self.INPUT}}
+        sf.start_execution.return_value = {"executionArn": "arn:x"}
+        return sf, sched
+
+    def test_starts_the_eod_collection_with_its_schedules_own_input_named_for_the_session(self):
+        sf, sched = self._clients()
+        assert index._start_collection("2026-09-29", sf, sched) == "arn:x"
+        sched.get_schedule.assert_called_once_with(
+            GroupName="nousergon-data-collection", Name="data-collection-eod")
+        kwargs = sf.start_execution.call_args.kwargs
+        assert kwargs == {"stateMachineArn": index.COLLECTION_SF_ARN,
+                          "name": "eod-collection-backstop-2026-09-29", "input": self.INPUT}
+
+    def test_a_second_start_for_the_session_is_none(self):
+        sf, sched = self._clients()
+        sf.start_execution.side_effect = _ClientError("ExecutionAlreadyExists")
+        assert index._start_collection("2026-09-29", sf, sched) is None
+
+    def test_any_other_start_error_raises(self):
+        sf, sched = self._clients()
+        sf.start_execution.side_effect = _ClientError("AccessDeniedException")
+        with pytest.raises(_ClientError):
+            index._start_collection("2026-09-29", sf, sched)
+
+
+class TestEodPartitionPresent:
+    def _lam(self, body: dict, function_error: str | None = None):
+        import io
+        import json
+        lam = MagicMock()
+        resp = {"Payload": io.BytesIO(json.dumps(body).encode())}
+        if function_error:
+            resp["FunctionError"] = function_error
+        lam.invoke.return_value = resp
+        return lam
+
+    def test_asks_the_precondition_probe_for_the_session(self):
+        import json
+        lam = self._lam({"precondition_met": False, "reason": "no sentinel"})
+        assert index._eod_partition_present("2026-09-29", lam) is False
+        kwargs = lam.invoke.call_args.kwargs
+        assert kwargs["FunctionName"] == "alpha-engine-eod-precondition-probe"
+        assert json.loads(kwargs["Payload"]) == {"run_date": "2026-09-29"}
+        assert index._eod_partition_present("2026-09-29", self._lam({"precondition_met": True})) is True
+
+    def test_a_probe_error_raises_rather_than_reading_as_an_answer(self):
+        lam = self._lam({"errorMessage": "boom"}, function_error="Unhandled")
+        with pytest.raises(RuntimeError):
+            index._eod_partition_present("2026-09-29", lam)
 
 
 class TestStartReconcileInput:

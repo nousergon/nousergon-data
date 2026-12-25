@@ -3,9 +3,10 @@
 #
 # alpha-engine-config-I2702 deliverable #1: verify-by-artifact precondition
 # probe for the EOD Step Function's ``ProbeEODReconcilePrecondition`` state.
-# Invoked synchronously by the EOD SF (infrastructure/step_function_eod.json)
-# — no EventBridge trigger, no standalone cron; this Lambda has no life
-# outside being called as a Step Function Task.
+# Invoked synchronously by ne-data-collection-eod's PreconditionGate
+# (infrastructure/step-functions/data-collection.asl.json, strategy#233) and by
+# alpha-engine-eod-backstop's 02:15 UTC collection backstop; no EventBridge
+# trigger or cron of its own.
 #
 # Managed OUTSIDE CloudFormation — same rationale as eod-backstop /
 # data-spot-dispatcher / scheduled-groom-dispatcher (operator-deployed only,

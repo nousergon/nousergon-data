@@ -581,8 +581,15 @@ def test_the_definition_fails_loud_rather_than_skipping(stack):
     # affirmative measured pass: ok==true is the ONLY choice, a dispatcher error
     # is caught to NotifyFailure, and every failure mode — including one this
     # switch does not know — ends in a Fail state.
-    assert asl["States"]["CheckCompletion"]["Default"] == "NotifyCompletionFindings"
-    assert [c["Next"] for c in asl["States"]["CheckCompletion"]["Choices"]] == ["CollectionSucceeded"]
+    # Every exit passes PreconditionGate (strategy#233) first, recorded by
+    # outcome; the gate reaches CollectionSucceeded only from "succeeded".
+    assert asl["States"]["CheckCompletion"]["Default"] == "MarkCompletionFailed"
+    assert [c["Next"] for c in asl["States"]["CheckCompletion"]["Choices"]] == ["MarkSucceeded"]
+    assert asl["States"]["MarkSucceeded"]["Result"] == {"outcome": "succeeded"}
+    decision = asl["States"]["GateDecision"]
+    assert [c["StringEquals"] for c in decision["Choices"] if c["Next"] == "CollectionSucceeded"] == ["succeeded"]
+    assert decision["Default"] == "SalvageOnFailure"
+    assert asl["States"]["GateErrorExit"]["Default"] == "GateErrorToFailure"
     assert asl["States"]["VerifyRunManifests"]["Catch"][0]["Next"] == "NotifyFailure"
     switch = asl["States"]["CompletionFailureMode"]
     assert switch["Default"] == "CompletionModeUnknown"
@@ -1015,7 +1022,11 @@ def test_a_failed_workload_salvages_and_still_pages_and_fails(stack):
     failure and ends in CollectionFailed. Nothing branches on its result."""
     asl = json.loads(stack.DEFINITION.read_text(encoding="utf-8"))
     states = asl["States"]
-    assert states["RunWorkloads"]["Catch"][0]["Next"] == "SalvageOnFailure"
+    # Through PreconditionGate, whose exit for a failed workload is the salvage.
+    assert states["RunWorkloads"]["Catch"][0]["Next"] == "MarkWorkloadFailed"
+    assert states["MarkWorkloadFailed"]["Result"] == {"outcome": "workload_failed"}
+    assert {"Variable": "$.gate.outcome", "StringEquals": "workload_failed",
+            "Next": "SalvageOnFailure"} in states["GateDecision"]["Choices"]
     salvage = states["SalvageOnFailure"]
     assert salvage["Parameters"]["Payload"]["action"] == "salvage-on-failure"
     assert salvage["Next"] == "NotifyFailure"

@@ -1292,6 +1292,80 @@ def _salvage_on_failure(event: dict[str, object], s3_client: object = None) -> d
     return {"salvage": {"launched": launch.get("launched") is True, "summary": summary, "data_spot": launch}}
 
 
+# ── precondition gate (strategy#233) ──────────────────────────────────────────
+#
+# The EOD collection used to be healed from OUTSIDE: ne-postclose-reconcile-
+# pipeline probed alpha-engine-eod-precondition-probe and restarted
+# ne-data-collection-eod when the session had not landed. That pipeline goes off
+# on 2027-01-07, so the collection heals itself: every exit of the collection
+# state machine passes PreconditionGate, which asks this action what to do. The
+# decision is here, not in ASL Choices, because it is a counter, a deadline and a
+# per-collection policy (validators/sf_entrypoint_lint.py, choice-beyond-outcome).
+#
+# The cap is ONE re-run, sized from the machine's own history: 78
+# ne-data-collection-eod executions, 2026-10-01 .. 12-24 (`aws stepfunctions
+# list-executions`, measured 2026-12-25): SUCCEEDED median 135 min, max 167 min;
+# FAILED max 181 min. Two attempts and the 600 s WaitBeforeRetry take at most
+# 2 x 181 + 10 = 372 min, inside the definition's TimeoutSeconds (480 min). A
+# second re-run would reach 553 min: the execution would TIME OUT, and a timeout
+# skips NotifyFailure, the page this gate must end in.
+_PRECONDITION_GATED_COLLECTIONS = frozenset({"eod"})
+_PRECONDITION_GATE_MAX_RETRIES = 1
+#: The longest measured attempt above, for the test that holds the cap inside
+#: the definition's TimeoutSeconds.
+_PRECONDITION_GATE_MEASURED_MAX_ATTEMPT_SECONDS = 10848
+_GATE_OUTCOMES = frozenset({"succeeded", "completion_failed", "workload_failed"})
+
+
+def _precondition_gate(event: dict[str, object]) -> dict[str, dict[str, object]]:
+    """Decide the collection machine's exit (PreconditionGate).
+
+    ``event``: ``collection``, ``result`` (``{"outcome": succeeded |
+    completion_failed | workload_failed, "probe"?: the probe's selected
+    answer}``), ``retries`` (re-runs already made) and ``started_at`` (the
+    execution start, ISO 8601). Returns ``{"gate": {"outcome", "run_date",
+    "summary"}}``. ``outcome`` is the run's own outcome (take its exit),
+    ``probe`` (ask the probe for ``run_date``), ``retry`` (wait and re-run the
+    workloads) or ``unmet`` (every unit passed, the sentinels never landed:
+    page). ``run_date`` is the America/New_York date the execution started on,
+    so a re-run after midnight ET still probes the same session. Pure logic, no
+    I/O; an outcome it does not know RAISES and the state machine pages.
+    """
+    from zoneinfo import ZoneInfo
+
+    collection = str(event.get("collection") or "")
+    result = cast("dict[str, object]", event.get("result") or {})
+    outcome = str(result.get("outcome") or "")
+    if outcome not in _GATE_OUTCOMES:
+        raise ValueError(f"precondition-gate: unknown outcome {outcome!r}")
+    started = datetime.datetime.fromisoformat(str(event.get("started_at") or "").replace("Z", "+00:00"))
+    run_date = started.astimezone(ZoneInfo(_MARKET_TZ)).date().isoformat()
+    retries = int(cast("int", event.get("retries") or 0))
+    probe = cast("dict[str, object] | None", result.get("probe"))
+
+    def gate(decision: str, summary: str) -> dict[str, dict[str, object]]:
+        logger.info(
+            "precondition-gate collection=%s run_date=%s outcome=%s retries=%d decision=%s summary=%s",
+            collection, run_date, outcome, retries, decision, summary,
+        )
+        return {"gate": {"outcome": decision, "run_date": run_date, "summary": summary[:1000]}}
+
+    if collection not in _PRECONDITION_GATED_COLLECTIONS:
+        return gate(outcome, f"no precondition gate for {collection!r}")
+    if probe is None:
+        return gate("probe", f"probe the {run_date} sentinels before the {outcome} exit")
+    reason = str(probe.get("reason") or "")
+    if probe.get("precondition_met") is True:
+        return gate(outcome, f"precondition met for {run_date}: {reason}")
+    if retries < _PRECONDITION_GATE_MAX_RETRIES and probe.get("past_deadline") is not True:
+        return gate("retry", f"precondition unmet for {run_date} after {retries} re-run(s), re-running: {reason}")
+    summary = (
+        f"precondition unmet for {run_date} after {retries} re-run(s) "
+        f"(cap {_PRECONDITION_GATE_MAX_RETRIES}, past_deadline={probe.get('past_deadline')}): {reason}"
+    )
+    return gate("unmet" if outcome == "succeeded" else outcome, summary)
+
+
 def _bootstrap_spec(
     workload: "str | None" = None,
     *,
@@ -1882,10 +1956,11 @@ def _terminate_instance(instance_id: str) -> None:
 def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda contract
     """Step Function handler — launch the data spot box for one workload.
 
-    Two pure-computation actions launch nothing and return before any of the
-    below: ``{"action": "trading-day-check"}`` and
+    Three pure-computation actions launch nothing and return before any of the
+    below: ``{"action": "trading-day-check"}``,
     ``{"action": "completion-check", "units": [...], "started_at": ...,
-    "collection": ...}`` (alpha-engine-config-I10787). The consumer-side
+    "collection": ...}`` (alpha-engine-config-I10787) and
+    ``{"action": "precondition-gate", ...}`` (strategy#233, ``_precondition_gate``). The consumer-side
     readiness question is deliberately NOT an action here — it is
     ``alpha-engine-collection-readiness-probe`` (alpha-engine-config-I11264 /
     -I11266), so no v1 state machine invokes this function.
@@ -1929,6 +2004,8 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda co
     typed_event = cast("dict[str, object]", event)
     if typed_event.get("action") == "salvage-on-failure":
         return _salvage_on_failure(typed_event)
+    if typed_event.get("action") == "precondition-gate":
+        return _precondition_gate(typed_event)
     workload, collector_cmd = _resolve_workload(event)
     force_on_demand = bool(event.get("force_on_demand", False))
 
