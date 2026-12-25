@@ -54,7 +54,7 @@ from builders._price_cache_writeboth import (
 )
 from collectors import CaretTickerError
 from collectors.price_cache_holes import SessionHoleFiller
-from collectors.price_cache_splits import SPLIT_RESTATE_LOOKBACK_DAYS, UNREFLECTED, SplitRestater, is_near_one
+from collectors.price_cache_splits import SPLIT_RESTATE_LOOKBACK_DAYS, UNREFLECTED, SplitRestater, is_near_one_action
 from dates import (
     FutureBarError,
     as_trading_day,
@@ -854,15 +854,6 @@ def _split_seam_reason(df: pd.DataFrame, action: "CorporateAction", implied_last
     return None
 
 
-def _near_one_split(action: "CorporateAction") -> bool:
-    from corporate_actions import expected_factor
-
-    try:
-        return is_near_one(expected_factor(action))
-    except Exception:  # noqa: BLE001 - malformed ratio: nothing to test
-        return False
-
-
 def _split_guard(
     s3: Any,  # pyright: ignore[reportExplicitAny] - untyped boto3 S3 client / test fakes
     bucket: str,
@@ -949,7 +940,7 @@ def _split_guard(
                     break
             reason = _split_seam_reason(df, action, implied_last)
             split = cast("CorporateAction", action)
-            if not reason and split_restater is not None and _near_one_split(split):
+            if not reason and split_restater is not None and is_near_one_action(split):
                 state, why = split_restater.verdict(ticker, df, split)
                 if state == UNREFLECTED:
                     reason = f"{why}: the parquet does not carry it"

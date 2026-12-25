@@ -35,9 +35,17 @@ series is never adjusted twice:
   vendor reflects the split and 1 when it does not. Cash dividends move both
   neighbours alike, so they cancel.
 
+A share split or stock dividend divides pre-ex volume by the factor. A spin-off
+or other distribution the scan reports as a split (``1000:1061``, ``100:239``;
+``corporate_actions.share_split.is_share_split`` tells them apart) restates
+price only, because it changes no share count.
+
 Anything the evidence cannot settle (the reference cannot be read, or the
 ratio sits near neither answer) is left as the vendor sent it and reported at
-ERROR, never guessed.
+ERROR, never guessed. The weekly rebuild asks the same :meth:`SplitRestater.verdict`
+of the stored cache before it marks a split applied (``features.compute.
+_splits_past_cache_end``), so an unsettled split is never frozen behind the
+write-once marker.
 """
 
 from __future__ import annotations
@@ -60,6 +68,7 @@ from corporate_actions import (
 from corporate_actions._split_math import (
     restate_series_for_splits,  # pyright: ignore[reportUnknownVariableType] - untyped event dicts
 )
+from corporate_actions.share_split import is_share_split
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +129,14 @@ def is_near_one(factor: float) -> bool:
     """True when ``factor`` cannot be told from an ordinary day's move on the
     series alone (the shared ``_ORIENTATION_MIN_SEPARATION`` boundary)."""
     return 1.0 / _ORIENTATION_MIN_SEPARATION < factor < _ORIENTATION_MIN_SEPARATION
+
+
+def is_near_one_action(action: CorporateAction) -> bool:
+    """:func:`is_near_one` for ``action``'s factor; False for a malformed ratio."""
+    try:
+        return is_near_one(expected_factor(action))
+    except Exception:  # noqa: BLE001 - malformed ratio: nothing to test
+        return False
 
 
 class SplitRestater:
@@ -259,7 +276,12 @@ class SplitRestater:
     def restate(self, ticker: str, frame: pd.DataFrame) -> pd.DataFrame:
         """``frame`` with every split it does not yet carry folded in."""
         self._load()
-        events: list[dict[str, object]] = []
+        # A share split or stock dividend moves volume inversely to price; a
+        # spin-off or other distribution the scan reports as a split (1000:1061,
+        # 100:239) changes no share count, so it restates price only, as the
+        # declared spin-off path does (``corporate_actions.apply_declared``).
+        share_events: list[dict[str, object]] = []
+        price_only_events: list[dict[str, object]] = []
         for ex, why in self._conflicts.get(ticker, {}).items():
             self.unverified.setdefault(ticker, {})[ex] = why
         for action in sorted(self.actions_for(ticker), key=lambda a: str(a.ex_date)):
@@ -274,13 +296,20 @@ class SplitRestater:
                     "split_from": action.split_from,
                     "split_to": action.split_to,
                 }
-                events += [event]
+                if is_share_split(float(action.split_from or 0), float(action.split_to or 0)):
+                    share_events += [event]
+                else:
+                    price_only_events += [event]
                 self.restated.setdefault(ticker, []).extend([str(action.ex_date)])
             elif state == UNKNOWN:
                 self.unverified.setdefault(ticker, {})[str(action.ex_date)] = reason
-        if not events:
+        if not share_events and not price_only_events:
             return frame
-        restated = restate_series_for_splits(frame, events)
+        restated = frame
+        if share_events:
+            restated = restate_series_for_splits(restated, share_events)
+        if price_only_events:
+            restated = restate_series_for_splits(restated, price_only_events, volume_cols=())
         if "Volume" in frame.columns:
             # Keep the vendor's volume dtype (an integer column stays integer).
             restated["Volume"] = restated["Volume"].astype(frame["Volume"].dtype)  # pyright: ignore[reportUnknownMemberType] - pandas column is untyped

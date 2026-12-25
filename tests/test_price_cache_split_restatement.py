@@ -200,6 +200,7 @@ def test_rebuild_carries_the_restated_cache_without_restating_it_again(monkeypat
         lambda *a, **k: {"CBSH": [{"date": pd.Timestamp("2026-12-04"), **delta.loc["CBSH"].to_dict()}]},
     )
 
+    monkeypatch.setattr(_c, "_cache_split_checker", lambda: _restater(), raising=False)
     registry = _Registry()
     out, split_tickers = _c._apply_daily_delta(
         None, "b", "2026-12-04", {"CBSH": cache.copy(), "PIN": pin},
@@ -212,6 +213,96 @@ def test_rebuild_carries_the_restated_cache_without_restating_it_again(monkeypat
     # Marked applied to the universe, so the daily path cannot restate the
     # rewritten series again (its near-1 evidence gate cannot tell).
     assert registry.marked == [(STOCK_DIVIDEND.action_id, _c._RESTATE_STORE)]
+
+
+def _rebuild(monkeypatch, cache: pd.DataFrame, action: CorporateAction, *, reference=None, delta=True):
+    """One weekly-rebuild pass (override_base=False) over ``cache`` for ``action``."""
+    from features import compute as _c
+
+    ticker = action.ticker
+    pin = cache.iloc[:3].copy()  # a stale cache that pins the delta window before the ex-date
+    monkeypatch.setattr(_c, "_detect_split_actions", lambda *a, **k: {ticker: [action]})
+    monkeypatch.setattr(_c, "_cache_split_checker", lambda: _restater(reference=reference), raising=False)
+    bar = {"Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0, "Volume": 1.0}
+    day = cache.index.max() + pd.Timedelta(days=1)
+    rows = {"PIN": [{"date": day, **bar}]}
+    if delta:
+        rows[ticker] = [{"date": day, **bar}]
+    monkeypatch.setattr(_c, "_load_delta_from_daily_closes", lambda *a, **k: rows)
+
+    class _Marks(_Registry):
+        def list_actions(self, types: list[str]) -> list:
+            return [action]
+
+        def is_applied(self, store: str, action_id: str) -> bool:
+            return (action_id, store) in self.marked
+
+    registry = _Marks()
+    out, _ = _c._apply_daily_delta(
+        None, "b", day.strftime("%Y-%m-%d"), {ticker: cache.copy(), "PIN": pin},
+        registry=registry, override_base=False,  # pyright: ignore[reportArgumentType] - minimal registry fake
+    )
+    return out[ticker], registry.marked
+
+
+def test_rebuild_never_marks_a_near_one_split_the_cache_restater_could_not_verify(monkeypatch, caplog):
+    """The refresh uploads an unverifiable split as the vendor sent it. Marking
+    it applied would freeze the unadjusted history behind a write-once marker."""
+
+    def down(ticker: str, start: str, end: str) -> pd.DataFrame:
+        raise ConnectionError("polygon down")
+
+    cache = _vendor_frame(adjusted=False)
+    with caplog.at_level(logging.ERROR):
+        out, marked = _rebuild(monkeypatch, cache, STOCK_DIVIDEND, reference=down)
+    assert marked == []
+    assert "could not be verified" in caplog.text
+    # Pending, not guessed: ca.apply cannot tell a 5% boundary from an ordinary day.
+    assert out.loc["2026-11-30", "Close"] == 53.73
+
+
+def test_rebuild_restates_an_inverted_record_the_cache_restater_left_unadjusted(monkeypatch):
+    """A far-from-1 record the boundary contradicts (inverse) is UNKNOWN to the
+    refresh; ``ca.apply`` must still get it, apply the market-corrected factor,
+    and only then mark it."""
+    from features import compute as _c
+
+    inverted = CorporateAction.from_split("NVDA", "2026-09-22", 4, 1)  # market shows a 1:4
+    idx = pd.bdate_range(end="2026-10-02", periods=20)
+    cache = pd.DataFrame({"Close": [400.0 + i for i in range(20)], "Volume": 1_000.0}, index=idx)
+    cache.loc[cache.index >= pd.Timestamp("2026-09-22"), "Close"] /= 4
+    out, marked = _rebuild(monkeypatch, cache, inverted)
+    assert out.loc["2026-09-21", "Close"] == pytest.approx(cache.loc["2026-09-21", "Close"] / 4)
+    assert marked == [(inverted.action_id, _c._RESTATE_STORE)]
+
+
+def test_rebuild_marks_a_carried_split_for_a_ticker_with_no_delta_rows(monkeypatch):
+    """A restated cache with no delta rows this week still gets its marker, so a
+    later ca.apply cannot restate the near-1 split a second time."""
+    from features import compute as _c
+
+    out, marked = _rebuild(monkeypatch, _vendor_frame(adjusted=True), STOCK_DIVIDEND, delta=False)
+    assert marked == [(STOCK_DIVIDEND.action_id, _c._RESTATE_STORE)]
+    assert out.loc["2026-11-30", "Close"] == pytest.approx(53.73 / 1.05)
+
+
+@pytest.mark.parametrize("ratio", [(100, 239), (1000, 1061)])
+def test_spinoff_record_restates_price_but_never_volume(ratio: tuple[int, int]):
+    """Polygon reports spin-offs as split records; a spin-off changes no share count."""
+    split_from, split_to = ratio
+    spinoff = CorporateAction.from_split("CBSH", EX, split_from, split_to)
+    factor = split_from / split_to
+    idx = pd.DatetimeIndex(list(RAW))
+    raw = pd.Series([c if d < pd.Timestamp(EX) else c * factor * 53.73 / 49.92
+                     for d, c in zip(idx, RAW.values())], index=idx)
+    frame = pd.DataFrame({"Close": raw, "Volume": 1_000_000}, index=idx)
+
+    def reference(ticker: str, start: str, end: str) -> pd.DataFrame:
+        return pd.DataFrame({"Close": raw}, index=idx)
+
+    out = _restater(spinoff, reference=reference).restate("CBSH", frame)
+    assert out.loc["2026-11-30", "Close"] == pytest.approx(raw.loc["2026-11-30"] * factor)
+    assert (out["Volume"] == 1_000_000).all()
 
 
 def test_duplicate_scan_rows_restate_once_and_conflicting_ratios_restate_none():

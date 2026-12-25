@@ -50,6 +50,13 @@ import hashlib
 from dataclasses import dataclass
 
 import corporate_actions as ca
+from collectors.price_cache_splits import (
+    NOT_SPANNED,
+    REFLECTED,
+    UNREFLECTED,
+    SplitRestater,
+    is_near_one_action,
+)
 from features.cross_sectional import apply_factor_zscores
 from features.factor_momentum import DEFAULT_FACTOR_LOADINGS, compute_factor_momentum_feature
 from features.feature_engineer import FEATURES, FEATURE_CFG, MIN_ROWS_FOR_FEATURES, compute_features
@@ -820,39 +827,74 @@ def _fill_vwap_from_same_basis_delta(
     return base
 
 
+def _cache_split_checker() -> SplitRestater:
+    """The price-cache refresh's own verdict on whether a frame carries a split.
+
+    The scan is never read here: only :meth:`SplitRestater.verdict` is used, on
+    actions the registry already detected. Tests replace this to inject the
+    unadjusted reference instead of polygon.
+    """
+    return SplitRestater(lambda: [])
+
+
 def _splits_past_cache_end(
     ticker: str, actions: list[ca.CorporateAction], cache: pd.DataFrame,
-    *, registry: ca.CorporateActionRegistry, run_id: str,
+    *, registry: ca.CorporateActionRegistry, run_id: str, checker: SplitRestater,
 ) -> list[ca.CorporateAction]:
-    """The splits in ``actions`` that go ex after ``cache``'s last bar.
+    """The splits in ``actions`` the weekly backfill must still restate.
 
-    Only those are restated by the weekly backfill: every cache row is still on
-    the old basis for them. A split the cache spans is the price-cache
-    refresh's to carry (``collectors.price_cache_splits``). It is marked applied
-    to the universe store, because the universe is rewritten from that cache:
-    without the marker the daily path, whose evidence gate cannot tell a near-1
-    split, would restate the rewritten series a second time.
+    A split that goes ex after the cache's last bar is restated here: every
+    cache row is on the old basis for it. A split the cache spans is the
+    price-cache refresh's to carry (``collectors.price_cache_splits``), but the
+    refresh uploads a frame as the vendor sent it when it cannot settle a
+    split, so the cache is asked again with the refresher's own verdict:
+
+    * carried (reflected, or no cache row before the ex-date): marked applied to
+      the universe store, which is rewritten from this cache, and not restated.
+      Without the marker the daily path, whose evidence gate cannot tell a
+      near-1 split, would restate the rewritten series a second time.
+    * not carried: returned, so ``ca.apply`` restates it and marks it.
+    * unsettled: never marked, because the marker is write-once and would freeze
+      the series as it is. A far-from-1 factor goes to ``ca.apply``, whose
+      orientation gate corrects an inverted record and refuses an ambiguous
+      one; a near-1 factor stays pending (``ca.apply`` cannot tell its boundary
+      from an ordinary day) and is checked again on the next run.
     """
     last = _safe_last_date(cache.index)
     if last is None:
         return actions
     cache_end = last.strftime("%Y-%m-%d")
-    owned = [a for a in actions if str(a.ex_date)[:10] <= cache_end]
-    if owned:
+    to_apply = [a for a in actions if str(a.ex_date)[:10] > cache_end]
+    carried: list[str] = []
+    pending: dict[str, str] = {}
+    for action in (a for a in actions if str(a.ex_date)[:10] <= cache_end):
+        state, why = checker.verdict(ticker, cache, action)
+        if state in (REFLECTED, NOT_SPANNED):
+            carried += [action.action_id]
+            try:
+                registry.mark_applied(action, _RESTATE_STORE, run_id=run_id)  # pyright: ignore[reportUnknownMemberType] - registry action parameter is untyped
+            except Exception as exc:  # noqa: BLE001 - a marker miss is logged; the write itself is unaffected
+                log.warning(
+                    "%s: could not mark %s applied to %s (%s) — the daily path may "
+                    "re-check it", ticker, action.action_id, _RESTATE_STORE, type(exc).__name__,
+                )
+        elif state == UNREFLECTED or not is_near_one_action(action):
+            to_apply += [action]
+        else:
+            pending[action.action_id] = why
+    if carried:
         log.info(
-            "%s: %d split(s) with an ex-date inside the price cache (through %s) "
-            "are carried on the cache's basis, not restated again: %s",
-            ticker, len(owned), cache_end, [a.action_id for a in owned],
+            "%s: %d split(s) inside the price cache (through %s) are carried on the "
+            "cache's basis, marked applied and not restated again: %s",
+            ticker, len(carried), cache_end, carried,
         )
-    for action in owned:
-        try:
-            registry.mark_applied(action, _RESTATE_STORE, run_id=run_id)  # pyright: ignore[reportUnknownMemberType] - registry action parameter is untyped
-        except Exception as exc:  # noqa: BLE001 - a marker miss is logged; the write itself is unaffected
-            log.warning(
-                "%s: could not mark %s applied to %s (%s) — the daily path may "
-                "re-check it", ticker, action.action_id, _RESTATE_STORE, type(exc).__name__,
-            )
-    return [a for a in actions if str(a.ex_date)[:10] > cache_end]
+    if pending:
+        log.error(
+            "%s: %d near-1 split(s) inside the price cache could not be verified; "
+            "written on the cache's basis, left unmarked and checked again next run: %s",
+            ticker, len(pending), pending,
+        )
+    return to_apply
 
 
 def _apply_daily_delta(
@@ -956,7 +998,7 @@ def _apply_daily_delta(
 
     # Registry-driven, authoritative split detection over the delta window
     # (PR3, config#1433). No-op when no registry (legacy / dry-run callers).
-    actions_by_ticker: dict[str, list] = {}
+    actions_by_ticker: dict[str, list[ca.CorporateAction]] = {}
     # Every registered split, for undoing vendor pre-adjustment on delta rows.
     # Wider than ``actions_by_ticker`` (this window's detections) on purpose: a
     # vendor rescales history as soon as it registers the split, which can be
@@ -983,6 +1025,7 @@ def _apply_daily_delta(
 
     split_tickers: set[str] = set(declared_restated)
     declared_set = ca.declared_tickers() if registry is not None else frozenset()
+    checker: SplitRestater | None = None
     n_updated = 0
 
     for ticker, slim_df in list(price_data.items()):
@@ -1002,6 +1045,21 @@ def _apply_daily_delta(
         # 900 tickers that's ~108MB less peak resident memory on the
         # universe-wide pass.
         base["source"] = make_source_series(["yfinance"] * len(base), index=base.index)
+
+        # Settled before the no-delta skip below, so a ticker whose cache was
+        # restated but which has no delta rows still gets its applied marker.
+        ticker_actions = actions_by_ticker.get(ticker)
+        if ticker_actions and not override_base and registry is not None:
+            # The weekly backfill's base is the price cache, which the refresh
+            # (collectors.price_cache_splits) puts on the adjusted basis for each
+            # split it can verify. Restating those rows again would double-adjust
+            # them, and for a near-1 factor (a stock dividend) the evidence gate
+            # in ``ca.apply`` cannot tell.
+            checker = checker or _cache_split_checker()
+            ticker_actions = _splits_past_cache_end(
+                ticker, ticker_actions, slim_df,
+                registry=registry, run_id=f"apply_daily_delta:{date_str}", checker=checker,
+            )
 
         delta = ticker_rows.get(ticker, [])
         if not delta:
@@ -1075,17 +1133,6 @@ def _apply_daily_delta(
         # applied to this store is skipped, so re-applying to an already-
         # restated series (the daily snapshot loads the restated ArcticDB) is a
         # no-op rather than a double-apply.
-        ticker_actions = actions_by_ticker.get(ticker)
-        if ticker_actions and not override_base and registry is not None:
-            # The weekly backfill's base is the price cache, and the price-cache
-            # refresh (collectors.price_cache_splits) puts every scanned split it
-            # spans on the adjusted basis. Restating those rows again here would
-            # double-adjust them, and for a near-1 factor (a stock dividend) the
-            # evidence gate in ``ca.apply`` cannot tell.
-            ticker_actions = _splits_past_cache_end(
-                ticker, cast("list[ca.CorporateAction]", ticker_actions), slim_df,
-                registry=registry, run_id=f"apply_daily_delta:{date_str}",
-            )
         if ticker_actions:
             combined, applied = ca.apply(
                 combined, ticker_actions,
