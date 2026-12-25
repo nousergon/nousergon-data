@@ -25,7 +25,10 @@ import pytest
 REPO = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOWS_DIR = REPO / ".github" / "workflows"
 
-LITERALS = ("711398986525", "alpha-engine-research")
+# The account id is guarded repo-wide, by pattern, in
+# tests/test_no_aws_account_id_in_tracked_files.py: a test that names the id
+# commits it. This file keeps the bucket literal, which is workflow-specific.
+LITERALS = ("alpha-engine-research",)
 
 # path -> {literal: rationale}. A hit not covered here (and not on a comment
 # line) fails the test. Keep this small and specific — a blanket allowlist

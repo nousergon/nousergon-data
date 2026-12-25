@@ -34,7 +34,9 @@ FUNCTION_NAME="alpha-engine-canary-replay-dispatcher"
 ROLE_NAME="alpha-engine-canary-replay-dispatcher-role"
 POLICY_NAME="alpha-engine-canary-replay-dispatcher-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 # Bootstrap default (first-time deployment only) — safe default. The update
 # path (step 3) reads the live value and preserves it (config#1818/#2236 bug
 # class: a routine redeploy must not silently re-arm an operator kill-switch).

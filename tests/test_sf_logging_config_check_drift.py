@@ -90,7 +90,7 @@ def test_live_log_group_name_strips_arn_wrapper(cd):
         "destinations": [
             {
                 "cloudWatchLogsLogGroup": {
-                    "logGroupArn": "arn:aws:logs:us-east-1:711398986525:log-group:/aws/stepfunctions/ne-weekly-freshness-pipeline:*"
+                    "logGroupArn": "arn:aws:logs:us-east-1:123456789012:log-group:/aws/stepfunctions/ne-weekly-freshness-pipeline:*"
                 }
             }
         ],
@@ -120,7 +120,7 @@ def test_check_sf_no_drift_when_live_matches_codified(cd):
             "destinations": [
                 {
                     "cloudWatchLogsLogGroup": {
-                        "logGroupArn": "arn:aws:logs:us-east-1:711398986525:log-group:/aws/stepfunctions/ne-weekly-freshness-pipeline:*"
+                        "logGroupArn": "arn:aws:logs:us-east-1:123456789012:log-group:/aws/stepfunctions/ne-weekly-freshness-pipeline:*"
                     }
                 }
             ],
@@ -168,7 +168,7 @@ def test_check_sf_detects_wrong_log_group(cd):
             "destinations": [
                 {
                     "cloudWatchLogsLogGroup": {
-                        "logGroupArn": "arn:aws:logs:us-east-1:711398986525:log-group:/aws/stepfunctions/some-other-log-group:*"
+                        "logGroupArn": "arn:aws:logs:us-east-1:123456789012:log-group:/aws/stepfunctions/some-other-log-group:*"
                     }
                 }
             ],
@@ -233,7 +233,7 @@ def test_check_sf_groom_no_drift_when_live_matches_error_config(cd):
             "destinations": [
                 {
                     "cloudWatchLogsLogGroup": {
-                        "logGroupArn": "arn:aws:logs:us-east-1:711398986525:log-group:/aws/vendedlogs/states/alpha-engine-groom-dispatch:*"
+                        "logGroupArn": "arn:aws:logs:us-east-1:123456789012:log-group:/aws/vendedlogs/states/alpha-engine-groom-dispatch:*"
                     }
                 }
             ],

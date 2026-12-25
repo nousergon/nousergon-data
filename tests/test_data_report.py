@@ -105,7 +105,7 @@ def test_the_workflow_carries_no_account_id_or_bucket_literal() -> None:
     body = "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
-    assert "711398986525" not in body
+    # The account id itself: tests/test_no_aws_account_id_in_tracked_files.py.
     assert "s3://" not in body
     assert "alpha-engine-research" not in body
     assert "${{ vars.AWS_ACCOUNT_ID }}" in body

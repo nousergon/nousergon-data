@@ -1101,7 +1101,7 @@ def test_run_checks_partial_failure_is_not_probe_blind():
     sqs = MagicMock()
     sqs.get_queue_url.return_value = {"QueueUrl": "https://q"}
     sqs.get_queue_attributes.return_value = {"Attributes": {"RedrivePolicy": json.dumps(
-        {"deadLetterTargetArn": "arn:aws:sqs:us-east-1:711398986525:nousergon-overseer-intake-dlq"})}}
+        {"deadLetterTargetArn": "arn:aws:sqs:us-east-1:123456789012:nousergon-overseer-intake-dlq"})}}
     with patch("index._registry", return_value=reg), \
          patch("index.boto3.client", side_effect=_client_factory(scheduler=sched, sqs=sqs)):
         problems, _ks, run, failed, _recon = index._run_checks(NOW)

@@ -130,7 +130,7 @@ class _FakeScheduler:
             raise self.create_error
         self.created.append(kw)
         return {
-            "ScheduleArn": f"arn:aws:scheduler:us-east-1:711398986525:schedule/default/{kw['Name']}"
+            "ScheduleArn": f"arn:aws:scheduler:us-east-1:123456789012:schedule/default/{kw['Name']}"
         }
 
 
@@ -172,7 +172,7 @@ class _FakeContext:
     """Minimal Lambda context — index reads only invoked_function_arn (for
     the defer schedule's self-target + account-derived scheduler role ARN)."""
     invoked_function_arn = (
-        "arn:aws:lambda:us-east-1:711398986525:function:"
+        "arn:aws:lambda:us-east-1:123456789012:function:"
         "alpha-engine-sf-watch-spot-dispatcher"
     )
 
@@ -230,8 +230,8 @@ def _event(**overrides):
     base = {
         "pipeline_name": "ne-weekly-freshness-pipeline",
         "cadence_slug": "saturday",
-        "state_machine_arn": "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
-        "execution_arn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-1",
+        "state_machine_arn": "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
+        "execution_arn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-1",
         "run_date": "2026-07-11",
         "failed_state": "RationaleClustering",
         "failed_state_detail": "error=States.Timeout cause=RationaleClustering exceeded 900s",
@@ -290,7 +290,7 @@ def test_valid_event_launches_spot_and_sends_async_ssm(monkeypatch):
     assert "sf_watch_spot_bootstrap.sh" not in cmd
     assert 'export SF_PIPELINE="ne-weekly-freshness-pipeline"' in cmd
     assert 'export SF_CADENCE_SLUG="saturday"' in cmd
-    assert 'export SF_EXECUTION_ARN="arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-1"' in cmd
+    assert 'export SF_EXECUTION_ARN="arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-1"' in cmd
     assert 'export SF_RUN_DATE="2026-07-11"' in cmd
     assert 'export SF_FAILED_STATE="RationaleClustering"' in cmd
     assert 'export SF_WATCH_LOG_KEY="consolidated/saturday_sf_watch/2026-07-11.json"' in cmd
@@ -421,7 +421,7 @@ def test_concurrent_skip_now_defers_via_one_shot_schedule(monkeypatch):
     # role (derived from the context account when the env var is unset).
     assert sched["Target"]["Arn"] == _FakeContext.invoked_function_arn
     assert sched["Target"]["RoleArn"] == (
-        "arn:aws:iam::711398986525:role/alpha-engine-sf-watch-defer-scheduler-role"
+        "arn:aws:iam::123456789012:role/alpha-engine-sf-watch-defer-scheduler-role"
     )
     # Input: the ORIGINAL validated payload + the incremented generation.
     payload = json.loads(sched["Target"]["Input"])
@@ -473,7 +473,7 @@ def test_defer_cap_exhausts_loudly_no_further_schedule(monkeypatch):
             ("saturday", "ne-weekly-freshness-pipeline", "2026-07-11"): ["i-still-running"],
         },
         sfn=_FakeSfn(executions=[{
-            "executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-1",
+            "executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-1",
             "status": "FAILED",
         }]),
     )
@@ -492,9 +492,9 @@ def test_deferred_invocation_latest_succeeded_returns_recovered(monkeypatch):
         launch_impl=lambda types_, subnets, **kw: launched.append(True) or "i-new",  # noqa: E731
         env={"SF_WATCH_DISPATCH_ENABLED": "true"},
         sfn=_FakeSfn(executions=[
-            {"executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-2",
+            {"executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-2",
              "status": "SUCCEEDED"},
-            {"executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-1",
+            {"executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-1",
              "status": "FAILED"},
         ]),
     )
@@ -507,7 +507,7 @@ def test_deferred_invocation_latest_succeeded_returns_recovered(monkeypatch):
     # ListExecutions hit the event's state_machine_arn, unfiltered, capped at 5.
     (call,) = idx._test_sfn.calls
     assert call == {
-        "stateMachineArn": "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+        "stateMachineArn": "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
         "maxResults": 5,
     }
 
@@ -516,7 +516,7 @@ def test_deferred_invocation_latest_running_returns_recovered(monkeypatch):
     idx = _load(
         monkeypatch, env={"SF_WATCH_DISPATCH_ENABLED": "true"},
         sfn=_FakeSfn(executions=[
-            {"executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-2",
+            {"executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-2",
              "status": "RUNNING"},
         ]),
     )
@@ -527,13 +527,13 @@ def test_deferred_invocation_latest_running_returns_recovered(monkeypatch):
 
 
 def test_deferred_invocation_latest_failed_launches_against_newest_execution_arn(monkeypatch):
-    newest = ("arn:aws:states:us-east-1:711398986525:execution:"
+    newest = ("arn:aws:states:us-east-1:123456789012:execution:"
               "ne-weekly-freshness-pipeline:run-9-newest-failure")
     idx = _load(
         monkeypatch, env={"SF_WATCH_DISPATCH_ENABLED": "true"},
         sfn=_FakeSfn(executions=[
             {"executionArn": newest, "status": "FAILED"},
-            {"executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-1",
+            {"executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-1",
              "status": "FAILED"},
         ]),
     )
@@ -550,7 +550,7 @@ def test_deferred_invocation_derives_state_machine_arn_when_event_omits_it(monke
     idx = _load(
         monkeypatch, env={"SF_WATCH_DISPATCH_ENABLED": "true"},
         sfn=_FakeSfn(executions=[
-            {"executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-2",
+            {"executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-2",
              "status": "SUCCEEDED"},
         ]),
     )
@@ -560,7 +560,7 @@ def test_deferred_invocation_derives_state_machine_arn_when_event_omits_it(monke
     # the trailing execution-name segment.
     (call,) = idx._test_sfn.calls
     assert call["stateMachineArn"] == (
-        "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline"
+        "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline"
     )
 
 
@@ -571,7 +571,7 @@ def test_deferred_invocation_latest_failed_with_live_box_defers_next_generation(
             ("saturday", "ne-weekly-freshness-pipeline", "2026-07-11"): ["i-still-running"],
         },
         sfn=_FakeSfn(executions=[
-            {"executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:run-2",
+            {"executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:run-2",
              "status": "TIMED_OUT"},
         ]),
     )
@@ -632,7 +632,7 @@ def test_defer_role_arn_env_override_wins(monkeypatch):
     idx = _load(
         monkeypatch,
         env={"SF_WATCH_DISPATCH_ENABLED": "true",
-             "SF_WATCH_DEFER_ROLE_ARN": "arn:aws:iam::711398986525:role/custom-defer-role"},
+             "SF_WATCH_DEFER_ROLE_ARN": "arn:aws:iam::123456789012:role/custom-defer-role"},
         running_instances={
             ("saturday", "ne-weekly-freshness-pipeline", "2026-07-11"): ["i-already-running"],
         },
@@ -640,7 +640,7 @@ def test_defer_role_arn_env_override_wins(monkeypatch):
     out = idx.handler(_event(), _FakeContext())
     assert out["reason"] == "deferred"
     (sched,) = idx._test_scheduler.created
-    assert sched["Target"]["RoleArn"] == "arn:aws:iam::711398986525:role/custom-defer-role"
+    assert sched["Target"]["RoleArn"] == "arn:aws:iam::123456789012:role/custom-defer-role"
 
 
 def test_empty_watch_log_key_is_synthesized_from_pipeline_prefix(monkeypatch):
@@ -660,8 +660,8 @@ def test_empty_watch_log_key_unknown_pipeline_dispatches_without_key(monkeypatch
         _event(
             pipeline_name="some-future-pipeline",
             watch_log_key="",
-            execution_arn="arn:aws:states:us-east-1:711398986525:execution:some-future-pipeline:run-1",
-            state_machine_arn="arn:aws:states:us-east-1:711398986525:stateMachine:some-future-pipeline",
+            execution_arn="arn:aws:states:us-east-1:123456789012:execution:some-future-pipeline:run-1",
+            state_machine_arn="arn:aws:states:us-east-1:123456789012:stateMachine:some-future-pipeline",
         ),
         _FakeContext(),
     )
@@ -949,7 +949,7 @@ def _drill_event(**overrides):
         "is_drill": "true",
         "pipeline_name": "ne-weekly-freshness-pipeline",
         "cadence_slug": "saturday",
-        "execution_arn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:canary-drill",
+        "execution_arn": "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:canary-drill",
         "cause": "synthetic weekly canary drill of the dispatch pipe (config#2223) - not a real failure",
     }
     base.update(overrides)
@@ -1095,7 +1095,7 @@ def test_non_drill_dispatch_carries_no_drill_tag_and_is_drill_false(monkeypatch)
 # "recovered" stands the repair dispatch down and leaves the real failure
 # unrepaired, while reporting success.
 
-_WEEKLY_EXEC = "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline"
+_WEEKLY_EXEC = "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline"
 
 
 def test_a_run_day_gate_out_is_not_a_recovery_and_the_repair_still_dispatches(monkeypatch):

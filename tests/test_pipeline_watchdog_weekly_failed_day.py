@@ -110,7 +110,7 @@ def _execution(
     gate_out: bool = False,
 ) -> dict:
     return {
-        "executionArn": f"arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:{name}",
+        "executionArn": f"arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:{name}",
         "name": name,
         "status": status,
         "startDate": start,

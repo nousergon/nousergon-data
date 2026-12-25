@@ -102,7 +102,7 @@ def test_check_rule_no_drift_when_live_matches_codified(cd):
             "detail-type": ["Step Functions Execution Status Change"],
             "detail": {
                 "stateMachineArn": [
-                    "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+                    "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
                 ],
                 "status": ["SUCCEEDED"],
             },
@@ -128,7 +128,7 @@ def test_check_rule_detects_stale_state_machine_arn(cd):
             "detail-type": ["Step Functions Execution Status Change"],
             "detail": {
                 "stateMachineArn": [
-                    "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+                    "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
                 ],
                 "status": ["SUCCEEDED"],
             },
@@ -140,7 +140,7 @@ def test_check_rule_detects_stale_state_machine_arn(cd):
         "detail": {
             "stateMachineArn": [
                 # Pre-rename ARN — the exact 2026-06-29 orphaning scenario.
-                "arn:aws:states:us-east-1:711398986525:stateMachine:alpha-engine-saturday",
+                "arn:aws:states:us-east-1:123456789012:stateMachine:alpha-engine-saturday",
             ],
             "status": ["SUCCEEDED"],
         },

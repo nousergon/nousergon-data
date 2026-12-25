@@ -188,7 +188,7 @@ Bootstrap is idempotent — re-running creates only missing resources.
 
 ```bash
 aws sns subscribe \
-  --topic-arn arn:aws:sns:us-east-1:711398986525:alpha-engine-watchdog-alerts \
+  --topic-arn arn:aws:sns:us-east-1:<account-id>:alpha-engine-watchdog-alerts \
   --protocol email \
   --notification-endpoint cipher813@gmail.com \
   --region us-east-1

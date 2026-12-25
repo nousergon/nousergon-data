@@ -76,7 +76,9 @@ POLICY_NAME="alpha-engine-expense-collector-policy"
 SCHED_ROLE_NAME="alpha-engine-expense-collector-scheduler-role"
 SCHED_POLICY_NAME="invoke-expense-collector"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 FN_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
 SCHED_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${SCHED_ROLE_NAME}"

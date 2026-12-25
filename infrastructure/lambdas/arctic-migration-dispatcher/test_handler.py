@@ -96,7 +96,7 @@ class _FakeScheduler:
             raise _Conflict()
         self._existing.add(name)
         self.created.append(kw)
-        return {"ScheduleArn": f"arn:aws:scheduler:us-east-1:711398986525:schedule/default/{name}"}
+        return {"ScheduleArn": f"arn:aws:scheduler:us-east-1:123456789012:schedule/default/{name}"}
 
 
 # Exception type shared between _FakeS3.exceptions.NoSuchKey and the stub's
@@ -127,7 +127,7 @@ class _FakeContext:
     ``invoked_function_arn`` for the defer schedule's self-target + account-
     derived scheduler role ARN."""
     invoked_function_arn = (
-        "arn:aws:lambda:us-east-1:711398986525:function:"
+        "arn:aws:lambda:us-east-1:123456789012:function:"
         "alpha-engine-arctic-migration-dispatcher"
     )
 

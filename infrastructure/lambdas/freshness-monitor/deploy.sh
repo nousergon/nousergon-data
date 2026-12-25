@@ -80,7 +80,9 @@ RECONCILE_PROSE=(
   "30-min every-day probe of the intraday-tier rows (mode=intraday)"
 )
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # Registry SoT. The validator lives next to the YAML in alpha-engine-config;
 # we sanity-check the file parses + matches the lib's expected schema

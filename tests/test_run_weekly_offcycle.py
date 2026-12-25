@@ -51,7 +51,7 @@ def _dry_run_input(verb: str) -> dict:
         ["bash", str(_RUNNER), verb, "--dry-run"],
         capture_output=True,
         text=True,
-        env={**os.environ, "AWS_REGION": "us-east-1", "ACCOUNT_ID": "711398986525"},
+        env={**os.environ, "AWS_REGION": "us-east-1", "ACCOUNT_ID": "123456789012"},
     )
     assert proc.returncode == 0, f"{verb} --dry-run failed:\n{proc.stderr}"
     m = re.search(r"^\s*input:\s*(\{.*\})\s*$", proc.stdout, re.MULTILINE)

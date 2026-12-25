@@ -71,7 +71,7 @@ on the console cannot be produced by this Lambda failing.
 2. Merge the PR that ships `infrastructure/preflight_sweep.py` /
    `preflight_sweep.sh` / `preflight_sweep_cadence.json` and the CFN template's
    `PreflightSweepDailyTrigger` rule (`alpha-engine-preflight-sweep-daily`,
-   `arn:aws:events:us-east-1:711398986525:rule/alpha-engine-preflight-sweep-daily`)
+   `arn:aws:events:us-east-1:<account-id>:rule/alpha-engine-preflight-sweep-daily`)
    — `deploy-infrastructure.yml` restamps the CFN stack on every merge to
    main, no path filter, so this is the single merge-button action that
    activates dispatch. Until that code is on `main`, the handler's pre-spend

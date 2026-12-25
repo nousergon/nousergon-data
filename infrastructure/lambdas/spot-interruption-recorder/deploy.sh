@@ -35,7 +35,9 @@ ROLE_NAME="alpha-engine-spot-interruption-recorder-role"
 POLICY_NAME="alpha-engine-spot-interruption-recorder-policy"
 WARN_RULE="alpha-engine-spot-interruption-warning-record"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # DRY_RUN honors an ambient env var as well as the flag (alpha-engine-config-I2752).
 case "${DRY_RUN:-false}" in

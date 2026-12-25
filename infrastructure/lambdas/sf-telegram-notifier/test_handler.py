@@ -35,19 +35,19 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import index  # noqa: E402
 
 
-SATURDAY_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline"
-WEEKDAY_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-preopen-trading-pipeline"
-EOD_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-postclose-trading-pipeline"
+SATURDAY_ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline"
+WEEKDAY_ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:ne-preopen-trading-pipeline"
+EOD_ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:ne-postclose-trading-pipeline"
 # 2026-09-30 split (alpha-engine-config-I11269 follow-up): the collector-dependent
 # half, which writes the eod_pnl row — and so carries the EOD artifact check.
-RECONCILE_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-postclose-reconcile-pipeline"
+RECONCILE_ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:ne-postclose-reconcile-pipeline"
 
 
 def _event(status: str, sm_arn: str = SATURDAY_ARN, **detail_overrides) -> dict:
     detail = {
         "status": status,
         "stateMachineArn": sm_arn,
-        "executionArn": f"arn:aws:states:us-east-1:711398986525:execution:{sm_arn.rsplit(':', 1)[-1]}:exec-001",
+        "executionArn": f"arn:aws:states:us-east-1:123456789012:execution:{sm_arn.rsplit(':', 1)[-1]}:exec-001",
         "name": "exec-001",
         "startDate": 1_700_000_000_000,
         "stopDate": 1_700_000_060_000,  # 60s after start
@@ -380,7 +380,7 @@ def test_aborted_sends_loud_message():
 
 
 def test_unknown_sf_arn_falls_back_to_arn_tail():
-    unknown_arn = "arn:aws:states:us-east-1:711398986525:stateMachine:alpha-engine-future-pipeline"
+    unknown_arn = "arn:aws:states:us-east-1:123456789012:stateMachine:alpha-engine-future-pipeline"
     event = _event("SUCCEEDED", sm_arn=unknown_arn)
     index.handler(event, None)
     text = _telegram_mod.send_message.call_args.args[0]
@@ -560,7 +560,7 @@ class TestPartialRunsDoNotPageAsCadenceFailures:
     """
 
     _WEEKLY_ARN = (
-        "arn:aws:states:us-east-1:711398986525:stateMachine:"
+        "arn:aws:states:us-east-1:123456789012:stateMachine:"
         "ne-weekly-freshness-pipeline"
     )
 

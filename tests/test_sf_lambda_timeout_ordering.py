@@ -460,11 +460,11 @@ def test_every_codified_definition_is_walked() -> None:
         ("alpha-engine-weekly-preflight", "alpha-engine-weekly-preflight"),
         ("alpha-engine-predictor-inference:live", "alpha-engine-predictor-inference"),
         (
-            "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-ssm-liveness-poller",
+            "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-ssm-liveness-poller",
             "alpha-engine-ssm-liveness-poller",
         ),
         (
-            "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-evaluator:live",
+            "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-evaluator:live",
             "alpha-engine-evaluator",
         ),
     ],

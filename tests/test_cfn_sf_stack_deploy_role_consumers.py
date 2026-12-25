@@ -35,7 +35,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
-ACCOUNT = "711398986525"
+ACCOUNT = "123456789012"
 NEW_ROLE = "github-actions-cfn-sf-stack-deploy"
 SHARED_ROLE = "github-actions-lambda-deploy"
 

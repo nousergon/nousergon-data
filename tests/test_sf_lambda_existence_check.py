@@ -91,12 +91,12 @@ def test_normalize_bare_name(cle):
 
 
 def test_normalize_full_arn(cle):
-    arn = "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-ssm-liveness-poller"
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-ssm-liveness-poller"
     assert cle._normalize_function_name(arn) == "alpha-engine-ssm-liveness-poller"
 
 
 def test_normalize_full_arn_with_qualifier(cle):
-    arn = "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-predictor-inference:live"
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-predictor-inference:live"
     assert cle._normalize_function_name(arn) == "alpha-engine-predictor-inference"
 
 

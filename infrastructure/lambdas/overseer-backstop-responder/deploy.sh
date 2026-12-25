@@ -35,7 +35,9 @@ ROLE_NAME="alpha-engine-overseer-backstop-responder-role"
 POLICY_NAME="alpha-engine-overseer-backstop-responder-policy"
 BACKSTOP_TOPIC_NAME="alpha-engine-alarm-backstop"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 case "${DRY_RUN:-false}" in
   true|1|yes|TRUE|YES) DRY_RUN=true ;;

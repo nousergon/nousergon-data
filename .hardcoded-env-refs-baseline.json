@@ -4,11 +4,11 @@
   "tracker": "alpha-engine-config-I12492",
   "note": "Shrink-only ceiling of hard-coded account/bucket literals per file. Never raise an entry; lower it with `python3 hardcoded_env_refs.py --repo . --update` when a literal is removed.",
   "totals": {
-    "account_hits": 645,
-    "account_files": 166,
-    "bucket_hits": 889,
-    "bucket_files": 401,
-    "files": 492
+    "account_hits": 366,
+    "account_files": 68,
+    "bucket_hits": 880,
+    "bucket_files": 399,
+    "files": 418
   },
   "files": {
     ".github/workflows/alert-class-pr-guard.yml": {
@@ -17,29 +17,8 @@
     ".github/workflows/data-gate.yml": {
       "bucket": 1
     },
-    ".github/workflows/deploy-collection-readiness-probe.yml": {
-      "account": 1
-    },
-    ".github/workflows/deploy-eod-backstop.yml": {
-      "account": 1
-    },
-    ".github/workflows/deploy-eod-snapshot-existence-check.yml": {
-      "account": 1
-    },
-    ".github/workflows/deploy-pipeline-watchdog.yml": {
-      "account": 1
-    },
-    ".github/workflows/deploy-preopen-deploy-readiness-probe.yml": {
-      "account": 1
-    },
-    ".github/workflows/deploy-sf-telegram-notifier.yml": {
-      "account": 1
-    },
     ".github/workflows/deploy-substrate-health-gate.yml": {
       "bucket": 1
-    },
-    ".github/workflows/inst-ownership-weekly.yml": {
-      "account": 1
     },
     ".github/workflows/live-arcticdb-smoke.yml": {
       "bucket": 1
@@ -258,21 +237,12 @@
     "features/second_pass.py": {
       "bucket": 1
     },
-    "flow-doctor.yaml": {
-      "bucket": 2
-    },
-    "infrastructure/apply_sf_correlation_id_fix.py": {
-      "account": 1
-    },
     "infrastructure/cloudformation/alpha-engine-orchestration.yaml": {
       "account": 8,
       "bucket": 6
     },
     "infrastructure/cloudformation/nousergon-data-collection.yaml": {
       "bucket": 2
-    },
-    "infrastructure/codebuild-runners/deploy_codebuild_runner.sh": {
-      "account": 2
     },
     "infrastructure/contracts/sf_definition_s3.consumer.json": {
       "bucket": 2
@@ -287,7 +257,7 @@
       "bucket": 2
     },
     "infrastructure/eventbridge/check-drift.py": {
-      "account": 2
+      "account": 1
     },
     "infrastructure/exec_code_pin.sh": {
       "bucket": 1
@@ -295,32 +265,17 @@
     "infrastructure/lambdas/_shared/vocab.py": {
       "bucket": 1
     },
-    "infrastructure/lambdas/alert-drain-dispatcher/deploy.sh": {
-      "account": 1
-    },
     "infrastructure/lambdas/alert-drain-dispatcher/iam-policy.json": {
       "account": 16
     },
-    "infrastructure/lambdas/alert-drain-liveness-probe/deploy.sh": {
-      "account": 1
-    },
     "infrastructure/lambdas/alert-drain-liveness-probe/iam-policy.json": {
-      "account": 8,
+      "account": 7,
       "bucket": 3
     },
     "infrastructure/lambdas/alert-drain-liveness-probe/index.py": {
       "bucket": 1
     },
     "infrastructure/lambdas/alpha-engine-alerts-forwarder/iam-policy.json": {
-      "account": 1
-    },
-    "infrastructure/lambdas/alpha-engine-alerts-forwarder/index.py": {
-      "account": 1
-    },
-    "infrastructure/lambdas/alpha-engine-alerts-forwarder/test_handler.py": {
-      "account": 4
-    },
-    "infrastructure/lambdas/arctic-migration-dispatcher/deploy.sh": {
       "account": 1
     },
     "infrastructure/lambdas/arctic-migration-dispatcher/iam-policy.json": {
@@ -330,17 +285,8 @@
     "infrastructure/lambdas/arctic-migration-dispatcher/index.py": {
       "bucket": 3
     },
-    "infrastructure/lambdas/arctic-migration-dispatcher/test_handler.py": {
-      "account": 2
-    },
-    "infrastructure/lambdas/backstop-telegram-notifier/deploy.sh": {
-      "account": 1
-    },
     "infrastructure/lambdas/backstop-telegram-notifier/iam-policy.json": {
       "account": 4
-    },
-    "infrastructure/lambdas/canary-replay-dispatcher/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/canary-replay-dispatcher/iam-policy.json": {
       "account": 16,
@@ -353,7 +299,6 @@
       "bucket": 1
     },
     "infrastructure/lambdas/changelog-cloudwatch-mirror/deploy.sh": {
-      "account": 1,
       "bucket": 3
     },
     "infrastructure/lambdas/changelog-cloudwatch-mirror/iam-policy.json": {
@@ -362,35 +307,23 @@
     "infrastructure/lambdas/changelog-cloudwatch-mirror/index.py": {
       "bucket": 2
     },
-    "infrastructure/lambdas/changelog-cloudwatch-mirror/test_handler.py": {
-      "account": 1
-    },
     "infrastructure/lambdas/changelog-incident-mirror/deploy.sh": {
-      "account": 1,
       "bucket": 3
     },
     "infrastructure/lambdas/changelog-incident-mirror/iam-policy.json": {
       "bucket": 3
     },
     "infrastructure/lambdas/changelog-incident-mirror/index.py": {
-      "account": 1,
       "bucket": 1
     },
     "infrastructure/lambdas/changelog-incident-mirror/reclassify_history.py": {
       "bucket": 1
-    },
-    "infrastructure/lambdas/changelog-incident-mirror/test_handler.py": {
-      "account": 1
-    },
-    "infrastructure/lambdas/collection-readiness-probe/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/collection-readiness-probe/iam-policy.json": {
       "account": 1,
       "bucket": 2
     },
     "infrastructure/lambdas/crypto-balances/deploy.sh": {
-      "account": 1,
       "bucket": 1
     },
     "infrastructure/lambdas/crypto-balances/iam-policy.json": {
@@ -399,9 +332,6 @@
     },
     "infrastructure/lambdas/crypto-balances/index.py": {
       "bucket": 1
-    },
-    "infrastructure/lambdas/data-spot-dispatcher/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/data-spot-dispatcher/iam-policy.json": {
       "account": 16,
@@ -416,9 +346,6 @@
     "infrastructure/lambdas/data-spot-dispatcher/test_handler.py": {
       "bucket": 7
     },
-    "infrastructure/lambdas/eod-backstop/deploy.sh": {
-      "account": 1
-    },
     "infrastructure/lambdas/eod-backstop/iam-policy.json": {
       "account": 4,
       "bucket": 5
@@ -428,11 +355,7 @@
       "bucket": 1
     },
     "infrastructure/lambdas/eod-backstop/test_handler.py": {
-      "account": 4,
       "bucket": 1
-    },
-    "infrastructure/lambdas/eod-precondition-probe/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/eod-precondition-probe/iam-policy.json": {
       "account": 1,
@@ -440,9 +363,6 @@
     },
     "infrastructure/lambdas/eod-precondition-probe/index.py": {
       "bucket": 1
-    },
-    "infrastructure/lambdas/eod-snapshot-existence-check/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/eod-snapshot-existence-check/iam-policy.json": {
       "account": 2,
@@ -456,7 +376,6 @@
       "bucket": 2
     },
     "infrastructure/lambdas/expense-collector/deploy.sh": {
-      "account": 1,
       "bucket": 1
     },
     "infrastructure/lambdas/expense-collector/expense_budgets.seed.json": {
@@ -470,25 +389,20 @@
       "bucket": 3
     },
     "infrastructure/lambdas/freshness-monitor/deploy.sh": {
-      "account": 1,
       "bucket": 2
     },
     "infrastructure/lambdas/freshness-monitor/iam-policy.json": {
-      "account": 15,
+      "account": 14,
       "bucket": 4
     },
     "infrastructure/lambdas/freshness-monitor/index.py": {
       "bucket": 3
     },
     "infrastructure/lambdas/freshness-monitor/test_handler.py": {
-      "account": 1,
       "bucket": 33
     },
     "infrastructure/lambdas/freshness-monitor/test_unregistered_envelopes.py": {
       "bucket": 2
-    },
-    "infrastructure/lambdas/overseer-backstop-responder/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/overseer-backstop-responder/iam-policy.json": {
       "account": 5,
@@ -499,7 +413,6 @@
       "bucket": 1
     },
     "infrastructure/lambdas/overseer-dispatcher/deploy.sh": {
-      "account": 1,
       "bucket": 4
     },
     "infrastructure/lambdas/overseer-dispatcher/iam-policy.json": {
@@ -509,11 +422,8 @@
     "infrastructure/lambdas/overseer-dispatcher/index.py": {
       "bucket": 2
     },
-    "infrastructure/lambdas/overseer-liveness-probe/deploy.sh": {
-      "account": 1
-    },
     "infrastructure/lambdas/overseer-liveness-probe/iam-policy.json": {
-      "account": 34,
+      "account": 33,
       "bucket": 10
     },
     "infrastructure/lambdas/overseer-liveness-probe/index.py": {
@@ -521,14 +431,10 @@
       "bucket": 1
     },
     "infrastructure/lambdas/overseer-liveness-probe/test_handler.py": {
-      "account": 1,
       "bucket": 2
     },
-    "infrastructure/lambdas/pipeline-watchdog/deploy.sh": {
-      "account": 1
-    },
     "infrastructure/lambdas/pipeline-watchdog/iam-policy.json": {
-      "account": 18,
+      "account": 16,
       "bucket": 6
     },
     "infrastructure/lambdas/pipeline-watchdog/index.py": {
@@ -536,11 +442,7 @@
       "bucket": 1
     },
     "infrastructure/lambdas/pipeline-watchdog/test_handler.py": {
-      "account": 2,
       "bucket": 1
-    },
-    "infrastructure/lambdas/preflight-sweep-dispatcher/deploy.sh": {
-      "account": 2
     },
     "infrastructure/lambdas/preflight-sweep-dispatcher/iam-policy.json": {
       "account": 5,
@@ -550,9 +452,6 @@
       "account": 1,
       "bucket": 1
     },
-    "infrastructure/lambdas/preopen-deploy-readiness-probe/deploy.sh": {
-      "account": 1
-    },
     "infrastructure/lambdas/preopen-deploy-readiness-probe/iam-policy.json": {
       "account": 5,
       "bucket": 1
@@ -560,9 +459,6 @@
     "infrastructure/lambdas/preopen-deploy-readiness-probe/index.py": {
       "account": 1,
       "bucket": 1
-    },
-    "infrastructure/lambdas/sf-telegram-notifier/deploy.sh": {
-      "account": 3
     },
     "infrastructure/lambdas/sf-telegram-notifier/execution_digest.py": {
       "bucket": 1
@@ -574,26 +470,8 @@
       "account": 10,
       "bucket": 8
     },
-    "infrastructure/lambdas/sf-telegram-notifier/test_execution_digest.py": {
-      "account": 1
-    },
-    "infrastructure/lambdas/sf-telegram-notifier/test_floor_calibration.py": {
-      "account": 10
-    },
-    "infrastructure/lambdas/sf-telegram-notifier/test_handler.py": {
-      "account": 7
-    },
-    "infrastructure/lambdas/sf-watch-spot-dispatcher/deploy.sh": {
-      "account": 3
-    },
     "infrastructure/lambdas/sf-watch-spot-dispatcher/iam-policy.json": {
       "account": 20
-    },
-    "infrastructure/lambdas/sf-watch-spot-dispatcher/test_handler.py": {
-      "account": 22
-    },
-    "infrastructure/lambdas/spot-interruption-recorder/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/spot-interruption-recorder/iam-policy.json": {
       "account": 1,
@@ -601,9 +479,6 @@
     },
     "infrastructure/lambdas/spot-interruption-recorder/index.py": {
       "bucket": 1
-    },
-    "infrastructure/lambdas/spot-orphan-reaper/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/spot-orphan-reaper/iam-policy.json": {
       "account": 5,
@@ -613,20 +488,13 @@
       "bucket": 1
     },
     "infrastructure/lambdas/spot-orphan-reaper/test_handler.py": {
-      "account": 3,
       "bucket": 4
-    },
-    "infrastructure/lambdas/ssm-liveness-poller/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/ssm-liveness-poller/iam-policy.json": {
       "account": 1
     },
     "infrastructure/lambdas/ssm-liveness-poller/index.py": {
       "bucket": 1
-    },
-    "infrastructure/lambdas/substrate-health-gate/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/substrate-health-gate/iam-policy.json": {
       "account": 4,
@@ -636,7 +504,6 @@
       "bucket": 1
     },
     "infrastructure/lambdas/thinktank-spot-dispatcher/deploy.sh": {
-      "account": 1,
       "bucket": 1
     },
     "infrastructure/lambdas/thinktank-spot-dispatcher/iam-policy.json": {
@@ -647,11 +514,9 @@
       "bucket": 3
     },
     "infrastructure/lambdas/thinktank-spot-dispatcher/test_handler.py": {
-      "account": 1,
       "bucket": 4
     },
     "infrastructure/lambdas/weekly-coverage-sweep/deploy.sh": {
-      "account": 1,
       "bucket": 1
     },
     "infrastructure/lambdas/weekly-coverage-sweep/iam-policy.json": {
@@ -660,12 +525,6 @@
     },
     "infrastructure/lambdas/weekly-coverage-sweep/index.py": {
       "bucket": 1
-    },
-    "infrastructure/lambdas/weekly-coverage-sweep/test_handler.py": {
-      "account": 2
-    },
-    "infrastructure/lambdas/weekly-freshness-spot-dispatcher/deploy.sh": {
-      "account": 1
     },
     "infrastructure/lambdas/weekly-freshness-spot-dispatcher/iam-policy.json": {
       "account": 13,
@@ -677,11 +536,7 @@
     "infrastructure/lambdas/weekly-freshness-spot-dispatcher/sf-execution-iam-policy.json": {
       "account": 1
     },
-    "infrastructure/lambdas/weekly-freshness-spot-dispatcher/test_handler.py": {
-      "account": 1
-    },
     "infrastructure/lambdas/weekly-preflight/deploy.sh": {
-      "account": 2,
       "bucket": 1
     },
     "infrastructure/lambdas/weekly-preflight/iam-policy.json": {
@@ -691,15 +546,10 @@
     "infrastructure/lambdas/weekly-preflight/index.py": {
       "bucket": 1
     },
-    "infrastructure/lambdas/weekly-preflight/test_handler.py": {
-      "account": 1
-    },
     "infrastructure/lambdas/weekly-run-scope/deploy.sh": {
-      "account": 1,
       "bucket": 1
     },
     "infrastructure/lambdas/weekly-run-scope/fixtures/definition_2026-08-18.json": {
-      "account": 3,
       "bucket": 5
     },
     "infrastructure/lambdas/weekly-run-scope/iam-policy.json": {
@@ -716,7 +566,6 @@
       "bucket": 1
     },
     "infrastructure/overseer/playbooks.yaml": {
-      "account": 2,
       "bucket": 1
     },
     "infrastructure/overseer/publish_alert_tier_registry.py": {
@@ -729,20 +578,11 @@
       "account": 1,
       "bucket": 1
     },
-    "infrastructure/preflight_sweep.sh": {
-      "account": 1
-    },
     "infrastructure/preflight_sweep_manifest.json": {
       "bucket": 2
     },
     "infrastructure/preflight_sweep_stages.py": {
       "bucket": 1
-    },
-    "infrastructure/revert_sf_correlation_id.py": {
-      "account": 1
-    },
-    "infrastructure/run_weekly_offcycle.sh": {
-      "account": 1
     },
     "infrastructure/setup_overseer_intake.sh": {
       "bucket": 1
@@ -752,9 +592,6 @@
       "bucket": 2
     },
     "infrastructure/step-functions/check-drift.py": {
-      "account": 1
-    },
-    "infrastructure/step-functions/check-lambda-existence.py": {
       "account": 1
     },
     "infrastructure/step-functions/data-collection.asl.json": {
@@ -775,9 +612,6 @@
     "infrastructure/step_function_eod_reconcile.json": {
       "account": 19,
       "bucket": 3
-    },
-    "infrastructure/weekly_cadence_drift.py": {
-      "account": 1
     },
     "preflight.py": {
       "bucket": 1
@@ -1035,9 +869,6 @@
     "tests/fixtures/constituents_guards/d02_builds.json": {
       "bucket": 1
     },
-    "tests/fixtures/sf_history_preopen_2026-09-01_e888a3a4.json": {
-      "account": 88
-    },
     "tests/fixtures/sf_prekeystone_spot_commands.json": {
       "bucket": 4
     },
@@ -1047,32 +878,8 @@
     "tests/fixtures/vendor_divergence/metric_records_2026-09-21_2026-10-02.json": {
       "bucket": 1
     },
-    "tests/fixtures/weekday_sf_rerun/daily_early_failure.json": {
-      "account": 2
-    },
-    "tests/fixtures/weekday_sf_rerun/daily_mid_failure.json": {
-      "account": 2
-    },
-    "tests/fixtures/weekday_sf_rerun/eod_degraded.json": {
-      "account": 1
-    },
-    "tests/fixtures/weekday_sf_rerun/eod_mid_failure.json": {
-      "account": 1
-    },
     "tests/fixtures/weekly_completion_2026-10-03/manifests.json": {
       "bucket": 1
-    },
-    "tests/fixtures/weekly_sf_rerun/director_degraded.json": {
-      "account": 3
-    },
-    "tests/fixtures/weekly_sf_rerun/early_failure.json": {
-      "account": 2
-    },
-    "tests/fixtures/weekly_sf_rerun/parallel_branch_failure.json": {
-      "account": 2
-    },
-    "tests/fixtures/weekly_sf_rerun/tail_stage_failure.json": {
-      "account": 2
     },
     "tests/test_alert_class_registry_drift.py": {
       "bucket": 4
@@ -1099,7 +906,6 @@
       "bucket": 4
     },
     "tests/test_arcticdb_smoke_assumes_its_own_role.py": {
-      "account": 1,
       "bucket": 1
     },
     "tests/test_artifact_registry_coverage.py": {
@@ -1113,9 +919,6 @@
     },
     "tests/test_benchmark_proxies_i10704.py": {
       "bucket": 3
-    },
-    "tests/test_cfn_sf_stack_deploy_role_consumers.py": {
-      "account": 1
     },
     "tests/test_console_entity_producer.py": {
       "bucket": 2
@@ -1187,20 +990,13 @@
       "bucket": 1
     },
     "tests/test_data_report.py": {
-      "account": 1,
       "bucket": 1
-    },
-    "tests/test_dlq_redrive.py": {
-      "account": 4
     },
     "tests/test_emit_progress.py": {
       "bucket": 1
     },
     "tests/test_empty_fresh_guard_reads_declared_floor.py": {
       "bucket": 1
-    },
-    "tests/test_eventbridge_check_drift.py": {
-      "account": 3
     },
     "tests/test_executor_profile_producer.py": {
       "account": 18,
@@ -1228,7 +1024,6 @@
       "bucket": 1
     },
     "tests/test_iam_auto_apply_code_only_path.py": {
-      "account": 2,
       "bucket": 1
     },
     "tests/test_index_constituent_modes.py": {
@@ -1292,7 +1087,6 @@
       "bucket": 1
     },
     "tests/test_pipeline_watchdog_weekly_failed_day.py": {
-      "account": 1,
       "bucket": 1
     },
     "tests/test_pit_parity_proof_input.py": {
@@ -1337,9 +1131,6 @@
     "tests/test_rating_ledger_pinned_replay.py": {
       "bucket": 1
     },
-    "tests/test_reactivate_paused_lane.py": {
-      "account": 5
-    },
     "tests/test_recompute_lineage.py": {
       "bucket": 2
     },
@@ -1360,9 +1151,6 @@
     },
     "tests/test_run_units.py": {
       "bucket": 1
-    },
-    "tests/test_run_weekly_offcycle.py": {
-      "account": 1
     },
     "tests/test_schema_roundtrip.py": {
       "bucket": 1
@@ -1400,23 +1188,8 @@
     "tests/test_sf_friday_shell_run_wiring.py": {
       "bucket": 2
     },
-    "tests/test_sf_lambda_existence_check.py": {
-      "account": 2
-    },
-    "tests/test_sf_lambda_timeout_ordering.py": {
-      "account": 2
-    },
-    "tests/test_sf_logging_config_check_drift.py": {
-      "account": 4
-    },
-    "tests/test_sf_market_hours_gate_wiring.py": {
-      "account": 1
-    },
     "tests/test_sf_model_zoo_unservable_wiring.py": {
       "bucket": 1
-    },
-    "tests/test_sf_mutex_wiring.py": {
-      "account": 1
     },
     "tests/test_sf_notifier_totality_wiring.py": {
       "account": 2
@@ -1424,11 +1197,7 @@
     "tests/test_sf_payload_uniqueness.py": {
       "bucket": 1
     },
-    "tests/test_sf_postclose_reconcile_split.py": {
-      "account": 2
-    },
     "tests/test_sf_preflight.py": {
-      "account": 2,
       "bucket": 8
     },
     "tests/test_sf_preflight_on_spot.py": {
@@ -1485,14 +1254,10 @@
     "tests/test_staging_prefix_migration.py": {
       "bucket": 1
     },
-    "tests/test_thinktank_deploy_uses_shared_helpers.py": {
-      "account": 3
-    },
     "tests/test_unit_manifests.py": {
       "bucket": 1
     },
     "tests/test_unit_readers.py": {
-      "account": 1,
       "bucket": 5
     },
     "tests/test_universe_returns_units_i7936.py": {
@@ -1506,12 +1271,6 @@
     },
     "tests/test_vwap_and_factor_momentum_i7572_still_dead.py": {
       "bucket": 1
-    },
-    "tests/test_weekday_sf_rerun.py": {
-      "account": 5
-    },
-    "tests/test_weekly_collector_heartbeat_wiring.py": {
-      "bucket": 5
     },
     "tests/test_weekly_collector_phase_registry.py": {
       "bucket": 6
@@ -1528,12 +1287,6 @@
     "tests/test_weekly_sf_recovery_metric.py": {
       "bucket": 2
     },
-    "tests/test_weekly_sf_rerun.py": {
-      "account": 2
-    },
-    "tests/test_weekly_sf_rerun_vacuity.py": {
-      "account": 1
-    },
     "tests/test_weekly_sf_silence_deadman.py": {
       "account": 4
     },
@@ -1541,7 +1294,6 @@
       "bucket": 1
     },
     "tests/test_workflow_account_id_literal_guard.py": {
-      "account": 1,
       "bucket": 1
     },
     "tests/test_write_targets_pinned.py": {
@@ -1560,7 +1312,7 @@
       "bucket": 2
     },
     "weekly_collector.py": {
-      "bucket": 4
+      "bucket": 2
     }
   }
 }

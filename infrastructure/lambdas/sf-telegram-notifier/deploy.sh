@@ -37,7 +37,9 @@ ROLE_NAME="alpha-engine-sf-telegram-notifier-role"
 POLICY_NAME="alpha-engine-sf-telegram-notifier-policy"
 RULE_NAME="alpha-engine-sf-status-change"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # DRY_RUN honors an ambient env var (true/1/yes) as well as the --dry-run
 # flag below, so DRY_RUN=1/true from a caller's shell actually no-ops
@@ -260,14 +262,14 @@ if $SMOKE; then
   echo ""
   echo "Smoke-testing via direct invoke (synthetic SUCCEEDED event)..."
   RESP=$(mktemp)
-  PAYLOAD=$(cat <<'EOF'
+  PAYLOAD=$(cat <<EOF
 {
   "source": "aws.states",
   "detail-type": "Step Functions Execution Status Change",
   "detail": {
     "status": "SUCCEEDED",
-    "stateMachineArn": "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
-    "executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:smoke-test",
+    "stateMachineArn": "arn:aws:states:us-east-1:${ACCOUNT_ID}:stateMachine:ne-weekly-freshness-pipeline",
+    "executionArn": "arn:aws:states:us-east-1:${ACCOUNT_ID}:execution:ne-weekly-freshness-pipeline:smoke-test",
     "name": "smoke-test",
     "startDate": 0,
     "stopDate": 60000

@@ -81,7 +81,10 @@ RULE_NAME="alpha-research-thinktank-daily"
 FN_TIMEOUT=900
 # Same topic the alarms this cutover replaces already publish to, so the
 # rotation does not silently change where a Think Tank page lands.
-SNS_TOPIC_ARN="${SNS_TOPIC_ARN:-arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
+SNS_TOPIC_ARN="${SNS_TOPIC_ARN:-arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts}"
 TRUST_POLICY='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 
 # DRY_RUN honors an ambient env var (true/1/yes) as well as the --dry-run flag
@@ -114,8 +117,6 @@ source "${SCRIPT_DIR}/../_shared/pause.sh"
 source "${SCRIPT_DIR}/../_shared/deploy_run.sh"
 # shellcheck source=infrastructure/lambdas/_shared/apply_iam_policy.sh
 source "${SCRIPT_DIR}/../_shared/apply_iam_policy.sh"
-
-ACCOUNT_ID="${ACCOUNT_ID:-$(aws sts get-caller-identity --query Account --output text)}"
 
 # ----- Apply IAM only (config#2825, no bootstrap/code side effects) --------
 # Reached ONLY under --apply-iam, i.e. by an operator. apply_iam_policy's

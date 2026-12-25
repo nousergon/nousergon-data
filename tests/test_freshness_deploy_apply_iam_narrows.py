@@ -105,6 +105,8 @@ def test_apply_iam_dry_run_takes_no_other_action(tmp_path, forbidden, what):
     child = dict(os.environ)
     child["PATH"] = f"{stub_dir}:{child['PATH']}"
     child["DRY_RUN"] = "true"
+    # Pins resolve_account_id (_shared/account_id.sh) so the stub needs no sts answer.
+    child["ACCOUNT_ID"] = "123456789012"
 
     proc = subprocess.run(
         ["bash", str(_DEPLOY), "--apply-iam", "--dry-run"],

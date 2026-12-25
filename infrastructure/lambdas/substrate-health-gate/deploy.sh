@@ -37,7 +37,9 @@ FUNCTION_NAME="alpha-engine-substrate-health-gate"
 ROLE_NAME="alpha-engine-substrate-health-gate-role"
 POLICY_NAME="alpha-engine-substrate-health-gate-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 DRY_RUN=false
 BOOTSTRAP=false

@@ -55,7 +55,9 @@ POLICY_NAME="alpha-engine-sf-watch-spot-dispatcher-policy"
 DEFER_ROLE_NAME="alpha-engine-sf-watch-defer-scheduler-role"
 DEFER_POLICY_NAME="alpha-engine-sf-watch-defer-scheduler-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 DEFER_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${DEFER_ROLE_NAME}"
 # Launch-config pins (config#2265): the DEPLOYED env is the observable source
 # of truth the sf-watch-reclaim-sweep-handler reads (it verifies these AMI/SG/subnet
@@ -275,7 +277,7 @@ if $SMOKE; then
   trap "rm -f '${RESP}'" EXIT
   INVOKE_STDOUT=$(aws lambda invoke \
     --function-name "${FUNCTION_NAME}" \
-    --payload '{"pipeline_name":"ne-weekly-freshness-pipeline","cadence_slug":"saturday","state_machine_arn":"arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline","execution_arn":"arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:smoke-test-0000000000000000","run_date":"1970-01-01","failed_state":"SmokeTest","cause":"synthetic smoke-test invocation, not a real failure","watch_log_key":"consolidated/saturday_sf_watch/1970-01-01.json","is_preflight":"false"}' \
+    --payload '{"pipeline_name":"ne-weekly-freshness-pipeline","cadence_slug":"saturday","state_machine_arn":"arn:aws:states:us-east-1:'"${ACCOUNT_ID}"':stateMachine:ne-weekly-freshness-pipeline","execution_arn":"arn:aws:states:us-east-1:'"${ACCOUNT_ID}"':execution:ne-weekly-freshness-pipeline:smoke-test-0000000000000000","run_date":"1970-01-01","failed_state":"SmokeTest","cause":"synthetic smoke-test invocation, not a real failure","watch_log_key":"consolidated/saturday_sf_watch/1970-01-01.json","is_preflight":"false"}' \
     --cli-binary-format raw-in-base64-out \
     --region "${REGION}" \
     "${RESP}")

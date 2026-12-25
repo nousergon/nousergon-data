@@ -1450,7 +1450,7 @@ artifacts:
     created_at: 2025-01-01
     recovery:
       type: step_function
-      target: "arn:aws:states:us-east-1:711398986525:stateMachine:ne-preopen-trading-pipeline"
+      target: "arn:aws:states:us-east-1:123456789012:stateMachine:ne-preopen-trading-pipeline"
       params:
         trigger: freshness_monitor_backfill
         trading_day: "{trading_day}"

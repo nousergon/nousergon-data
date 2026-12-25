@@ -212,6 +212,9 @@ if [[ "${SMOKE_ARG}" == "--smoke" ]]; then
   # for their SNS-subscribed Lambdas) purely to get a synchronous response
   # assert_no_function_error can check. This writes one additional
   # (harmless) changelog entry.
+  # shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+  source "${SCRIPT_DIR}/../_shared/account_id.sh"
+  ACCOUNT_ID="$(resolve_account_id)"
   # shellcheck source=infrastructure/lambdas/_shared/smoke.sh
   source "${SCRIPT_DIR}/../_shared/smoke.sh"
   echo "Direct-invoking for a crash check (writes one additional smoke entry)..."
@@ -223,7 +226,7 @@ if [[ "${SMOKE_ARG}" == "--smoke" ]]; then
     {
       "Sns": {
         "MessageId": "smoke-crash-check-${TS}",
-        "TopicArn": "arn:aws:sns:${REGION}:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:${REGION}:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "deploy.sh --smoke crash check",
         "Message": "[SMOKE] deploy.sh crash-check invoke ${TS}: verifying changelog-incident-mirror handler does not raise",
         "Timestamp": "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"

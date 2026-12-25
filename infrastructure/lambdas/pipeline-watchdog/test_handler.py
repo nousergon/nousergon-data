@@ -1451,7 +1451,7 @@ def test_completion_marker_status_decodes_real_double_encoded_object():
     UNREADABLE regardless of content; it must resolve the real ``status``."""
     real_body = (
         '"{\\"sf\\":\\"ne-weekly-freshness-pipeline\\",\\"execution_arn\\":'
-        '\\"arn:aws:states:us-east-1:711398986525:execution:'
+        '\\"arn:aws:states:us-east-1:123456789012:execution:'
         'ne-weekly-freshness-pipeline:watch-rerun-2026-08-22-3\\",'
         '\\"status\\":\\"SUCCEEDED\\",\\"started_at\\":'
         '\\"2026-08-22T15:53:30.910Z\\",\\"completed_at\\":'
@@ -1525,7 +1525,7 @@ def test_failed_day_ignores_executions_from_other_days():
 
 
 _WEEKLY_EXEC_ARN_PREFIX = (
-    "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:"
+    "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:"
 )
 
 # The run-day gate's own verdict, trimmed from a REAL gate-out's output

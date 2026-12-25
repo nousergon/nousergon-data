@@ -63,7 +63,9 @@ FUNCTION_NAME="alpha-engine-arctic-migration-dispatcher"
 ROLE_NAME="alpha-engine-arctic-migration-dispatcher-role"
 POLICY_NAME="alpha-engine-arctic-migration-dispatcher-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 FN_TIMEOUT=600
 FN_MEMORY=256
 

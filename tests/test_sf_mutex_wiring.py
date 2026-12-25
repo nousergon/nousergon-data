@@ -90,7 +90,7 @@ EOD_SF = INFRA / "step_function_eod.json"
 CFN_PATH = INFRA / "cloudformation" / "alpha-engine-orchestration.yaml"
 MUTEX_TABLE_NAME = "alpha-engine-sf-execution-mutex"
 MUTEX_TABLE_ARN = (
-    "arn:aws:dynamodb:us-east-1:711398986525:table/alpha-engine-sf-execution-mutex"
+    "arn:aws:dynamodb:us-east-1:123456789012:table/alpha-engine-sf-execution-mutex"
 )
 CADENCE_ROLES = {"daily", "weekly", "eod", "shell-run", "exercise"}
 

@@ -1,6 +1,6 @@
 """SNS-to-EventBridge forwarder for the alpha-engine-alerts topic.
 
-Subscribed to arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts.
+Subscribed to arn:aws:sns:us-east-1:<account-id>:alpha-engine-alerts.
 For every SNS message, republishes it as a ``nousergon.alert.v1`` event on
 the ``nousergon-alerts`` custom EventBridge bus so the Overseer intake queue
 (consumed by the alert-drain agent) sees alerts that bypassed the krepis
@@ -39,8 +39,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+from typing import Any
 
 import boto3
+
+JsonDict = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # raw Lambda event / response, open-ended shape
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -93,7 +96,7 @@ def _build_event_detail(sns_record: dict) -> dict:
     }
 
 
-def handler(event: dict, context=None) -> dict:
+def handler(event: JsonDict, context: object = None) -> JsonDict:
     """Handle SNS notification event, forwarding each record to EventBridge.
 
     Returns a dict with counts of forwarded and failed records for
