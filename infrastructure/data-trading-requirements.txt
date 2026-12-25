@@ -24,11 +24,6 @@
 #   beautifulsoup4  filing markup parsing (rag/pipelines/_markup.py); yfinance
 #                   still installs it transitively, it is just not declared
 #   embit           crypto-balances producer (collectors/crypto_balances.py)
-#   krepis          no direct pin here: it arrives through nousergon-lib's own
-#                   krepis floor. An exact `==` pin copied from
-#                   requirements.txt would lag every Dependabot bump there and
-#                   then conflict with the next lib pin's floor at boot, where
-#                   nothing in CI would see it (the test refuses `==` pins).
 #
 # Rules (enforced by tests/test_data_trading_requirements.py):
 #   - every package here also appears in requirements.txt;
@@ -57,3 +52,9 @@ jsonschema>=4.26.0
 # version of the feature store is adopted on purpose, measured, not by drift.
 arcticdb>=6.28.3,<7
 nousergon-lib[arcticdb,rag,contracts,github-app,gates] @ git+https://github.com/nousergon/nousergon-lib@v0.124.344
+# krepis: a floor, never `==` (an exact pin lags requirements.txt's next bump
+# and then conflicts with nousergon-lib's floor at boot). 0.59.267 is the first
+# krepis whose setup_logging() takes alert_source, which weekly_collector.py
+# passes; nousergon-lib's own floor is older, and pip keeps an installed older
+# krepis (tests/test_data_trading_requirements.py).
+krepis>=0.59.267

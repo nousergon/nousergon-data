@@ -33,6 +33,7 @@
 # Usage:
 #   bash .../alert-drain-liveness-probe/deploy.sh             # update code only
 #   bash .../alert-drain-liveness-probe/deploy.sh --bootstrap # first-time create + wire the EC2 reclaim rules
+#   bash .../alert-drain-liveness-probe/deploy.sh --apply-iam # re-apply iam-policy.json only, then exit (config#2825)
 #   bash .../alert-drain-liveness-probe/deploy.sh --dry-run   # show actions, do not apply
 #   bash .../alert-drain-liveness-probe/deploy.sh --smoke     # invoke once with a no-op payload (read-only)
 
@@ -83,11 +84,13 @@ case "${DRY_RUN:-false}" in
   *) DRY_RUN=false ;;
 esac
 BOOTSTRAP=false
+APPLY_IAM=false
 SMOKE=false
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
     --bootstrap) BOOTSTRAP=true ;;
+    --apply-iam) APPLY_IAM=true ;;
     --smoke) SMOKE=true ;;
     -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
   esac
@@ -95,6 +98,17 @@ done
 
 # shellcheck source=infrastructure/lambdas/_shared/deploy_run.sh
 source "${SCRIPT_DIR}/../_shared/deploy_run.sh"
+
+# ----- Apply IAM only (config#2825, no bootstrap/code side effects) ---------
+# Reached ONLY under --apply-iam, by an operator: the code-only deploy path
+# never writes IAM (single-writer rule). Exits before tests and packaging.
+if $APPLY_IAM; then
+  echo "Applying IAM (role=${ROLE_NAME}, policy=${POLICY_NAME})..."
+  TRUST_POLICY='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+  apply_iam_policy "${ROLE_NAME}" "${POLICY_NAME}" "${SCRIPT_DIR}/iam-policy.json" "${TRUST_POLICY}"
+  echo "  ✓ IAM applied. Nothing else was touched — no code, no env, no alarms."
+  exit 0
+fi
 
 # ----- 0. Validate handler + run unit tests ----------------------------------
 
