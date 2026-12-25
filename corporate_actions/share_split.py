@@ -25,6 +25,13 @@ __all__ = ["is_share_split"]
 #: (alpha-engine-config-I12418).
 _SPLIT_RATIO_MAX_SMALL_SIDE = 25
 
+#: A stock dividend pays a whole percent of new shares, so its ratio is
+#: ``1 : 1 + k/100``; at 2% or 3% (50:51, 100:103) the small side is above
+#: :data:`_SPLIT_RATIO_MAX_SMALL_SIDE`. Whole percents up to this one count as a
+#: share-count change. A distribution's ratio comes from market prices and is
+#: not a whole percent (1000:1061, 1:1.0517).
+_STOCK_DIVIDEND_MAX_PERCENT = 10
+
 
 def is_share_split(split_from: float, split_to: float) -> bool:
     """True when the ratio is a share split or stock dividend, not a distribution."""
@@ -32,6 +39,11 @@ def is_share_split(split_from: float, split_to: float) -> bool:
         return False
     # Reduce the ratio first, so 1:1.5 reads as the 2:3 it is.
     ratio = split_to / split_from
+    percent = (ratio - 1.0) * 100.0
+    if 1 <= round(percent) <= _STOCK_DIVIDEND_MAX_PERCENT and math.isclose(
+        percent, round(percent), abs_tol=1e-6
+    ):
+        return True
     reduced = Fraction(ratio).limit_denominator(_SPLIT_RATIO_MAX_SMALL_SIDE)
     if not math.isclose(float(reduced), ratio, rel_tol=1e-6):
         return False

@@ -215,7 +215,10 @@ def test_rebuild_carries_the_restated_cache_without_restating_it_again(monkeypat
     assert registry.marked == [(STOCK_DIVIDEND.action_id, _c._RESTATE_STORE)]
 
 
-def _rebuild(monkeypatch, cache: pd.DataFrame, action: CorporateAction, *, reference=None, delta=True):
+def _rebuild(
+    monkeypatch, cache: pd.DataFrame, action: CorporateAction, *, reference=None, delta=True,
+    marked_before: bool = False,
+):
     """One weekly-rebuild pass (override_base=False) over ``cache`` for ``action``."""
     from features import compute as _c
 
@@ -238,6 +241,8 @@ def _rebuild(monkeypatch, cache: pd.DataFrame, action: CorporateAction, *, refer
             return (action_id, store) in self.marked
 
     registry = _Marks()
+    if marked_before:
+        registry.marked += [(action.action_id, _c._RESTATE_STORE)]
     out, _ = _c._apply_daily_delta(
         None, "b", day.strftime("%Y-%m-%d"), {ticker: cache.copy(), "PIN": pin},
         registry=registry, override_base=False,  # pyright: ignore[reportArgumentType] - minimal registry fake
@@ -284,6 +289,96 @@ def test_rebuild_marks_a_carried_split_for_a_ticker_with_no_delta_rows(monkeypat
     out, marked = _rebuild(monkeypatch, _vendor_frame(adjusted=True), STOCK_DIVIDEND, delta=False)
     assert marked == [(STOCK_DIVIDEND.action_id, _c._RESTATE_STORE)]
     assert out.loc["2026-11-30", "Close"] == pytest.approx(53.73 / 1.05)
+
+
+def test_rebuild_restates_a_cache_split_whose_marker_already_exists(monkeypatch, caplog):
+    """CBSH: the daily path marked the split applied on 12-01 while the cache
+    stayed on the old basis. The universe is rewritten from the cache, so the
+    marker must not stop the rebuild from restating it."""
+    with caplog.at_level(logging.WARNING):
+        out, _ = _rebuild(monkeypatch, _vendor_frame(adjusted=False), STOCK_DIVIDEND, marked_before=True)
+    assert out.loc["2026-11-30", "Close"] == pytest.approx(53.73 / 1.05)
+    assert any(r.levelno >= logging.WARNING and "lacked" in r.getMessage() for r in caplog.records)
+
+
+def test_rebuild_error_names_the_marker_state_it_left(monkeypatch, caplog):
+    """An unsettled split with a marker already present must not be reported as left unmarked."""
+
+    def down(ticker: str, start: str, end: str) -> pd.DataFrame:
+        raise ConnectionError("polygon down")
+
+    with caplog.at_level(logging.ERROR):
+        _rebuild(monkeypatch, _vendor_frame(adjusted=False), STOCK_DIVIDEND,
+                 reference=down, marked_before=True)
+    assert "left unmarked" not in caplog.text
+    assert "'present'" in caplog.text
+
+
+def test_weekly_rebuild_ca_apply_never_scales_volume_for_a_spinoff_record():
+    """A 100:239 record past the cache end goes to ca.apply; a spin-off changes no share count."""
+    import corporate_actions as ca
+
+    spinoff = CorporateAction.from_split("XYZ", "2026-09-22", 100, 239)
+    idx = pd.bdate_range(end="2026-10-02", periods=20)
+    frame = pd.DataFrame({"Close": [100.0] * 20, "Volume": 1_000_000.0}, index=idx)
+    frame.loc[frame.index >= pd.Timestamp("2026-09-22"), "Close"] *= 100 / 239
+    out, results = ca.apply(frame, [spinoff], store=ca.STORE_ARCTICDB_UNIVERSE, registry=None)
+    assert results[0]["status"] == "applied"
+    assert out.loc["2026-09-21", "Close"] == pytest.approx(100 * 100 / 239)
+    assert (out["Volume"] == 1_000_000).all()
+
+
+@pytest.mark.parametrize("ratio", [(1, 1.4), (5, 4)])
+def test_false_near_one_record_on_a_flat_series_never_rewrites_history(ratio: tuple[float, float]):
+    """A 20-45% factor shows in prices; with no such move the record is not restated."""
+    bogus = CorporateAction.from_split("FLAT", EX, *ratio)
+    idx = pd.DatetimeIndex(list(RAW))
+    frame = pd.DataFrame({"Close": 100.0, "Volume": 1_000}, index=idx)
+
+    def reference(ticker: str, start: str, end: str) -> pd.DataFrame:
+        return pd.DataFrame({"Close": 100.0}, index=idx)
+
+    restater = _restater(bogus, reference=reference)
+    pd.testing.assert_frame_equal(restater.restate("FLAT", frame), frame)
+    assert "no price move" in restater.unverified["FLAT"][EX]
+
+
+@pytest.mark.parametrize("ratio", [(50, 51), (100, 103)])
+def test_two_and_three_percent_stock_dividends_scale_volume(ratio: tuple[int, int]):
+    """A 2% or 3% stock dividend is a share-count change, not a distribution."""
+    from corporate_actions.share_split import is_share_split
+
+    assert is_share_split(*ratio)
+    assert not is_share_split(1000, 1061)
+
+
+def test_backfill_writes_universe_markers_only_after_the_write(monkeypatch):
+    """A rebuild that stops before its ArcticDB write must leave no marker, or
+    the rerun skips the restatement and writes the old basis (write-then-mark)."""
+    import inspect
+
+    import corporate_actions as ca
+    from builders import backfill
+    from features import compute as _c
+
+    written: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        ca.CorporateActionRegistry, "mark_applied",
+        lambda self, action, store, *, run_id=None: written.append((action.action_id, store)) or True,
+    )
+    registry = _c._build_registry(object(), "b", defer_universe_marks=True)
+    assert registry is not None
+    registry.mark_applied(STOCK_DIVIDEND, _c._RESTATE_STORE, run_id="r")
+    assert written == []
+    assert registry.is_applied(_c._RESTATE_STORE, STOCK_DIVIDEND.action_id)
+    assert isinstance(registry, _c.DeferredMarks)
+    assert registry.flush("CBSH") == 1
+    assert written == [(STOCK_DIVIDEND.action_id, _c._RESTATE_STORE)]
+
+    src = inspect.getsource(backfill.backfill)
+    assert "defer_universe_marks=True" in src
+    write = src.index("universe_lib.write(ticker, to_arctic_canonical(symbol_df))")
+    assert src.index("registry.flush(ticker)") > write
 
 
 @pytest.mark.parametrize("ratio", [(100, 239), (1000, 1061)])

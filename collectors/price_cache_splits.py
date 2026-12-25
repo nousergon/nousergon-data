@@ -37,14 +37,15 @@ series is never adjusted twice:
 
 A share split or stock dividend divides pre-ex volume by the factor. A spin-off
 or other distribution the scan reports as a split (``1000:1061``, ``100:239``;
-``corporate_actions.share_split.is_share_split`` tells them apart) restates
+``corporate_actions.share_split.is_share_split`` tells them apart, inside
+``restate_series_for_splits``) restates
 price only, because it changes no share count.
 
 Anything the evidence cannot settle (the reference cannot be read, or the
 ratio sits near neither answer) is left as the vendor sent it and reported at
 ERROR, never guessed. The weekly rebuild asks the same :meth:`SplitRestater.verdict`
-of the stored cache before it marks a split applied (``features.compute.
-_splits_past_cache_end``), so an unsettled split is never frozen behind the
+of the stored cache and restates what it lacks (``features.compute.
+_settle_cache_splits``), so an unsettled split is never frozen behind the
 write-once marker.
 """
 
@@ -68,7 +69,6 @@ from corporate_actions import (
 from corporate_actions._split_math import (
     restate_series_for_splits,  # pyright: ignore[reportUnknownVariableType] - untyped event dicts
 )
-from corporate_actions.share_split import is_share_split
 
 logger = logging.getLogger(__name__)
 
@@ -269,6 +269,14 @@ class SplitRestater:
         if abs(math.log(ratio) - math.log(factor)) <= tolerance:
             return REFLECTED, f"{label}: {measured}"
         if abs(math.log(ratio)) <= tolerance:
+            # The frame is on the unadjusted basis. Before history is rewritten,
+            # the market itself must have moved by the factor: a false record
+            # (a 1:1.4 or 5:4 on a flat series) shows no such move. Below about
+            # 15% the check cannot reject anything, because an ordinary day
+            # lands inside the same tolerance.
+            moved = price_evidence_orientation(_as_series(reference), action)
+            if moved != "direct":
+                return UNKNOWN, f"{label}: {measured}, but no price move by the factor ({moved})"
             return UNREFLECTED, f"{label}: {measured}"
         return UNKNOWN, f"{label}: {measured} sits near neither answer"
 
@@ -276,16 +284,25 @@ class SplitRestater:
     def restate(self, ticker: str, frame: pd.DataFrame) -> pd.DataFrame:
         """``frame`` with every split it does not yet carry folded in."""
         self._load()
-        # A share split or stock dividend moves volume inversely to price; a
-        # spin-off or other distribution the scan reports as a split (1000:1061,
-        # 100:239) changes no share count, so it restates price only, as the
-        # declared spin-off path does (``corporate_actions.apply_declared``).
-        share_events: list[dict[str, object]] = []
-        price_only_events: list[dict[str, object]] = []
         for ex, why in self._conflicts.get(ticker, {}).items():
             self.unverified.setdefault(ticker, {})[ex] = why
-        for action in sorted(self.actions_for(ticker), key=lambda a: str(a.ex_date)):
+        restated, _states = self.restate_actions(ticker, frame, self.actions_for(ticker))
+        return restated
+
+    def restate_actions(
+        self, ticker: str, frame: pd.DataFrame, actions: list[CorporateAction],
+    ) -> tuple[pd.DataFrame, dict[str, tuple[str, str]]]:
+        """``frame`` with each of ``actions`` it does not yet carry folded in,
+        and ``{action_id: (verdict, reason)}`` as judged on ``frame``.
+
+        A split judged :data:`UNREFLECTED` is restated, so the returned frame
+        carries it; any other verdict leaves the frame as it was for it.
+        """
+        events: list[dict[str, object]] = []
+        states: dict[str, tuple[str, str]] = {}
+        for action in sorted(actions, key=lambda a: str(a.ex_date)):
             state, reason = self.verdict(ticker, frame, action)
+            states[action.action_id] = (state, reason)
             if state == NOT_SPANNED:
                 continue
             self.checked += 1
@@ -296,24 +313,19 @@ class SplitRestater:
                     "split_from": action.split_from,
                     "split_to": action.split_to,
                 }
-                if is_share_split(float(action.split_from or 0), float(action.split_to or 0)):
-                    share_events += [event]
-                else:
-                    price_only_events += [event]
+                events += [event]
                 self.restated.setdefault(ticker, []).extend([str(action.ex_date)])
             elif state == UNKNOWN:
                 self.unverified.setdefault(ticker, {})[str(action.ex_date)] = reason
-        if not share_events and not price_only_events:
-            return frame
-        restated = frame
-        if share_events:
-            restated = restate_series_for_splits(restated, share_events)
-        if price_only_events:
-            restated = restate_series_for_splits(restated, price_only_events, volume_cols=())
-        if "Volume" in frame.columns:
+        if not events:
+            return frame, states
+        # Volume moves only for a share split or stock dividend; a spin-off
+        # record restates price alone (``restate_series_for_splits``).
+        restated = restate_series_for_splits(frame, events)
+        if "Volume" in frame.columns and restated is not frame:
             # Keep the vendor's volume dtype (an integer column stays integer).
             restated["Volume"] = restated["Volume"].astype(frame["Volume"].dtype)  # pyright: ignore[reportUnknownMemberType] - pandas column is untyped
-        return restated
+        return restated, states
 
     # ── recording ────────────────────────────────────────────────────────
     def report(self, log: logging.Logger = logger) -> dict[str, int]:
