@@ -72,11 +72,7 @@ def fake_repo(cd, tmp_path, monkeypatch):
     (infra / "fake.json").write_text(json.dumps(_SAMPLE_DEF, indent=2))
     monkeypatch.setattr(cd, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(cd, "INFRA_DIR", infra)
-    # The caller's account, as the deploy would resolve it; no sts call.
-    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
-    cd.account_id.cache_clear()
-    yield {"sf_name": "fake-sf", "definition_file": "fake.json"}
-    cd.account_id.cache_clear()
+    return {"sf_name": "fake-sf", "definition_file": "fake.json"}
 
 
 # ── codified map against the real repo ──────────────────────────────────────

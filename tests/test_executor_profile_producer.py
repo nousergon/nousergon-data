@@ -15,21 +15,9 @@ import datetime as dt
 import gzip
 import json
 
-import pytest
-
 from data_gate.producers import executor_profile as m
 
 UTC = dt.timezone.utc
-
-
-@pytest.fixture(autouse=True)
-def _placeholder_account(monkeypatch):
-    """Every default archive prefix resolves to the placeholder account, never the caller's."""
-    monkeypatch.setenv("AWS_ACCOUNT_ID", "123456789012")
-    monkeypatch.delenv("ACCOUNT_ID", raising=False)
-    m.account_id.cache_clear()
-    yield
-    m.account_id.cache_clear()
 
 
 def _day(y, mo, d):

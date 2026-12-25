@@ -25,16 +25,6 @@ import pytest
 
 import sf_preflight as sp
 
-
-@pytest.fixture(autouse=True)
-def _placeholder_account(monkeypatch):
-    """ARNs are built for the placeholder account, never resolved through a mocked sts."""
-    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
-    sp._account.cache_clear()
-    yield
-    sp._account.cache_clear()
-
-
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFINITION = _REPO_ROOT / "infrastructure" / "step_function.json"
 _DISPATCHER = (

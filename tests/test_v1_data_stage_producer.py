@@ -47,15 +47,6 @@ V1_ARNS = m.v1_data_stage_state_machine_arns(ACCOUNT)
 WEEKLY, PREOPEN, POSTCLOSE = V1_ARNS
 
 
-@pytest.fixture(autouse=True)
-def _caller_account(monkeypatch):
-    """The survey's default machines are in the caller's own account."""
-    monkeypatch.setenv("ACCOUNT_ID", ACCOUNT)
-    m.account_id.cache_clear()
-    yield
-    m.account_id.cache_clear()
-
-
 def _dt(y, mo, d, h=0, mi=0):
     return dt.datetime(y, mo, d, h, mi, tzinfo=UTC)
 

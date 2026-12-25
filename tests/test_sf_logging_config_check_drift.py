@@ -27,15 +27,6 @@ def cd():
     return module
 
 
-@pytest.fixture(autouse=True)
-def _placeholder_account(cd, monkeypatch):
-    """The live ARN is built for the placeholder account, never resolved through a mocked CLI."""
-    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
-    cd.account_id.cache_clear()
-    yield
-    cd.account_id.cache_clear()
-
-
 def _fake_run(returncode=0, stdout="", stderr=""):
     result = MagicMock()
     result.returncode = returncode
