@@ -23,7 +23,7 @@ import json
 import re
 import sys
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -506,6 +506,44 @@ class TestFixedRows:
         assert rows[0]["key"] == "claude_max"
         assert rows[0]["status"] == "fixed"
         assert rows[0]["mtd_cost_usd"] == 200.0
+
+
+class TestStaleTemporaryAllocationAfterExpiry:
+    """The budgets body stops being republished, so it keeps the allocation it
+    resolved on its last render; the collector must expire it itself."""
+
+    def test_provider_allocation_reverts_to_standing_after_expires(self):
+        budgets = {"providers": {"db": {
+            "monthly_budget_usd": 30.0, "standing_monthly_budget_usd": 10.0,
+            "temporary_allocation": {"monthly_budget_usd": 30.0, "expires": "2026-06-30"}}}}
+        assert index.resolve_budgets(budgets, date(2026, 6, 30))["providers"]["db"]["monthly_budget_usd"] == 30.0
+        assert index.resolve_budgets(budgets, date(2026, 7, 1))["providers"]["db"]["monthly_budget_usd"] == 10.0
+
+    def test_service_allocation_moves_the_provider_total_by_its_delta(self):
+        budgets = {"providers": {"cloud": {
+            "monthly_budget_usd": 120.0, "standing_monthly_budget_usd": 100.0,
+            "services": {
+                "compute": {"monthly_budget_usd": 60.0, "standing_monthly_budget_usd": 40.0,
+                            "temporary_allocation": {"monthly_budget_usd": 60.0, "expires": "2026-07-31"}},
+                "build": {"monthly_budget_usd": 5.0, "standing_monthly_budget_usd": 5.0,
+                          "temporary_allocation": {"monthly_budget_usd": 9.0, "expires": "2026-05-31"}},
+                "storage": {"monthly_budget_usd": 55.0}}}}}
+        july = index.resolve_budgets(budgets, date(2026, 7, 17))
+        assert july == budgets  # a fresh render resolves to itself
+        august = index.resolve_budgets(budgets, date(2026, 8, 1))["providers"]["cloud"]
+        assert august["monthly_budget_usd"] == 100.0
+        assert august["services"]["compute"]["monthly_budget_usd"] == 40.0
+
+    def test_collect_grades_against_the_standing_budget(self, env):
+        _, store = env
+        store["config/expense_budgets.json"] = json.dumps({"providers": {"aws": {
+            "monthly_budget_usd": 80.0, "standing_monthly_budget_usd": 50.0,
+            "services": {"compute": {
+                "monthly_budget_usd": 60.0, "standing_monthly_budget_usd": 30.0,
+                "temporary_allocation": {"monthly_budget_usd": 60.0, "expires": "2026-06-30"}}}}}}).encode()
+        index.handler({}, None)
+        doc = json.loads(store["expenses/monthly/2026-07.json"])
+        assert _rows_by_key(doc)["aws"]["budget_usd"] == 50.0
 
 
 # ---------------------------------------------------------------------------
