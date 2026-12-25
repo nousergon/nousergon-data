@@ -236,7 +236,6 @@ run_handler_tests "${SCRIPT_DIR}" -r "${SCRIPT_DIR}/requirements.txt"
 
 cp "${SCRIPT_DIR}/index.py" "${PKG}/index.py"
 cp "${SCRIPT_DIR}/unregistered_envelopes.py" "${PKG}/unregistered_envelopes.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 ZIP="${PKG}/function.zip"
 (cd "${PKG}" && zip -qr "function.zip" . -x "function.zip")
 echo "Packaged ${ZIP} ($(wc -c < "${ZIP}") bytes)"
@@ -441,9 +440,10 @@ live = json.loads(sys.argv[1] or "null") or {}
 deploy_owned = {
     "LOG_LEVEL": "INFO",
     "FRESHNESS_MONITOR_ENABLED": "true",
-    "FLOW_DOCTOR_ENABLED": "1",
     "ALPHA_ENGINE_DEPLOYED": "1",
 }
+# Retired with flow-doctor; krepis refuses to start with it set and no yaml.
+live.pop("FLOW_DOCTOR_ENABLED", None)
 live.update(deploy_owned)
 print(json.dumps({"Variables": live}))
 PYEOF

@@ -597,24 +597,14 @@ def _every_resolved_workload(index):
         yield index._resolve_workload(event)
 
 
-def test_every_workload_boot_installs_gitleaks_and_gates_on_dlp_preflight(monkeypatch):
-    """alpha-engine-config-I10866 deliverable 4 (class: I10370). The 2026-09-15
-    shadow-weekday box's flow-doctor diagnosis failed closed with 'gitleaks
-    binary not found on PATH'. Every workload this dispatcher runs makes LLM
-    calls through flow-doctor, so every rendered bootstrap must install the
-    pinned binary and pass the DLP preflight BEFORE the collector starts."""
+def test_no_workload_box_exports_flow_doctor_enabled(monkeypatch):
+    """krepis >= 0.59.267 stops a process at its first setup_logging() when
+    FLOW_DOCTOR_ENABLED=1 is set without a flow-doctor yaml, and the yaml is
+    gone: an export left behind would kill every collector at import."""
     index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
     for workload, cmd in _every_resolved_workload(index):
-        rendered = index._bootstrap_command(workload, cmd, "tok")
-        asset = f"gitleaks_{index.GITLEAKS_VERSION}_linux_x64.tar.gz"
-        assert asset in rendered, workload
-        assert f'echo "{index.GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -' in rendered, workload
-        preflight = rendered.index("python -m krepis.session_dlp preflight || fail")
-        installed = rendered.index('command -v gitleaks >/dev/null 2>&1 || fail')
-        venv = rendered.index("source .venv/bin/activate")
-        run = rendered.index(f"\n{cmd}\nrc=$?")
-        assert venv < installed < preflight < run, workload
-        assert "KREPIS_DLP_DISABLED" not in rendered
+        assert "FLOW_DOCTOR_ENABLED" not in index._bootstrap_spec(workload).exports, workload
+        assert "FLOW_DOCTOR" not in index._bootstrap_command(workload, cmd, "tok"), workload
 
 
 def test_shadow_weekday_runtime_cap_covers_the_chained_legs(monkeypatch):

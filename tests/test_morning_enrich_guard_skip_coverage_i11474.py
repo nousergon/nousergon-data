@@ -81,6 +81,5 @@ def test_main_writes_the_record_from_the_run_result(monkeypatch, tmp_path):
         weekly_collector, "run_weekly",
         lambda config, args: {"mode": "morning_enrich", "status": "skipped", "skip_reason": _REASON},
     )
-    monkeypatch.setattr(weekly_collector, "get_flow_doctor", lambda: None)
     weekly_collector.main()
     assert record.read_text().strip() == _REASON

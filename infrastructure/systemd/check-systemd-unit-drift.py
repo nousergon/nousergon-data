@@ -22,9 +22,7 @@ ON the box that owns the units (no cross-box SSM reach, no new IAM grant:
 see the config#2352 PR description for why the alternative, a GHA-side SSM
 hash-pull, would have needed a new SendCommand grant on the trading-box
 instance that github-actions-lambda-deploy does not currently have).
-Reports divergence via flow-doctor, mirroring every other on-box self-report
-in this repo (e.g. scripts/run_daily_news_standalone.sh's fail-loud git
-sync). Sibling in shape (repo-vs-live diff, exit 0/1/2) to
+Reports divergence via krepis.alerts.publish. Sibling in shape (repo-vs-live diff, exit 0/1/2) to
 ../step-functions/check-drift.py and check-definition-drift.py, but LOCAL
 file compare instead of an AWS API call — there is no "live AWS state" for
 a systemd unit, only "what's on this box's disk".
@@ -32,7 +30,7 @@ a systemd unit, only "what's on this box's disk".
 Usage:
   ./infrastructure/systemd/check-systemd-unit-drift.py               # every unit this box installs
   ./infrastructure/systemd/check-systemd-unit-drift.py --unit NAME   # one unit (e.g. daily-news.timer)
-  ./infrastructure/systemd/check-systemd-unit-drift.py --report      # on divergence, also flow-doctor report
+  ./infrastructure/systemd/check-systemd-unit-drift.py --report      # on divergence, also publish an alert
 
 Exit codes: 0 clean, 1 drift found, 2 config/source error.
 
@@ -759,25 +757,10 @@ def _publish_console(findings: list[str], *, installed_count: int, drift_count: 
 def _report_drift(findings: list[str]) -> None:
     """Alert on detected systemd unit drift.
 
-    This used to construct flow-doctor by hand and had been BROKEN for an
-    unknown length of time (alpha-engine-config-I4509). Two independent faults,
-    either one fatal:
-
-      1. `flow_doctor.init()` does not exist. flow-doctor 0.8.7 exports
-         FlowDoctor / FlowDoctorBuilder and no `init`, so the call raised
-         AttributeError every time.
-      2. The env hydration was incomplete anyway -- flow-doctor.yaml references
-         more ${VAR}s than were being set, so even with (1) fixed, construction
-         raises ConfigError.
-
-    Neither was noticed because this function only runs when drift is FOUND,
-    and the daily check normally passes -- the same reason boot-pull's copy of
-    this bug survived. A reporting path that is only exercised on failure needs
-    a test that exercises failure; see the accompanying test module.
-
-    `krepis.alerts` is the canonical alert CLI (config#1649). It resolves its
-    own secrets, so there is no hydration list here to drift out of sync with
-    flow-doctor.yaml.
+    Runs only when drift is FOUND, and the daily check normally passes, so
+    the accompanying test module exercises this path directly: an earlier
+    hand-built reporter here was broken for an unknown length of time
+    (alpha-engine-config-I4509). `krepis.alerts` resolves its own secrets.
 
     **Repeat window widened 1440 -> 43200 (alpha-engine-config-I7857).** The
     timer runs daily, and the old 1440min (24h) window matched that cadence

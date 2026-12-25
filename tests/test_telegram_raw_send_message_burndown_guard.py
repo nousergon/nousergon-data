@@ -1,11 +1,10 @@
 """Burn-down guard — forbid NEW raw ``send_message`` imports outside the
-flow-doctor sink (EPIC config#1740 Fleet Telegram consolidation, Phase T5,
+shared alert path (EPIC config#1740 Fleet Telegram consolidation, Phase T5,
 config#2400).
 
-Fleet Telegram consolidation made ``flow_doctor_telegram.notify_via_flow_doctor``
-(and, downstream of it, ``FlowDoctor.notify_event`` / ``notify_success``) the
-single sink for fleet Telegram alerts — forum-topic routing, cross-invocation
-DynamoDB dedup, and rate limiting all live there. A producer that instead
+Fleet Telegram consolidation made one sink for fleet Telegram alerts (first
+flow-doctor's ``notify_via_flow_doctor``, now ``krepis.alerts.publish``):
+routing, cross-invocation dedup and rate limiting all live there. A producer that instead
 imports ``krepis.telegram.send_message`` (or its ``nousergon_lib.telegram``
 re-export) directly bypasses every one of those, which is how the fleet ended
 up with unrouted/undeduped pings scattered across Lambdas pre-T5.
@@ -68,12 +67,6 @@ _EXCLUDE_PREFIXES = (
 # regression back to the pre-T5 unrouted-alert bug class.
 # ---------------------------------------------------------------------------
 _ALLOWLIST: dict[str, str] = {
-    # The flow-doctor sink itself — send_message is its own internal
-    # fallback (notify_via_flow_doctor falls back to it when flow-doctor
-    # init failed), not a bypass of it. Permanently exempt by definition.
-    "infrastructure/lambdas/flow_doctor_telegram.py": (
-        "flow-doctor sink's own internal degraded-mode fallback, not a bypass"
-    ),
     # Documented, deliberate exception (config#2400) — see module docstring
     # above for the full IAM/packaging reasoning. Best-effort, non-fatal,
     # single alert shape; migrating means adding DynamoDB IAM + the full
@@ -117,11 +110,10 @@ def test_no_new_raw_send_message_imports_outside_allowlist():
     unlisted = found - set(_ALLOWLIST)
     assert not unlisted, (
         "New raw krepis/nousergon_lib telegram.send_message import(s) outside "
-        f"the flow-doctor sink: {sorted(unlisted)}. Route through "
-        "flow_doctor_telegram.notify_via_flow_doctor (or FlowDoctor.notify_event) "
-        "instead, or — only if there's a documented, deliberate reason it can't "
-        "use flow-doctor (as spot-orphan-reaper's IAM/packaging constraints "
-        "are) — add it to _ALLOWLIST here with a one-line rationale."
+        f"the shared alert path: {sorted(unlisted)}. Route through "
+        "krepis.alerts.publish instead, or — only if there's a documented, "
+        "deliberate reason it can't (as spot-orphan-reaper's IAM/packaging "
+        "constraints are) — add it to _ALLOWLIST here with a one-line rationale."
     )
 
 

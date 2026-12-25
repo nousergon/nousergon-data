@@ -88,8 +88,8 @@ bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements
 # nousergon_lib in sys.modules, so the shared gate only provisions pytest".
 # That was true when written but the sibling-glob auto-discovery in
 # run_handler_tests.sh now also picks up test_terminal_delivery_guarantee.py
-# (I7573), which does a REAL `import flow_doctor_telegram` -> `from
-# nousergon_lib.telegram import send_message` with no sys.modules stub. On a
+# (I7573), which does a REAL import of this lambda's runtime packages
+# with no sys.modules stub. On a
 # runner with no ambient nousergon_lib (every GHA runner; a laptop with it
 # pip-installed globally masks this) that is a bare ModuleNotFoundError at
 # collection, exit 2, deploy skipped — measured on `main` every push
@@ -97,8 +97,8 @@ bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements
 # stub-only; passing this lambda's own requirements.txt (superset-source-
 # of-truth model, same as ci.yml's pre-merge glob step, config#1759) is the
 # minimal correct fix rather than widening the stub. LAMBDAS_DIR stays on
-# PYTHONPATH for the sibling-module imports (`flow_doctor_telegram`,
-# `eod_artifact_verification`) that are NOT satisfied by pip alone.
+# PYTHONPATH for the sibling-module import (`eod_artifact_verification`)
+# that is NOT satisfied by pip alone.
 source "${SCRIPT_DIR}/../_shared/run_handler_tests.sh"
 HANDLER_TEST_PYTHONPATH="${LAMBDAS_DIR}" \
   run_handler_tests "${SCRIPT_DIR}" boto3 -r "${SCRIPT_DIR}/requirements.txt"
@@ -112,7 +112,6 @@ cp "${SCRIPT_DIR}/weekly_issue_resolutions.json" "${PKG}/weekly_issue_resolution
 # same artifact definition, and two copies of "did the EOD do its job" is the
 # §2.3 one-owner-per-config-fact defect.
 cp "${LAMBDAS_DIR}/eod_artifact_verification.py" "${PKG}/eod_artifact_verification.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 ZIP="${PKG}/function.zip"
 (cd "${PKG}" && zip -qr "function.zip" . -x "function.zip")
 echo "Packaged ${ZIP} ($(wc -c < "${ZIP}") bytes)"
@@ -164,7 +163,7 @@ if $BOOTSTRAP; then
       --zip-file "fileb://${ZIP}" \
       --timeout 30 \
       --memory-size 256 \
-      --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1}' \
+      --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1}' \
       --region "${REGION}" \
       --query 'FunctionArn' --output text
   else
@@ -240,10 +239,10 @@ verify_code_deployed "${FUNCTION_NAME}" "${REGION}" "${ZIP}"
 
 echo "✓ Code deployed."
 
-echo "Updating Lambda environment (flow-doctor SSM hydration)..."
+echo "Updating Lambda environment..."
 run aws lambda update-function-configuration \
   --function-name "${FUNCTION_NAME}" \
-  --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1}' \
+  --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1}' \
   --region "${REGION}" \
   --query 'LastUpdateStatus' --output text
 

@@ -70,22 +70,22 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from typing import Any
 
 import boto3
 
-from flow_doctor_telegram import notify_via_flow_doctor
-from nousergon_lib.flow_doctor_fleet import FleetTelegramTopic
+from krepis import alerts
+from krepis.logging import monitor_handler, setup_logging
 
+_FLOW_NAME = "alert-drain-liveness-probe"
+# ERROR lines and an uncaught handler exception become alerts under this source.
+setup_logging(_FLOW_NAME, alert_source=_FLOW_NAME)
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-_FLOW_NAME = "alert-drain-liveness-probe"
-_DB_BASENAME = "flow_doctor_alert_drain_liveness_probe"
-_OPS_TOPICS = (
-    FleetTelegramTopic.CRITICAL,
-    FleetTelegramTopic.OPS_HEALTH,
-)
+#: One chat message per key per day, as the old forum-topic cooldown did.
+_DEDUP_WINDOW_MIN = 1440
 
 # The dispatcher this checker relaunches through directly — bypassing the
 # Overseer router and the twice-daily schedule entirely.
@@ -119,15 +119,15 @@ def _error_code(exc: Exception) -> str:
     return str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
 
 
-def _ec2_client():
+def _ec2_client() -> Any:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
     return boto3.client("ec2", region_name=REGION)
 
 
-def _s3_client():
+def _s3_client() -> Any:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
     return boto3.client("s3", region_name=REGION)
 
 
-def _lambda_client():
+def _lambda_client() -> Any:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
     return boto3.client("lambda", region_name=REGION)
 
 
@@ -157,7 +157,7 @@ def _relaunch_key(lineage_id: str) -> str:
     return f"{RELAUNCH_LEDGER_PREFIX}alert-drain-{lineage_id}.json"
 
 
-def _completion_marker_exists(s3, run_id: str) -> bool:
+def _completion_marker_exists(s3: Any, run_id: str) -> bool:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
     """Only a true absence (404/NoSuchKey/NotFound) means 'no marker'; any
     OTHER error RAISES (config#2267 site-4 lesson)."""
     try:
@@ -169,7 +169,7 @@ def _completion_marker_exists(s3, run_id: str) -> bool:
         raise
 
 
-def _read_json(s3, key: str) -> dict | None:
+def _read_json(s3: Any, key: str) -> dict[str, object] | None:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
     """None on a true absence; RAISES on any other read error. A present-but-
     unparseable object also returns None (caller escalates rather than
     guessing)."""
@@ -186,7 +186,7 @@ def _read_json(s3, key: str) -> dict | None:
         return None
 
 
-def _record_relaunch(s3, lineage_id: str, dead_instance_id: str, run_id: str) -> None:
+def _record_relaunch(s3: Any, lineage_id: str, dead_instance_id: str, run_id: str) -> None:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
     """PRIMARY deliverable of the relaunch path — RAISES on failure, runs
     BEFORE the dispatcher invoke (the exactly-one bound must never depend on
     the invoke succeeding)."""
@@ -203,36 +203,36 @@ def _record_relaunch(s3, lineage_id: str, dead_instance_id: str, run_id: str) ->
     )
 
 
-def _escalate(text: str, dedup_key: str, context_info: dict) -> bool:
+def _escalate(text: str, dedup_key: str) -> bool:
     try:
-        return notify_via_flow_doctor(
+        return alerts.publish(
             text,
-            silent=False,
             severity="error",
+            source="alert-drain-liveness-probe",
+            sns=False,
             dedup_key=dedup_key,
-            flow_name=_FLOW_NAME,
-            topics=_OPS_TOPICS,
-            db_basename=_DB_BASENAME,
-            context=context_info,
-        )
+            dedup_window_min=_DEDUP_WINDOW_MIN,
+            chat_cooldown="key",
+            raise_on_total_failure=False,  # the finding is still logged and returned
+        ).any_ok
     except Exception as exc:  # noqa: BLE001 — delivery surface; finding still logged + returned
         logger.warning("alert-drain reclaim escalation Telegram send failed (non-fatal): %s", exc)
         return False
 
 
-def _note(text: str, dedup_key: str, context_info: dict) -> bool:
+def _note(text: str, dedup_key: str) -> bool:
     try:
-        return notify_via_flow_doctor(
+        return alerts.publish(
             text,
-            silent=True,
             severity="info",
+            source="alert-drain-liveness-probe",
+            sns=False,
+            silent=True,
             dedup_key=dedup_key,
-            flow_name=_FLOW_NAME,
-            topics=_OPS_TOPICS,
-            db_basename=_DB_BASENAME,
-            context=context_info,
-            silent_topic=FleetTelegramTopic.OPS_HEALTH,
-        )
+            dedup_window_min=_DEDUP_WINDOW_MIN,
+            chat_cooldown="key",
+            raise_on_total_failure=False,  # the relaunch already fired and is recorded
+        ).any_ok
     except Exception as exc:  # noqa: BLE001 — delivery surface; relaunch already fired + recorded
         logger.warning("alert-drain reclaim relaunch Telegram note failed (non-fatal): %s", exc)
         return False
@@ -264,7 +264,6 @@ def _handle_reclaim_event(event: dict) -> dict:
             "discriminator tag — cannot verify completion or relaunch. "
             "Check the alert-drain-dispatcher tag-write path (config#2267 site 2).",
             dedup_key=f"{_FLOW_NAME}:untagged:{instance_id}",
-            context_info={"instance_id": instance_id, "tags": tags},
         )
         return {**base, "watch_box": True, "handled": False,
                 "reason": "missing_discriminator_tag", "escalated": alerted}
@@ -272,7 +271,6 @@ def _handle_reclaim_event(event: dict) -> dict:
     # config-I7400: the lineage this box belongs to. Pre-lineage boxes fall
     # back to their own run_id, which is the lineage root a first run writes.
     lineage_id = tags.get(ALERT_DRAIN_LINEAGE_TAG_KEY) or run_id
-    key_ctx = {"instance_id": instance_id, "run_id": run_id, "lineage_id": lineage_id}
     base = {**base, "lineage_id": lineage_id}
     s3 = _s3_client()
 
@@ -309,7 +307,6 @@ def _handle_reclaim_event(event: dict) -> dict:
             f"relaunch: `{relaunch_record.get('dead_instance_id', '?')}`). The "
             "bounded relaunch budget is spent — human needed (config#3173).",
             dedup_key=f"{_FLOW_NAME}:second_death:{lineage_id}",
-            context_info=key_ctx,
         )
         return {**base, "watch_box": True, "completed": False, "relaunched": False,
                 "reason": "second_death", "escalated": alerted}
@@ -342,7 +339,6 @@ def _handle_reclaim_event(event: dict) -> dict:
             "identically. Read the run log at "
             f"`overseer/run_logs/alert-drain/…/{run_id}.log` (config-I7400).",
             dedup_key=f"{_FLOW_NAME}:workload_failure:{lineage_id}",
-            context_info=key_ctx,
         )
         return {**base, "watch_box": True, "completed": False, "relaunched": False,
                 "reason": "workload_failure_not_reclaim", "escalated": alerted}
@@ -367,7 +363,8 @@ def _handle_reclaim_event(event: dict) -> dict:
         invoked = True
     except Exception as exc:  # noqa: BLE001 — relaunch decision already recorded; invoke is best-effort
         invoked = False
-        logger.error(
+        # WARNING, not ERROR: the escalation below is this failure's one alert.
+        logger.warning(
             "alert-drain relaunch invoke failed for run_id=%s (relaunch "
             "already recorded — this will NOT retry itself; treat as an "
             "escalation): %s: %s", run_id, type(exc).__name__, exc,
@@ -383,7 +380,6 @@ def _handle_reclaim_event(event: dict) -> dict:
             "mid-drain — a fresh drain was relaunched (attempt 1/1; a second "
             "death escalates loud, config#3173).",
             dedup_key=f"{_FLOW_NAME}:relaunch:{lineage_id}:{instance_id}",
-            context_info=key_ctx,
         )
         return {**base, "watch_box": True, "completed": False, "relaunched": True,
                 "telegram_sent": noted}
@@ -395,13 +391,13 @@ def _handle_reclaim_event(event: dict) -> dict:
         f"`{ALERT_DRAIN_DISPATCHER_FUNCTION}` failed — no fresh box was "
         "actually launched. Relaunch manually (config#3173).",
         dedup_key=f"{_FLOW_NAME}:invoke_failed:{lineage_id}",
-        context_info=key_ctx,
     )
     return {**base, "watch_box": True, "completed": False, "relaunched": False,
             "reason": "invoke_failed", "escalated": alerted}
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+@monitor_handler
+def handler(event: dict[str, object], context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """Entrypoint. The only path this Lambda serves is the EC2 reclaim/
     termination event — a non-reclaim invocation (e.g. a manual smoke test)
     is a documented no-op (no scheduled sweep needed: the twice-daily

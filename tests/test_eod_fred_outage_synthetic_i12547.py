@@ -169,7 +169,6 @@ def _run_main(args) -> int:
     with patch.object(wc, "_parse_args", return_value=args), \
          patch.object(wc, "load_config", return_value=config), \
          patch("preflight.DataPreflight") as preflight, \
-         patch.object(wc, "get_flow_doctor", return_value=None), \
          patch("run_units.manifest_sink", return_value=_Sink()):
         try:
             wc.main()

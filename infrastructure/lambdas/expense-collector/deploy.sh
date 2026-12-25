@@ -13,8 +13,8 @@
 # s3 Get/List on the CUR billing export (s3://nous-ergon-fleet-cur-exports/
 # nous-ergon-fleet-cur/*) + s3 Get/Put under expenses/* + s3 Get on
 # config/expense_budgets.json and decision_artifacts/_cost_raw/* + Telegram
-# SSM params and the flow-doctor DynamoDB dedup store (config#2843 over-budget
-# alert). NO `ce:` action: AWS spend comes from the billing export, never Cost
+# SSM params and the krepis.alerts state (markers, tier registry, bus) for the
+# over-budget alert (config#2843). NO `ce:` action: AWS spend comes from the billing export, never Cost
 # Explorer (alpha-engine-config-I12168).
 #
 # Cadence (UTC): twice daily — 00:15 (captures the month-start baseline within
@@ -186,18 +186,14 @@ python3 -c "import ast; ast.parse(open('${SCRIPT_DIR}/index.py').read()); print(
 # Shared provision-then-run mechanism (config#2381 — never hand-roll this
 # step). boto3 passed explicitly: the tests do a real `import index` against
 # real boto3 (the fakes are monkeypatched onto the module, not sys.modules).
-# `-r requirements.txt` added alongside it (config#2843: index.py now imports
-# flow_doctor_telegram / nousergon_lib.* at module scope for the over-budget
-# alert) — matches the sibling flow-doctor consumers' deploy.sh gates (e.g.
-# overseer-liveness-probe) even though test_handler.py's own sys.modules stubs
-# for those two modules take precedence at import time; installing the real
-# package here still keeps this gate's dep list matching requirements.txt.
+# `-r requirements.txt` added alongside it (config#2843: index.py imports
+# krepis at module scope for its alerts), so this gate's dep list matches
+# requirements.txt.
 source "${SCRIPT_DIR}/../_shared/run_handler_tests.sh"
 run_handler_tests "${SCRIPT_DIR}" boto3 -r "${SCRIPT_DIR}/requirements.txt"
 
 # ----- 1. Package: pip install runtime deps + zip handler --------------------
-# No longer stdlib-only (config#2843): nousergon-lib[flow-doctor] is now a
-# real runtime import via flow_doctor_telegram.py (shared sibling module).
+# No longer stdlib-only (config#2843): krepis is a runtime import.
 
 LAMBDAS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
@@ -207,7 +203,6 @@ bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements
 cp "${SCRIPT_DIR}/index.py" "${PKG}/index.py"
 # The dependency-free parquet reader for the billing export (I12168).
 cp "${SCRIPT_DIR}/cur_parquet.py" "${PKG}/cur_parquet.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 ZIP="${PKG}/function.zip"
 (cd "${PKG}" && zip -qr "function.zip" . -x "function.zip")
 echo "Packaged ${ZIP} ($(wc -c < "${ZIP}") bytes)"
