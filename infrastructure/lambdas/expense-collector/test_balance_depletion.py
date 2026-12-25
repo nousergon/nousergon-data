@@ -248,3 +248,22 @@ def test_the_alert_is_critical_not_warning():
              "days_to_zero": 0.0, "mtd_cost_usd": 15.0}, "2026-08")
     assert captured["severity"] == "critical"
     assert "already unfunded" in captured["text"]
+
+
+def test_balance_alert_publishes_under_its_own_paging_source():
+    """Routing is by source. Under the shared ``expense-collector`` source the
+    alert lands in the tracked-only spend-notice row and never reaches the
+    chat; it needs its own source, whose registry row pages (kept in chat when
+    flow-doctor retired, 2026-12-25)."""
+    captured = {}
+
+    def _notify(text, **kw):
+        captured.update(kw)
+        return mock.MagicMock(any_ok=True)
+
+    with mock.patch.object(index.alerts, "publish", _notify):
+        index._alert_balance_depletion(
+            {"key": "deepseek", "label": "DeepSeek", "funded_balance_usd": 1.0,
+             "days_to_zero": 2.0, "mtd_cost_usd": 15.0}, "2026-08")
+    assert captured["source"] == index.BALANCE_ALERT_SOURCE
+    assert captured["source"] == "expense-collector/balance-depletion"

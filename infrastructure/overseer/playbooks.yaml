@@ -2583,6 +2583,21 @@ alert_classes:
     tier: tracked-only
     chat: none
     operator_reason: Budget-usage notice; page-only by design (no automated response exists or is wanted for spend review).
+  - class: expense_collector_balance_depletion
+    source: "expense-collector/balance-depletion"
+    severities: [critical]
+    intake: none
+    response: operator
+    # DECLARED: a prepaid provider balance runs out within BALANCE_ALERT_DAYS
+    # (or already has). Unlike the spend notices above, this is every routed
+    # lane down at once, and the lanes cannot report it themselves. Pages:
+    # kept in chat when flow-doctor retired, 2026-12-25.
+    tier: page
+    chat: critical
+    operator_reason: >-
+      Prepaid balance running out; the only fix is a person topping up the
+      provider account, which no automated path can do. The page names the
+      provider and its days to zero.
 
   # ── Telegram-only emitters (config-I3513 audit, alpha-engine-config-I3683) ──
   # These sources first routed through flow-doctor → Telegram only (no
@@ -2642,17 +2657,20 @@ alert_classes:
       already routed through its own playbook (sf-watch).
   - class: arctic_migration_telegram
     source: "arctic-migration"
-    severities: [critical, warning, info]
+    severities: [dynamic]
     intake: none
     response: operator
-    # derived: response=operator (no automated path exists, §7.4)
-    tier: tracked-only
-    chat: none
+    # DECLARED dynamic: `critical` = a failed migration or a refused mutex
+    # probe, and pages; `warning` (mutex held) and `info` (noop/success) are
+    # tracked. Resolved per emission. Kept in chat when flow-doctor retired,
+    # 2026-12-25.
+    tier: dynamic
+    chat: critical-only
     operator_reason: >-
       EC2/GHA migration-runner outcome notices (info=noop/success,
-      warning=refused-probe, critical=failure). Telegram-only by design: this
-      is an EC2 script, not a Lambda; it has no bus-accessible IAM role and its
-      notifications are operational pages, not drain-queue incidents.
+      warning=refused-probe, critical=failure). No drain-queue path: this is
+      an EC2 script, not a Lambda, with no bus-accessible IAM role; a failure
+      needs a person to read the run log and rerun.
   - class: fleet_email_digests
     source: "email:eod|backtester|director|research|training digests"
     severities: [info]
