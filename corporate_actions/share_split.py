@@ -44,7 +44,10 @@ def is_share_split(split_from: float, split_to: float) -> bool:
         percent, round(percent), abs_tol=1e-6
     ):
         return True
-    reduced = Fraction(ratio).limit_denominator(_SPLIT_RATIO_MAX_SMALL_SIDE)
-    if not math.isclose(float(reduced), ratio, rel_tol=1e-6):
+    # The larger side over the smaller, so a reverse 1-for-30 (30:1) is judged
+    # like a forward 30-for-1: limit_denominator bounds only the denominator.
+    larger = max(ratio, 1.0 / ratio)
+    reduced = Fraction(larger).limit_denominator(_SPLIT_RATIO_MAX_SMALL_SIDE)
+    if not math.isclose(float(reduced), larger, rel_tol=1e-6):
         return False
     return min(reduced.numerator, reduced.denominator) <= _SPLIT_RATIO_MAX_SMALL_SIDE

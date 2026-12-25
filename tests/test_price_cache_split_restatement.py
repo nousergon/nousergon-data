@@ -352,6 +352,21 @@ def test_two_and_three_percent_stock_dividends_scale_volume(ratio: tuple[int, in
     assert not is_share_split(1000, 1061)
 
 
+@pytest.mark.parametrize("split_from", [30, 50, 100])
+def test_reverse_split_larger_than_one_for_25_still_scales_volume(split_from: int):
+    """A reverse 1-for-30 (30:1) is a share-count change; volume shrinks by 30."""
+    from corporate_actions import restate_series_for_splits
+    from corporate_actions.share_split import is_share_split
+
+    assert is_share_split(split_from, 1)
+    idx = pd.bdate_range(end="2026-10-02", periods=10)
+    frame = pd.DataFrame({"Close": 1.0, "Volume": 3_000_000.0}, index=idx)
+    ex = idx[5].strftime("%Y-%m-%d")
+    out = restate_series_for_splits(frame, [{"execution_date": ex, "split_from": split_from, "split_to": 1}])
+    assert out.loc[idx[0], "Volume"] == 3_000_000 / split_from
+    assert out.loc[idx[0], "Close"] == split_from
+
+
 def test_backfill_writes_universe_markers_only_after_the_write(monkeypatch):
     """A rebuild that stops before its ArcticDB write must leave no marker, or
     the rerun skips the restatement and writes the old basis (write-then-mark)."""
