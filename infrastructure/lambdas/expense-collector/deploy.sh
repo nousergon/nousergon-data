@@ -110,8 +110,9 @@ SCHED_PREFIX="alpha-engine-expense-collector-"
 #
 # Two is enough for a genuine transient (the provider adapters are already
 # fenced, so a retry here means the rollup WRITE or the SSM/S3 read failed).
-# A dead collector is caught separately, by aws_spend_monitor.py's staleness
-# clause on `expenses/latest.json`.
+# A dead collector was also caught by aws_spend_monitor.py's staleness clause
+# on `expenses/latest.json`. That script lives in alpha-engine-config, which is
+# archived 01-01, so the clause stops with it (nousergon/strategy#155).
 SCHED_MAX_RETRIES=2
 SCHED_MAX_EVENT_AGE_SECONDS=3600
 
