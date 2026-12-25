@@ -408,6 +408,10 @@ def _pace(projected: float | None, limit: float | None) -> str | None:
 # at $30/month. A 402 is the event where days_to_zero already reached 0, so
 # this has to fire strictly before that.
 BALANCE_ALERT_DAYS = float(os.environ.get("BALANCE_ALERT_DAYS", "7"))
+#: Its own alert source, so the tier registry can page it while the
+#: spend notices under "expense-collector" stay tracked-only (registry row
+#: expense_collector_balance_depletion in infrastructure/overseer/playbooks.yaml).
+BALANCE_ALERT_SOURCE = "expense-collector/balance-depletion"
 #: Below this the burn estimate is noise and days_to_zero is not computed —
 #: same reasoning as MIN_PROJECTION_FRAC, applied to the same measurement.
 MIN_BURN_USD_PER_DAY = 1e-6
@@ -759,7 +763,7 @@ def _alert_balance_depletion(row: dict, period: str) -> bool:
     dedup_key = f"{_FLOW_NAME}:balance:{row['key']}:{period}"
     try:
         return alerts.publish(
-            text, severity="critical", source="expense-collector", sns=False,
+            text, severity="critical", source=BALANCE_ALERT_SOURCE, sns=False,
             dedup_key=dedup_key, dedup_window_min=_DEDUP_WINDOW_MIN, chat_cooldown="key",
             raise_on_total_failure=False,  # delivery surface only
         ).any_ok
