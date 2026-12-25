@@ -589,7 +589,7 @@ def _handle_reconcile_backstop(now_utc: datetime) -> dict[str, object]:
         # race it as a second writer.
         return {"action": "noop", "reason": "collection_still_running", "trading_day": trading_day}
     if _eod_partition_present(trading_day):
-        return {"action": "noop", "reason": "eod_partition_present", "trading_day": trading_day}
+        return dict(action="noop", reason="eod_partition_present", trading_day=trading_day)
     execution_arn = _start_collection(trading_day)
     if execution_arn is None:
         logger.error(
@@ -598,9 +598,9 @@ def _handle_reconcile_backstop(now_utc: datetime) -> dict[str, object]:
             "again: that execution paged when its re-run failed.",
             trading_day,
         )
-        return {"action": "noop", "reason": "backstop_already_fired_and_partition_still_missing",
-                "trading_day": trading_day}
-    return {"action": "started_collection", "trading_day": trading_day, "execution_arn": execution_arn}
+        return dict(action="noop", reason="backstop_already_fired_and_partition_still_missing",
+                    trading_day=trading_day)
+    return dict(action="started_collection", trading_day=trading_day, execution_arn=execution_arn)
 
 
 def _is_collection_status_event(event: dict) -> bool:

@@ -1956,11 +1956,12 @@ def _terminate_instance(instance_id: str) -> None:
 def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda contract
     """Step Function handler — launch the data spot box for one workload.
 
-    Three pure-computation actions launch nothing and return before any of the
-    below: ``{"action": "trading-day-check"}``,
+    Two pure-computation actions launch nothing and return before any of the
+    below: ``{"action": "trading-day-check"}`` and
     ``{"action": "completion-check", "units": [...], "started_at": ...,
-    "collection": ...}`` (alpha-engine-config-I10787) and
-    ``{"action": "precondition-gate", ...}`` (strategy#233, ``_precondition_gate``). The consumer-side
+    "collection": ...}`` (alpha-engine-config-I10787). A third, the
+    precondition-gate action (strategy#233, ``_precondition_gate``), is pure
+    computation too. The consumer-side
     readiness question is deliberately NOT an action here — it is
     ``alpha-engine-collection-readiness-probe`` (alpha-engine-config-I11264 /
     -I11266), so no v1 state machine invokes this function.
