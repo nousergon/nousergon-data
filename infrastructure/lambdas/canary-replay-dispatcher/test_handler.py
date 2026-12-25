@@ -454,6 +454,9 @@ class TestBootstrapCommand:
         assert key in spec.finish_hook and key in spec.record_before_kill
         assert "\n" not in spec.finish_hook
         assert index.MARKER_SENTINEL in spec.finish_hook
+        # The poller ignores a marker with no finished_at at or after its
+        # dispatch time; the stamp is taken on the box, in the shell.
+        assert '"finished_at": \'"$(date +%s)"\'' in spec.finish_hook
         assert spec.pre_exec_hook == f"rm -f {index.MARKER_SENTINEL}"
         assert ("CANARY_MARKER_SENTINEL", index.MARKER_SENTINEL) in spec.privilege_drop.env
         assert spec.deadman_seconds > spec.max_runtime_seconds == index.MAX_RUNTIME_SECONDS
