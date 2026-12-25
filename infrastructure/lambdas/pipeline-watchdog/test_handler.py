@@ -2620,18 +2620,23 @@ def test_the_other_two_pipelines_are_untouched_by_gate_bucketing():
 # ── 2026-09-30 split: the reconcile half is watched like the EOD SF ──────
 
 
-def test_the_reconcile_sf_is_in_the_prior_day_failed_run_check():
-    """alpha-engine-config-I11269 follow-up: EODReconcile, the eod_pnl row and
-    the weekly-exercise chain moved to ne-postclose-reconcile-pipeline, so a
-    day on which that machine ran and never succeeded must page exactly as the
-    EOD SF's did — keyed on its own marker prefix."""
+@pytest.mark.v2_switch
+def test_the_retired_reconcile_sf_pages_neither_liveness_nor_failed_day():
+    """strategy#233: ne-postclose-reconcile-pipeline goes off on 2027-01-07.
+    Its liveness check is retired and it is out of the prior-day failed-run
+    check, or the watchdog pages the morning after the switch-off. In lockstep
+    with its trigger: while alpha-engine-eod-reconcile-trigger is paused the
+    retirement must stand, and un-pausing it fails here until the check is
+    restored in the same change."""
+    paused = json.loads(
+        (_REPO / "infrastructure" / "automation_pause.json").read_text()
+    )["paused"]["events_rules"]
+    trigger_paused = "alpha-engine-eod-reconcile-trigger" in paused
+    assert ("EOD reconcile SF" in index.RETIRED_LIVENESS_CHECKS) == trigger_paused
+    assert trigger_paused
+    assert "EOD reconcile SF" not in {row[0] for row in index._FAILED_DAY_PIPELINES}
+    # The post-close SF keeps its own failed-day row: a backstop-started run that fails still pages.
     rows = {row[0]: row for row in index._FAILED_DAY_PIPELINES}
-    label, arn, pipeline, cadence = rows["EOD reconcile SF"]
-    assert arn == index.RECONCILE_SF_ARN
-    assert arn.endswith(":stateMachine:ne-postclose-reconcile-pipeline")
-    assert pipeline == "ne-postclose-reconcile-pipeline"
-    assert cadence == "trading_day"
-    # The post-close SF keeps its own row — it still runs every trading day.
     assert rows["EOD SF"][2] == "ne-postclose-trading-pipeline"
 
 

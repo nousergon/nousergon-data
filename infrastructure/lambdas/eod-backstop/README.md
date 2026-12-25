@@ -11,11 +11,13 @@ Starts the post-close pipelines when nothing else did. Phase 2 of the trading-da
 
 ## Three entry points
 
+From 2027-01-07 (strategy#233) the old close pipeline is off: `alpha-engine-eod-backstop-daily` and `alpha-engine-eod-reconcile-trigger` are paused in `infrastructure/automation_pause.json`, and only the 02:15 UTC rule runs, as the EOD collection backstop.
+
 | rule | schedule / pattern | handler | starts | iff |
 |---|---|---|---|---|
 | `alpha-engine-eod-backstop-daily` | `cron(30 22 ? * MON-FRI *)` UTC | `_handle_postclose_backstop` | post-close SF | trading day, no post-close RUNNING, **snapshot** `trades/snapshots/{day}.json` missing, not already backstopped today |
 | `alpha-engine-eod-reconcile-trigger` | `ne-data-collection-eod` SUCCEEDED / FAILED / TIMED_OUT, name not `v1-eod-heal-*` | `_handle_collection_terminal` | reconcile SF | the collection started on a trading day at/after 16:00 ET and no reconcile is RUNNING; one execution per collection execution (name derived from its ARN, redelivery = `ExecutionAlreadyExists` no-op) |
-| `alpha-engine-eod-reconcile-backstop-daily` | `cron(15 2 ? * TUE-SAT *)` UTC, input `{"mode":"reconcile-backstop"}` | `_handle_reconcile_backstop` | reconcile SF | trading day (ET), no reconcile or collection RUNNING, **eod_pnl row** missing, not already backstopped for that day |
+| `alpha-engine-eod-reconcile-backstop-daily` | `cron(15 2 ? * TUE-SAT *)` UTC, input `{"mode":"reconcile-backstop"}` | `_handle_reconcile_backstop` | `ne-data-collection-eod`, with its schedule's own input (strategy#233) | trading day (ET), no EOD collection RUNNING, the session's **EOD partition** missing per `alpha-engine-eod-precondition-probe`, not already started for that session (execution `eod-collection-backstop-{day}`) |
 
 Why the post-close predicate moved from the eod_pnl row to the snapshot: the row is the reconcile machine's output now, written after the 18:15 ET collection — keying the 22:30 UTC firing on it would re-dispatch the post-close machine (and a second live-IB capture) on every normal day.
 
