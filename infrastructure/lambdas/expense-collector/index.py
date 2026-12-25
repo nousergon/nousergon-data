@@ -96,6 +96,7 @@ distinct from the separate Claude-Max WET pace alert that Lambda used to send
 from __future__ import annotations
 
 import calendar
+import copy
 import hashlib
 import json
 import logging
@@ -1908,6 +1909,65 @@ def _included_minutes(budgets: dict, key: str) -> float | None:
     return float(v) if v is not None else None
 
 
+def _allocation_active(alloc: object, on: date) -> bool:
+    """True while a ``temporary_allocation`` applies: ``on`` is ON OR BEFORE
+    its ``expires`` (inclusive, a UTC calendar date), the publisher's rule."""
+    if not isinstance(alloc, dict):
+        return False
+    expires = cast("dict[str, object]", alloc).get("expires")
+    return on <= date.fromisoformat(str(expires))
+
+
+def _resolve_line(line: dict[str, object], on: date) -> float | None:
+    """Set one line's ``monthly_budget_usd`` to its effective amount on ``on``
+    (the allocation's while active, else the standing amount) and return the
+    delta from standing; None when the line carries no allocation."""
+    alloc = line.get("temporary_allocation")
+    standing_raw = line.get("standing_monthly_budget_usd", line.get("monthly_budget_usd"))
+    if not alloc or standing_raw is None:
+        return None
+    standing = float(cast("float", standing_raw))
+    effective = (float(cast("float", cast("dict[str, object]", alloc)["monthly_budget_usd"]))
+                 if _allocation_active(alloc, on) else standing)
+    line["standing_monthly_budget_usd"] = standing
+    line["monthly_budget_usd"] = effective
+    return effective - standing
+
+
+def resolve_budgets(budgets: dict[str, object], on: date) -> dict[str, object]:
+    """A copy of the published budgets doc with every ``temporary_allocation``
+    applied for ``on`` (the collect run's UTC date).
+
+    The publisher resolves allocations for the day it renders, so a copy that
+    stops being republished keeps an expired allocation forever. Resolving here
+    from the ``standing_monthly_budget_usd`` and ``temporary_allocation`` the
+    body already carries makes the collector right on any date. Same rule as the
+    publisher, so resolving a fresh copy is a no-op: a provider row with no
+    service lines is its own line; a provider with service lines moves by the
+    sum of its lines' deltas from its standing total.
+    """
+    out = copy.deepcopy(budgets)
+    providers = out.get("providers")
+    if not isinstance(providers, dict):
+        return out
+    for prow in cast("dict[str, object]", providers).values():
+        if not isinstance(prow, dict):
+            continue
+        provider = cast("dict[str, object]", prow)
+        services = provider.get("services")
+        if not isinstance(services, dict) or not services:
+            _ = _resolve_line(provider, on)
+            continue
+        deltas = [d for s in cast("dict[str, object]", services).values() if isinstance(s, dict)
+                  if (d := _resolve_line(cast("dict[str, object]", s), on)) is not None]
+        total = provider.get("standing_monthly_budget_usd", provider.get("monthly_budget_usd"))
+        if deltas and total is not None:
+            standing = float(cast("float", total))
+            provider["standing_monthly_budget_usd"] = standing
+            provider["monthly_budget_usd"] = round(standing + sum(deltas), 2)
+    return out
+
+
 def _budget_usd(budgets: dict, key: str) -> float | None:
     v = ((budgets.get("providers") or {}).get(key) or {}).get("monthly_budget_usd")
     return float(v) if v is not None else None
@@ -2320,6 +2380,8 @@ def _collect(event: dict, context: Any) -> dict:  # noqa: ARG001 — Lambda cont
     warnings: list[str] = []
 
     budgets = _s3_json(s3, BUDGETS_KEY)
+    if budgets is not None:
+        budgets = resolve_budgets(cast("dict[str, object]", budgets), now.date())
     if budgets is None:
         # Budgets SSoT missing ⇒ every budget/quota field degrades to null.
         # Recorded here + rendered as a page-level warning by the console.
