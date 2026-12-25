@@ -7,7 +7,7 @@ What it replaces. alpha-engine-config#2932 (2026-07-20) ruled the boundary onto
 ``alpha-engine-sf-watch-executor-role``'s ``states:StartExecution`` grant,
 enforced by ``alpha-engine-sf-watch-market-hours-toggler`` — a Lambda flipping
 that role's inline policy between two codified variants on a 5-minute schedule.
-Measured 2026-08-12 in account 711398986525: no such function, no such
+Measured 2026-08-12 in account 123456789012: no such function, no such
 EventBridge rule. The Lambda was written, committed, and never bootstrapped, so
 the boundary was **never once in force** in the three weeks it was believed to
 be. It was also caller-scoped, so even fully deployed it could not have covered

@@ -242,13 +242,17 @@ COST_TAG_VALUE = "data-collection"
 
 DATA_REPO = os.environ.get("DATA_SPOT_REPO", "nousergon/nousergon-data")
 DATA_BRANCH = os.environ.get("DATA_SPOT_BRANCH", "main")
-# Private config package weekly_collector.py resolves via resolve_experiment_config
-# (experiments/reference/data/config.yaml). The spot box mirrors groom-dispatcher:
-# read the fleet PAT from SSM (executor role grants alpha-engine/* GetParameter)
-# and shallow-clone alpha-engine-config. spot_data_weekly.sh stages config via S3
-# from ae-dashboard instead — no dispatcher host with a local clone exists here.
-CONFIG_REPO = os.environ.get("DATA_SPOT_CONFIG_REPO", "nousergon/alpha-engine-config")
+# The collector config (data/config.yaml to weekly_collector.load_config and
+# features.feature_engineer) lives in the PRIVATE config repo at CONFIG_PATH. The
+# box reads the fleet PAT from SSM (executor role grants alpha-engine/*
+# GetParameter), shallow-clones the repo, installs that one file as
+# CONFIG_ROOT/data/config.yaml and exports NOUSERGON_CONFIG_ROOT=CONFIG_ROOT, the
+# only root nousergon-lib's resolve_experiment_config then searches. No resolver
+# lookup by a repository directory name is left on this path.
+CONFIG_REPO = os.environ.get("DATA_SPOT_CONFIG_REPO", "nousergon/system-ops")
 CONFIG_BRANCH = os.environ.get("DATA_SPOT_CONFIG_BRANCH", "main")
+CONFIG_PATH = os.environ.get("DATA_SPOT_CONFIG_PATH", "nousergon-data/collection.yaml")
+CONFIG_ROOT = "/home/ec2-user/nousergon-config"
 GH_PAT_SSM = os.environ.get(
     "DATA_SPOT_GH_PAT_SSM", "/alpha-engine/saturday_sf_watch/github_pat"
 )
@@ -431,14 +435,6 @@ def _watchdog_deadline(workload: "str | None", now: "datetime.datetime | None" =
     return (now + datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
 
-# gitleaks pin for the DLP boot gate. It moves in LOCKSTEP with
-# infrastructure/_spot_common.sh::install_gitleaks_dlp (same version, same
-# sha256, same release asset); test_handler.py asserts that equality.
-# alpha-engine-config-I10370 / I10866: krepis.session_dlp shells out to this
-# binary on every LLM call (flow-doctor diagnosis) and fails CLOSED without it.
-# A wheel cannot carry it, so the venv install never provides it.
-GITLEAKS_VERSION = "8.30.1"
-GITLEAKS_SHA256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 SSM_ONLINE_BUDGET_SEC = int(os.environ.get("DATA_SPOT_SSM_ONLINE_BUDGET_SEC", "300"))
 CW_LOG_GROUP = os.environ.get("DATA_SPOT_CW_LOG_GROUP", "/alpha-engine/data-spot")
 
@@ -514,7 +510,7 @@ _WORKLOADS: dict[str, str] = {
     # (`market_data/valuation_medians`, constituents, macro, fundamentals, the
     # universe prune) as a dispatcher workload, so the standalone
     # `nousergon-data-collection` stack can run it without the weekly SF's
-    # `DataPhase1` state (`infrastructure/spot_data_phase1.sh`), which Crucible
+    # `DataPhase1` state (the since-deleted `infrastructure/spot_data_phase1.sh`), which Crucible
     # v2 phase 4 disables. SAME two commands in the SAME order that script's run
     # block executes (`weekly_collector.py --phase 1`, then
     # `builders.prune_delisted_tickers --apply`), so the data contract is
@@ -1300,8 +1296,8 @@ def _bootstrap_spec(
     """The part of this box's provisioning krepis renders.
 
     ``nousergon-data`` is public and was already cloned from a plain URL, so
-    it moves here unchanged. ``alpha-engine-config`` is private and stays in
-    the tail, where the PAT is read on the BOX from SSM — the renderer bakes
+    it moves here unchanged. The config repo (``CONFIG_REPO``) is private and
+    stays in the tail, where the PAT is read on the BOX from SSM — the renderer bakes
     URLs in as launcher-side literals, so expressing that clone here would
     mean this Lambda reading the secret and embedding it in an SSM document.
 
@@ -1343,36 +1339,8 @@ def _bootstrap_spec(
         max_runtime_seconds=_max_runtime_seconds(workload),
         exports={
             "XDG_CACHE_HOME": "/home/ec2-user/.cache",
-            "FLOW_DOCTOR_ENABLED": "1",
             "ALPHA_ENGINE_DEPLOYED": "1",
             "ALPHA_ENGINE_EXPERIMENT_ID": "reference",
-            # Router addressing (alpha-engine-config-I7409). Without
-            # KREPIS_EXEC_CONTEXT this box never declared where it runs, so
-            # krepis.router silently defaulted flow-doctor's diagnosis calls to
-            # 'laptop' and tried the loopback egress proxy that only exists on
-            # the dashboard box — RouterUnresolvable on every attempt (measured
-            # live 2026-08-31, SPY cross-source quarantine diagnosis).
-            # KREPIS_LITELLM_PROXY_URL overrides krepis's loopback default
-            # (127.0.0.1:8980) to the real routed edge — mirrors
-            # eval-judge-spot-dispatcher / thinktank-spot-dispatcher in
-            # crucible-research, which resolve through the SAME edge from the
-            # SAME kind of ephemeral spot box.
-            "KREPIS_EXEC_CONTEXT": os.environ.get("DATA_SPOT_EXEC_CONTEXT", "ec2"),
-            "KREPIS_LITELLM_PROXY_URL": os.environ.get(
-                "DATA_SPOT_ROUTER_URL", "https://router.nousergon.ai:8443"
-            ),
-            "KREPIS_ROUTER_CREDENTIAL_SECRET": os.environ.get(
-                "DATA_SPOT_ROUTER_CREDENTIAL_SECRET", "ROUTER_CONSUMER_DATA"
-            ),
-            "KREPIS_APPCONFIG_APPLICATION": os.environ.get(
-                "DATA_SPOT_APPCONFIG_APPLICATION", "alpha-engine"
-            ),
-            "KREPIS_APPCONFIG_CONFIG_PROFILE": os.environ.get(
-                "DATA_SPOT_APPCONFIG_CONFIG_PROFILE", "llm-model-registry"
-            ),
-            "KREPIS_APPCONFIG_ENVIRONMENT": os.environ.get(
-                "DATA_SPOT_APPCONFIG_ENVIRONMENT", "production"
-            ),
             **run_log_exports,
         },
     )
@@ -1384,6 +1352,7 @@ def _bootstrap_spec(
 #: evidence for live at ``data_collection/runs/…``, and the daily report's
 #: log-resolution row (`data_gate.report`) lists one prefix, not two.
 RUN_LOG_BUCKET = _per_env("DATA_COLLECTION_RUN_LOG_BUCKET", "alpha-engine-research")
+
 RUN_LOG_PREFIX = os.environ.get("DATA_COLLECTION_RUN_LOG_PREFIX", "data_collection/logs")
 
 #: The env var the box exports and ``run_units.resolve_log_location()`` reads,
@@ -1601,9 +1570,10 @@ def _bootstrap_command(
     instance_id: str = "unknown-instance",
     trading_day: "str | None" = None,
 ) -> str:
-    """The async SSM RunShellScript body: install runtime, clone alpha-engine-data
-    + alpha-engine-config (private config.yaml), build the venv, run the collector,
-    self-terminate.
+    """The async SSM RunShellScript body: install runtime, clone nousergon-data
+    + the private config repo (installs ``CONFIG_PATH`` under ``CONFIG_ROOT``
+    and exports ``NOUSERGON_CONFIG_ROOT``), build the venv, check the config
+    resolves, run the collector, self-terminate.
 
     Runs as root on the box. Composed (alpha-engine-config-I7372) as a PRELUDE
     this Lambda owns (``fail()``, EXIT trap), then
@@ -1656,16 +1626,20 @@ def _bootstrap_command(
     tail = f"""set +e
 set -uo pipefail
 git config --global --add safe.directory '*' || true
-# alpha-engine-config is PRIVATE. The PAT is read HERE, on the box, from SSM
+# The config repo is PRIVATE. The PAT is read HERE, on the box, from SSM
 # via the instance profile — never known to this Lambda, never in the SSM
 # document.
 PAT=$(aws ssm get-parameter --name {GH_PAT_SSM} --with-decryption \\
   --query Parameter.Value --output text --region {REGION}) || fail "PAT read failed"
 [ -n "$PAT" ] || fail "PAT empty"
-rm -rf /home/ec2-user/alpha-engine-config
+rm -rf /home/ec2-user/system-ops {CONFIG_ROOT}
 git clone --depth 1 --branch {CONFIG_BRANCH} \\
   "https://x-access-token:${{PAT}}@github.com/{CONFIG_REPO}.git" \\
-  /home/ec2-user/alpha-engine-config || fail "config clone failed"
+  /home/ec2-user/system-ops || fail "config clone failed"
+install -D -m 0644 /home/ec2-user/system-ops/{CONFIG_PATH} {CONFIG_ROOT}/data/config.yaml \\
+  || fail "config install failed"
+export NOUSERGON_CONFIG_ROOT={CONFIG_ROOT}
+echo "[data-spot] config repo={CONFIG_REPO} commit=$(git -C /home/ec2-user/system-ops rev-parse HEAD) blob=$(git hash-object {CONFIG_ROOT}/data/config.yaml) sha256=$(sha256sum <{CONFIG_ROOT}/data/config.yaml | cut -c1-64)"
 cd /home/ec2-user/alpha-engine-data
 # python3.12 literally, matching the renderer, which has already installed and
 # ASSERTED it: requirements.txt is resolved against 3.12 and the AMI's python3
@@ -1674,32 +1648,11 @@ python3.12 -m venv .venv || fail "venv create failed"
 source .venv/bin/activate
 pip install --upgrade pip -q || fail "pip upgrade failed"
 pip install -q -r requirements.txt || fail "deps install failed"
-# gitleaks + DLP preflight boot gate, for EVERY workload (alpha-engine-config-I10370,
-# I10866). Same pin, same asset, same gate as _spot_common.sh::install_gitleaks_dlp.
-# Without it, flow-doctor's diagnosis fails closed with "gitleaks binary not found
-# on PATH", and the page goes out with no diagnosis. Runs as root, so no sudo.
-if ! command -v gitleaks >/dev/null 2>&1; then
-  curl -fsSL -o /tmp/gitleaks.tar.gz \\
-    "https://github.com/gitleaks/gitleaks/releases/download/v{GITLEAKS_VERSION}/gitleaks_{GITLEAKS_VERSION}_linux_x64.tar.gz" \\
-    || fail "gitleaks download failed"
-  echo "{GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c - || fail "gitleaks sha256 mismatch"
-  tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks || fail "gitleaks extract failed"
-  chmod +x /usr/local/bin/gitleaks || fail "gitleaks chmod failed"
-  rm -f /tmp/gitleaks.tar.gz
-fi
-command -v gitleaks >/dev/null 2>&1 || fail "gitleaks binary unavailable after install (fail-closed)"
-python -m krepis.session_dlp preflight || fail "DLP preflight failed (gitleaks binary/config not ready)"
-# Diagnosis-transport preflight, for EVERY workload (alpha-engine-config-I10880).
-# flow-doctor's `diagnosis.provider: router` wire imports `openai`
-# (flow_doctor/diagnosis/provider.py's RouterProvider) at CALL time, not
-# import time, so a missing package was never caught until the first real
-# diagnosis — measured on this exact box class 2026-09-15 (i-0521ac62ccfa5196a,
-# shadow-weekday, SSM command 426ffbd1): "ModuleNotFoundError: No module
-# named 'openai'", diagnosis filed WITHOUT a diagnosis. requirements.txt now
-# declares it (krepis[openai] pin, installed by the `pip install -r
-# requirements.txt` above); this gate catches future drift the same way the
-# DLP gate above does: fail closed at boot, not at the first LLM call.
-python -c "import openai" || fail "openai package (flow-doctor diagnosis router wire) not installed"
+# The run-time proof that the installed nousergon-lib honours
+# NOUSERGON_CONFIG_ROOT: a lib without it would search the old roots, find
+# nothing on this box, and fail only inside the collector.
+python -c 'from nousergon_lib.config import resolve_experiment_config as r; print("[data-spot] config resolved", r("data","config.yaml",repo_root=".",resolve=True))' \\
+  || fail "config does not resolve from NOUSERGON_CONFIG_ROOT"
 # alpha-engine-config-I11203: declare the run manifests' compute row (measured
 # from instance metadata — until now every manifest this box wrote said
 # `local`) and the numeric pin D31 computes under (derived from

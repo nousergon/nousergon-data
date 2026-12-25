@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import importlib
 import sys
-import types
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -31,28 +30,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
-
-# ── Stub nousergon_lib + flow_doctor_telegram before importing index ─────────
-# Mirrors test_handler.py exactly: both are git-only / bundled deps this suite
-# does not require installed, and the notify path must be a no-op by default so
-# no test can reach the live ops-health channel with fixture data.
-_ng = types.ModuleType("nousergon_lib")
-_ng_fleet = types.ModuleType("nousergon_lib.flow_doctor_fleet")
-
-
-class _FleetTelegramTopic:
-    CRITICAL = "CRITICAL"
-    OPS_HEALTH = "OPS_HEALTH"
-
-
-_ng_fleet.FleetTelegramTopic = _FleetTelegramTopic
-_ng.flow_doctor_fleet = _ng_fleet
-sys.modules.setdefault("nousergon_lib", _ng)
-sys.modules.setdefault("nousergon_lib.flow_doctor_fleet", _ng_fleet)
-
-_fdt = types.ModuleType("flow_doctor_telegram")
-_fdt.notify_via_flow_doctor = lambda *a, **k: True  # type: ignore[attr-defined]
-sys.modules["flow_doctor_telegram"] = _fdt
 
 from _shared.hermetic_import_guard import (  # noqa: E402
     assert_hermetic_imports_satisfied,
@@ -263,11 +240,30 @@ def test_the_alert_is_critical_not_warning():
     def _notify(text, **kw):
         captured.update(kw)
         captured["text"] = text
-        return True
+        return mock.MagicMock(any_ok=True)
 
-    with mock.patch.object(index, "notify_via_flow_doctor", _notify):
+    with mock.patch.object(index.alerts, "publish", _notify):
         index._alert_balance_depletion(
             {"key": "deepseek", "label": "DeepSeek", "funded_balance_usd": 0.0,
              "days_to_zero": 0.0, "mtd_cost_usd": 15.0}, "2026-08")
     assert captured["severity"] == "critical"
     assert "already unfunded" in captured["text"]
+
+
+def test_balance_alert_publishes_under_its_own_paging_source():
+    """Routing is by source. Under the shared ``expense-collector`` source the
+    alert lands in the tracked-only spend-notice row and never reaches the
+    chat; it needs its own source, whose registry row pages (kept in chat when
+    flow-doctor retired, 2026-12-25)."""
+    captured = {}
+
+    def _notify(text, **kw):
+        captured.update(kw)
+        return mock.MagicMock(any_ok=True)
+
+    with mock.patch.object(index.alerts, "publish", _notify):
+        index._alert_balance_depletion(
+            {"key": "deepseek", "label": "DeepSeek", "funded_balance_usd": 1.0,
+             "days_to_zero": 2.0, "mtd_cost_usd": 15.0}, "2026-08")
+    assert captured["source"] == index.BALANCE_ALERT_SOURCE
+    assert captured["source"] == "expense-collector/balance-depletion"

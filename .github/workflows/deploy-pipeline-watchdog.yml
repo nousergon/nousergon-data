@@ -22,7 +22,7 @@ name: Deploy pipeline-watchdog
 #
 # IAM: no change needed. github-actions-lambda-deploy's LambdaUpdate statement
 # already grants GetFunction / GetFunctionConfiguration / UpdateFunctionCode /
-# UpdateFunctionConfiguration on arn:aws:lambda:us-east-1:711398986525:
+# UpdateFunctionConfiguration on arn:aws:lambda:us-east-1:<account-id>:
 # function:alpha-engine-*, which covers alpha-engine-pipeline-watchdog. Those
 # four are every AWS call the no-flag deploy.sh path makes (verified against
 # nous-ergon-ops/infrastructure/iam/github-actions-lambda-deploy/ on

@@ -74,7 +74,7 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 LAMBDAS_DIR = REPO_ROOT / "infrastructure" / "lambdas"
 
 # Fallback defaults mirrored from each deploy.sh's own
-# `REGION="${AWS_REGION:-us-east-1}"` / `ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"`
+# `REGION="${AWS_REGION:-us-east-1}"` / `ACCOUNT_ID="${ACCOUNT_ID:-<account-id>}"`
 # lines — used ONLY to resolve the `${REGION}`/`${ACCOUNT_ID}` placeholders
 # inside a script's EVENT_PATTERN heredoc so it can be parsed as JSON and
 # compared. The live rule lookup itself always uses the ambient AWS CLI

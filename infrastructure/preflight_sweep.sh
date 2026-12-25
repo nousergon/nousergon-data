@@ -39,7 +39,9 @@ CHECKOUT_ROOT="${PREFLIGHT_SWEEP_CHECKOUT_ROOT:-/home/ec2-user}"
 DATA_DIR="${CHECKOUT_ROOT}/alpha-engine-data"
 PYTHON_BIN="${PREFLIGHT_SWEEP_PYTHON:-${CHECKOUT_ROOT}/alpha-engine-dashboard/.venv/bin/python}"
 BUCKET="${PREFLIGHT_SWEEP_BUCKET:-alpha-engine-research}"
-SNS_TOPIC="${PREFLIGHT_SWEEP_SNS_TOPIC:-arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts}"
+# The dispatcher always exports PREFLIGHT_SWEEP_SNS_TOPIC; the fallback derives
+# the account from this box's own credentials rather than a committed literal.
+SNS_TOPIC="${PREFLIGHT_SWEEP_SNS_TOPIC:-arn:aws:sns:us-east-1:$(aws sts get-caller-identity --query Account --output text):alpha-engine-alerts}"
 BOOTSTRAP_COMMAND_ID="${BOOTSTRAP_COMMAND_ID:-}"
 BOOTSTRAP_WAIT_SECONDS="${PREFLIGHT_SWEEP_BOOTSTRAP_WAIT_SECONDS:-1500}"
 WATCHDOG_SECONDS="${PREFLIGHT_SWEEP_WATCHDOG_SECONDS:-7200}"

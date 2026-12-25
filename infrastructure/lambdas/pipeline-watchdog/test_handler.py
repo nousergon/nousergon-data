@@ -1,8 +1,7 @@
 """Unit tests for alpha-engine-pipeline-watchdog index.handler.
 
 Stubs ``nousergon_lib.trading_calendar.last_closed_trading_day``,
-``nousergon_lib.alerts.publish``, ``flow_doctor_telegram.notify_via_flow_doctor``,
-and ``boto3.client('stepfunctions')`` so tests do not hit AWS or the lib.
+``nousergon_lib.alerts.publish`` and ``boto3.client('stepfunctions')`` so tests do not hit AWS or the lib.
 Each test pins one decision branch (watch-day eligibility, alert-or-skip,
 dedup wiring, fail-loud) per the ``feedback_no_silent_fails`` discipline.
 """
@@ -49,16 +48,6 @@ sys.modules["nousergon_lib"] = _lib_pkg
 sys.modules["nousergon_lib.trading_calendar"] = _tc_mod
 sys.modules["nousergon_lib.alerts"] = _alerts_mod
 
-_ng_pkg = types.ModuleType("nousergon_lib")
-_ng_fleet_mod = types.ModuleType("nousergon_lib.flow_doctor_fleet")
-_ng_fleet_mod.PIPELINE_OBSERVER_TELEGRAM_TOPICS = ("CRITICAL", "PIPELINE", "OPS_HEALTH")
-_ng_pkg.flow_doctor_fleet = _ng_fleet_mod
-sys.modules["nousergon_lib"] = _ng_pkg
-sys.modules["nousergon_lib.flow_doctor_fleet"] = _ng_fleet_mod
-
-_fd_mod = types.ModuleType("flow_doctor_telegram")
-_fd_mod.notify_via_flow_doctor = MagicMock(return_value=True)
-sys.modules["flow_doctor_telegram"] = _fd_mod
 
 sys.path.insert(0, str(Path(__file__).parent))
 import index  # noqa: E402
@@ -109,8 +98,6 @@ def _reset_lib_mocks():
     _alerts_mod.publish.reset_mock()
     _alerts_mod.publish.side_effect = None
     _alerts_mod.publish.return_value = _make_publish_result(sns_ok=True, telegram_ok=True)
-    _fd_mod.notify_via_flow_doctor.reset_mock()
-    _fd_mod.notify_via_flow_doctor.return_value = True
 
 
 def _weekday_only_is_trading_day(d: date) -> bool:
@@ -450,43 +437,12 @@ def test_check_sf_emits_alert_when_zero_executions_in_window():
     assert call_kwargs["severity"] == "error"
     assert call_kwargs["source"] == "alpha-engine-pipeline-watchdog"
     assert call_kwargs["sns_topic_arn"] == index.WATCHDOG_SNS_TOPIC_ARN
-    assert call_kwargs["telegram"] is False
+    assert call_kwargs["telegram"] is True
+    assert call_kwargs["chat_cooldown"] == "key"
     assert call_kwargs["dedup_key"].startswith("pipeline-watchdog-Weekday SF-")
     assert call_kwargs["dedup_window_min"] == 12 * 60
     assert "Weekday SF" in call_kwargs["message"]
     assert "24h" in call_kwargs["message"]
-    _fd_mod.notify_via_flow_doctor.assert_called_once()
-    fd_kwargs = _fd_mod.notify_via_flow_doctor.call_args.kwargs
-    assert fd_kwargs["silent"] is False
-    assert fd_kwargs["severity"] == "error"
-    assert fd_kwargs["dedup_key"] == call_kwargs["dedup_key"]
-    assert fd_kwargs["flow_name"] == index._FLOW_NAME
-    assert fd_kwargs["topics"] == _ng_fleet_mod.PIPELINE_OBSERVER_TELEGRAM_TOPICS
-    assert fd_kwargs["db_basename"] == index._DB_BASENAME
-    assert fd_kwargs["context"] == {"sf_label": "Weekday SF", "sf_arn": WKD_ARN}
-    assert fd_kwargs["source"] == "alpha-engine-pipeline-watchdog"
-    assert "Weekday SF" in _fd_mod.notify_via_flow_doctor.call_args.args[0]
-
-
-def test_check_sf_skips_telegram_when_publish_dedup_skipped():
-    _alerts_mod.publish.return_value = _make_publish_result(
-        sns_ok=True,
-        telegram_ok=False,
-        dedup_skipped=True,
-    )
-
-    result = index._check_sf(
-        sf_label="Weekday SF",
-        sf_arn=WKD_ARN,
-        is_watch_day=True,
-        skip_reason_if_not_watching="(unused)",
-        window_seconds=24 * 3600,
-        client=_make_sfn_client({}),
-    )
-
-    assert result.alert_emitted is True
-    _alerts_mod.publish.assert_called_once()
-    _fd_mod.notify_via_flow_doctor.assert_not_called()
 
 
 def test_check_sf_alert_uses_distinct_watchdog_sns_topic_not_alpha_engine_alerts():
@@ -1213,7 +1169,6 @@ def test_check_preopen_buffer_defers_when_no_succeeded_execution():
     assert result.trend_alert_emitted is False
     assert "deferred" in result.skip_reason
     _alerts_mod.publish.assert_not_called()
-    _fd_mod.notify_via_flow_doctor.assert_not_called()
 
 
 def test_check_preopen_buffer_ignores_a_same_day_manual_rerun_started_later():
@@ -1496,7 +1451,7 @@ def test_completion_marker_status_decodes_real_double_encoded_object():
     UNREADABLE regardless of content; it must resolve the real ``status``."""
     real_body = (
         '"{\\"sf\\":\\"ne-weekly-freshness-pipeline\\",\\"execution_arn\\":'
-        '\\"arn:aws:states:us-east-1:711398986525:execution:'
+        '\\"arn:aws:states:us-east-1:123456789012:execution:'
         'ne-weekly-freshness-pipeline:watch-rerun-2026-08-22-3\\",'
         '\\"status\\":\\"SUCCEEDED\\",\\"started_at\\":'
         '\\"2026-08-22T15:53:30.910Z\\",\\"completed_at\\":'
@@ -1570,7 +1525,7 @@ def test_failed_day_ignores_executions_from_other_days():
 
 
 _WEEKLY_EXEC_ARN_PREFIX = (
-    "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:"
+    "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:"
 )
 
 # The run-day gate's own verdict, trimmed from a REAL gate-out's output

@@ -56,11 +56,9 @@ from botocore.exceptions import ClientError
 def _load_dotenv() -> None:
     """Load .env file into os.environ (lightweight, no dependency).
 
-    Defined at module-top so it can run before setup_logging() — local-dev
-    workflows put FLOW_DOCTOR_ENABLED + FLOW_DOCTOR_GITHUB_TOKEN in .env,
-    and the flow-doctor handler attach reads those at import time.
-    Production (Lambda/EC2) gets env from SSM/systemd before Python starts;
-    .env is the local-dev fallback.
+    Defined at module-top so it can run before setup_logging(), which reads
+    ALPHA_ENGINE_DEPLOYED at import time. Production (Lambda/EC2) gets env
+    from SSM/systemd before Python starts; .env is the local-dev fallback.
     """
     env_path = Path(".env")
     if not env_path.exists():
@@ -80,11 +78,11 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-# Structured logging + flow-doctor singleton via alpha-engine-lib (shared
-# pattern across all 5 entrypoints; see executor/main.py for reference).
-# Module-top so import-time errors in the collectors block below are also
-# captured by flow-doctor's ERROR handler.
-from nousergon_lib.logging import setup_logging, guard_entrypoint, get_flow_doctor
+# Structured logging via the shared lib. Module-top so import-time errors in
+# the collectors block below are logged, and in a deployed run (the data-spot
+# box exports ALPHA_ENGINE_DEPLOYED=1) every ERROR line becomes an alert
+# through krepis.alerts.publish under this process's alert_source.
+from nousergon_lib.logging import setup_logging, guard_entrypoint
 from nousergon_lib.phase_registry import PhaseContext, PhaseRegistry
 from shadow.root import active_root as _active_shadow_root  # I10891: run state under a shadow root
 from shadow.run_state import RunStatePhaseRegistry
@@ -93,32 +91,17 @@ from shadow.run_state import RunStatePhaseRegistry
 # the shared-lib chokepoint. load_config below delegates to it.
 from nousergon_lib.config import resolve_experiment_config
 from nousergon_lib.yfinance_quiet import quiet_yfinance
-_FLOW_DOCTOR_EXCLUDE_PATTERNS: list[str] = []
-_FLOW_DOCTOR_YAML = str(Path(__file__).parent / "flow-doctor.yaml")
-# alpha-engine-config-I10880: a shadow run (`python -m shadow run` sets
-# DATA_COLLECTION_SHADOW_TRADING_DAY on the child process before this module
-# is imported — shadow/root.py's ENV_TRADING_DAY) reports under a distinct
-# flow name so it draws its own rate-limiter budget instead of the
-# production "data-collector" flow's. flow_doctor's RateLimiter keys
-# max_diagnosed_per_day / max_issues_per_day / max_alerts_per_day on
-# flow_name (flow_doctor/core/rate_limiter.py::RateLimiter.check ->
-# store.count_actions_today(action, self.flow_name)), so this override alone
-# is sufficient to give the shadow workload a separate budget — no change to
-# flow-doctor.yaml's rate_limits block, and no import of the shadow module
-# (a bare env-var read keeps this file off the excluded shadow/* surface).
-# Measured 2026-09-15: a shadow-weekday run filed nousergon-data-I1743/I1752
-# under flow=data-collector and burned the production 3/day diagnosis
-# budget hours before a live collection run needed it.
-_FLOW_NAME = (
-    "data-collector-shadow"
-    if os.environ.get("DATA_COLLECTION_SHADOW_TRADING_DAY")
-    else "data-collector"
-)
+# A shadow run (`python -m shadow run` sets DATA_COLLECTION_SHADOW_TRADING_DAY
+# on the child process before this module is imported — shadow/root.py's
+# ENV_TRADING_DAY) alerts under its own source, so the sorter never reads a
+# shadow failure as a production one (alpha-engine-config-I10880).
 setup_logging(
     "data-collector",
-    flow_doctor_yaml=_FLOW_DOCTOR_YAML,
-    exclude_patterns=_FLOW_DOCTOR_EXCLUDE_PATTERNS,
-    flow_name=_FLOW_NAME,
+    alert_source=(
+        "data-collection/log/data-collector-shadow"
+        if os.environ.get("DATA_COLLECTION_SHADOW_TRADING_DAY")
+        else "data-collection/log/data-collector"
+    ),
 )
 
 from collectors import constituents, historical_constituents, prices, macro, universe_returns, signal_returns, alternative, daily_closes, fundamentals, short_interest, metron_market_data, universe_classification, fred_history, technical_rating_ledger
@@ -149,10 +132,12 @@ def load_config(path: str = "config.yaml") -> _ResultDict:
     """Load config.yaml, experiment-package first (config#1042).
 
     Search order mirrors features/feature_engineer.py::_load_feature_cfg_overrides:
-    experiments/$ALPHA_ENGINE_EXPERIMENT_ID/data/config.yaml (default experiment
-    ``reference``) first, then the legacy top-level alpha-engine-config/data/config.yaml,
-    then the repo-local fallback (``path``). The experiment-package layer was already
-    live in feature_engineer; this closes the gap that file's docstring references.
+    under the config root, experiments/$ALPHA_ENGINE_EXPERIMENT_ID/data/config.yaml
+    (default experiment ``reference``) first, then data/config.yaml, then the
+    repo-local fallback (``path``). The config root is ``$NOUSERGON_CONFIG_ROOT``
+    when set: the data-spot box installs the private config repo's collector
+    config (system-ops ``nousergon-data/collection.yaml``) there as
+    ``data/config.yaml`` and exports the variable.
 
     Delegates to the canonical nousergon-lib resolver (resolve_experiment_config,
     alpha-engine-config#1157). The data ``Path(path)`` tail is preserved verbatim
@@ -175,9 +160,9 @@ def _load_chronic_polygon_gaps(config: _ResultDict) -> list[str]:
     Empty list when the config section is missing or malformed: the
     chronic-gap self-heal step then becomes a no-op, preserving the
     pre-PR strict ``polygon_only`` behavior. Adding/removing a ticker
-    requires a deliberate edit to ``data/config.yaml`` in the
-    alpha-engine-config repo (private), surfaced by drift detection if
-    polygon coverage recovers for an entry.
+    requires a deliberate edit to the collector config in the private
+    config repo (system-ops ``nousergon-data/collection.yaml``), surfaced by
+    drift detection if polygon coverage recovers for an entry.
     """
     section = config.get("chronic_polygon_gaps") or {}
     tickers = section.get("tickers") or {}
@@ -325,8 +310,8 @@ def _describe_degraded_defects(results: _ResultDict) -> str:
     whole daily-collect entrypoint (alpha-engine-config-I10359): a recurring
     ``degraded`` page must name, per degraded collector, the offending
     columns, the tracked issue, and the condition that clears it — a human
-    (or the flow-doctor notifier that turns this exact string into a GitHub
-    issue body) must not have to re-derive that from source on the day it
+    (or the alert sorter that reads this exact string from the alert
+    log) must not have to re-derive that from source on the day it
     pages. A collector missing from ``_DEGRADED_DEFECT_REGISTRY`` reads as
     explicitly ``UNTRACKED``, never silently blended into the tracked shape.
     """
@@ -3031,7 +3016,7 @@ def _detect_chronic_gap_constituents_drift(
             "chronic-gap constituents drift detected: %d chronic_polygon_gaps "
             "ticker(s) no longer in current constituents (%s, weekly=%s): %s. "
             "These will be SKIPPED by self-heal — prune from "
-            "alpha-engine-config/data/config.yaml chronic_polygon_gaps.tickers "
+            "the collector config (system-ops nousergon-data/collection.yaml) chronic_polygon_gaps.tickers "
             "to silence this WARN.",
             len(dropped), bucket, weekly_date, dropped,
         )
@@ -3768,7 +3753,7 @@ def _run_morning_enrich(config: _ResultDict, args: argparse.Namespace) -> _Resul
                 # authoritative OHLCV+VWAP overwriting the yfinance row the
                 # predictor reads minutes later — is already complete and
                 # unaffected; (c) the recording surface is this ERROR line, which
-                # reaches flow-doctor and the morning run's log capture, and the
+                # becomes an alert and reaches the morning run's log capture, and the
                 # metric's own key stays absent, which its freshness clause reads
                 # as a miss. Raising here would trade a missing metric for a
                 # failed morning enrich.
@@ -5709,7 +5694,7 @@ def _finalize(
     else:
         results["status"] = "partial"
 
-    # Surface per-collector errors to Flow Doctor's ERROR-level handler.
+    # Surface per-collector errors to the ERROR-line alert path.
     # Without this, the only logger.error() that fires on a partial run is
     # main()'s generic "non-ok status" summary line — single dedup signature
     # across every partial run, no diagnose-context error text. The helper
@@ -6246,23 +6231,6 @@ def main() -> None:
     if getattr(args, "guard_skip_record", None):
         _write_guard_skip_record(args.guard_skip_record, results)
 
-    # config#646 (Option A): write the flow's end-of-run status() snapshot to
-    # s3://alpha-engine-research/_flow_doctor/heartbeat/data-collector/{date}.json
-    # so the dashboard System Health consumer can read it. emit_heartbeat soft-
-    # fails (returns None, never raises); fires here — after run_weekly() and
-    # before the exit-code decision — so the heartbeat lands on every completed
-    # run (ok, partial, or failing). config["bucket"] is the research bucket
-    # (RESEARCH_BUCKET default "alpha-engine-research"; see preflight.py:197),
-    # which is where the dashboard reads heartbeats from.
-    # hasattr guard: emit_heartbeat only exists in flow-doctor >=0.6.2. The 5
-    # producing repos deploy independently, so a version-skewed box could hold
-    # an older lib (the #646 arc historically pinned 0.6.0rc3, which lacks it)
-    # — guarding on the method's presence keeps this forward/backward-compatible
-    # during the phased rollout so it can never AttributeError a production run.
-    fd = get_flow_doctor()
-    if fd and hasattr(fd, "emit_heartbeat"):
-        fd.emit_heartbeat(bucket=config["bucket"])
-
     # Hard-fail on any non-ok status — strict form of the no-silent-fails
     # rule applied while the system is unstable. `partial` previously exited
     # 0 which let SSM report Success and the Step Function march forward on
@@ -6568,7 +6536,7 @@ def _run_nasdaq100_constituents(config: _ResultDict, args: argparse.Namespace) -
 
 
 if __name__ == "__main__":
-    # Capture an uncaught crash via flow-doctor before re-raising
-    # (no-ops when flow-doctor is inactive).
+    # An uncaught crash becomes an alert before it is re-raised (a no-op
+    # outside a deployed run).
     with guard_entrypoint():
         main()

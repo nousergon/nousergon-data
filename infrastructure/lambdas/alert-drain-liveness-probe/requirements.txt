@@ -1,5 +1,3 @@
-# config#3173 — flow-doctor forum-topic routing, same pin as
-# sf-watch-reclaim-sweep-handler / ci-watch-liveness-probe (this Lambda mirrors
-# their reclaim-checker exactly).
-nousergon-lib[flow-doctor] @ git+https://github.com/nousergon/nousergon-lib@v0.124.229
-krepis>=0.10.2
+# krepis.alerts.publish for the reclaim escalation and relaunch note, and
+# krepis.logging.setup_logging(alert_source=...) for ERROR lines.
+krepis>=0.59.267

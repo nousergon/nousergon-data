@@ -33,6 +33,7 @@
 # Usage:
 #   bash .../alert-drain-liveness-probe/deploy.sh             # update code only
 #   bash .../alert-drain-liveness-probe/deploy.sh --bootstrap # first-time create + wire the EC2 reclaim rules
+#   bash .../alert-drain-liveness-probe/deploy.sh --apply-iam # re-apply iam-policy.json only, then exit (config#2825)
 #   bash .../alert-drain-liveness-probe/deploy.sh --dry-run   # show actions, do not apply
 #   bash .../alert-drain-liveness-probe/deploy.sh --smoke     # invoke once with a no-op payload (read-only)
 
@@ -56,7 +57,9 @@ FUNCTION_NAME="alpha-engine-alert-drain-liveness-probe"
 ROLE_NAME="alpha-engine-alert-drain-liveness-probe-role"
 POLICY_NAME="alpha-engine-alert-drain-liveness-probe-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 FN_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
 
@@ -83,11 +86,13 @@ case "${DRY_RUN:-false}" in
   *) DRY_RUN=false ;;
 esac
 BOOTSTRAP=false
+APPLY_IAM=false
 SMOKE=false
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
     --bootstrap) BOOTSTRAP=true ;;
+    --apply-iam) APPLY_IAM=true ;;
     --smoke) SMOKE=true ;;
     -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
   esac
@@ -95,6 +100,17 @@ done
 
 # shellcheck source=infrastructure/lambdas/_shared/deploy_run.sh
 source "${SCRIPT_DIR}/../_shared/deploy_run.sh"
+
+# ----- Apply IAM only (config#2825, no bootstrap/code side effects) ---------
+# Reached ONLY under --apply-iam, by an operator: the code-only deploy path
+# never writes IAM (single-writer rule). Exits before tests and packaging.
+if $APPLY_IAM; then
+  echo "Applying IAM (role=${ROLE_NAME}, policy=${POLICY_NAME})..."
+  TRUST_POLICY='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+  apply_iam_policy "${ROLE_NAME}" "${POLICY_NAME}" "${SCRIPT_DIR}/iam-policy.json" "${TRUST_POLICY}"
+  echo "  ✓ IAM applied. Nothing else was touched — no code, no env, no alarms."
+  exit 0
+fi
 
 # ----- 0. Validate handler + run unit tests ----------------------------------
 
@@ -114,7 +130,6 @@ echo "Installing deps into ${PKG} (Lambda-safe Docker pip)..."
 bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements.txt"
 
 cp "${SCRIPT_DIR}/index.py" "${PKG}/index.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 ZIP="${PKG}/function.zip"
 (cd "${PKG}" && zip -qr "function.zip" . -x "function.zip")
 echo "Packaged ${ZIP} ($(wc -c < "${ZIP}") bytes)"
@@ -145,7 +160,7 @@ if $BOOTSTRAP; then
     run aws lambda create-function --function-name "${FUNCTION_NAME}" \
       --runtime python3.12 --role "${ROLE_ARN}" --handler index.handler \
       --zip-file "fileb://${ZIP}" --timeout 30 --memory-size 256 \
-      --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' --region "${REGION}" \
+      --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' --region "${REGION}" \
       --query 'FunctionArn' --output text
   else
     echo "  Lambda exists, code will be updated in step 3"
@@ -245,10 +260,10 @@ for i in "${!RECLAIM_RULE_NAMES[@]}"; do
     --query 'RuleArn' --output text
 done
 
-echo "Updating Lambda environment (flow-doctor SSM hydration)..."
+echo "Updating Lambda environment..."
 run aws lambda update-function-configuration \
   --function-name "${FUNCTION_NAME}" \
-  --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' \
+  --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' \
   --region "${REGION}" \
   --query 'LastUpdateStatus' --output text
 if ! $DRY_RUN; then

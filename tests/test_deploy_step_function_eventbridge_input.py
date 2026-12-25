@@ -70,7 +70,7 @@ _TRIGGER_SUCCESSORS = {
     # entries here (an unregistered gap silently merges the two neighboring
     # blocks and masks a genuine multi-target regression, exactly the failure
     # mode this successor-chain exists to prevent).
-    "WeekdayPipelineSchedule": "ResearchAlerts",
+    "WeekdayPipelineSchedule": "PredictorHealthCheckTrigger",
 }
 
 

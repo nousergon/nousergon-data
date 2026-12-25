@@ -27,7 +27,7 @@ def _import_handler() -> tuple:
     Mocks boto3.client('events') before import so the handler can be
     imported in a vanilla Python environment.
     """
-    os.environ.setdefault("AWS_ACCOUNT_ID", "711398986525")
+    os.environ.setdefault("AWS_ACCOUNT_ID", "123456789012")
     os.environ.setdefault("AWS_REGION", "us-east-1")
 
     fake_events_client = MagicMock()
@@ -49,7 +49,7 @@ def _import_handler() -> tuple:
 
 
 def _sample_sns_event(
-    topic_arn: str = "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+    topic_arn: str = "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts",
     subject: str = "Step Function failure: DeployDriftCheck",
     message: str = "DeployDriftCheck timed out after 60s",
     message_id: str = "abcd1234-5678-9012-3456-7890abcdef00",
@@ -93,7 +93,7 @@ class HandlerTests(unittest.TestCase):
         call_kwargs = self.events_client.put_events.call_args[1]
         detail = json.loads(call_kwargs["Entries"][0]["Detail"])
         self.assertEqual(detail["original_topic_arn"],
-                         "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts")
+                         "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts")
         self.assertEqual(detail["original_subject"],
                          "Step Function failure: DeployDriftCheck")
         self.assertEqual(detail["original_message_id"],
@@ -125,7 +125,7 @@ class HandlerTests(unittest.TestCase):
     def test_skips_backstop_topic(self):
         """Epic I2821 invariant 3: never forward the backstop topic."""
         backstop_event = _sample_sns_event(
-            topic_arn="arn:aws:sns:us-east-1:711398986525:alpha-engine-alarm-backstop",
+            topic_arn="arn:aws:sns:us-east-1:123456789012:alpha-engine-alarm-backstop",
             subject="Backstop alarm",
             message="Disk space critical",
         )

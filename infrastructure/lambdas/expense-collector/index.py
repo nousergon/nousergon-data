@@ -81,7 +81,7 @@ record anything is a dead check and must trip the Lambda error metric.
 
 Over-budget Telegram alert (alpha-engine-config#2843): after the rollup write,
 any provider row whose ``pace`` flips to ``"over"`` gets a RISING-EDGE Telegram
-ping via flow-doctor's OPS_HEALTH topic — once per provider per calendar
+alert via krepis.alerts.publish — once per provider per calendar
 month, re-arming if the row drops back under budget/quota and later re-crosses.
 State lives at ``expenses/alert_state/{YYYY-MM}.json`` (provider key → last-
 observed breached flag), mirroring the (now-retired) usage-pace-alert Lambda's
@@ -111,9 +111,23 @@ import boto3
 
 import cur_parquet
 
-from flow_doctor_telegram import notify_via_flow_doctor
-from nousergon_lib.flow_doctor_fleet import FleetTelegramTopic
+from krepis import alerts
+from krepis.logging import monitor_handler, setup_logging
 
+_FLOW_NAME = "expense-collector"
+# ERROR lines and an uncaught handler exception become alerts under this
+# source. A provider adapter failure is excluded: it already has its own
+# CloudWatch metric filter and alarm (see `_log_provider_failed`).
+setup_logging(
+    _FLOW_NAME,
+    alert_source=_FLOW_NAME,
+    exclude_patterns=[
+        r"^provider_failed ",
+        r"^provider \S+ failed$",
+        r"^reconciliation for \S+ failed$",
+        r"^(openrouter|deepseek) counter fetch failed$",
+    ],
+)
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
@@ -270,12 +284,9 @@ DAILY_BY_SYSTEM_MIN_DAYS = 31
 # or vice versa, would be worse than either being wrong alone).
 RECONCILIATION_DELTA_PCT_THRESHOLD = 0.08
 
-# Over-budget Telegram alert (config#2843) — notification only, OPS_HEALTH
-# topic (this is an advisory pace signal, not a critical incident; unlike the
-# retired usage-pace-alert's OVER tier it does not also fan out to CRITICAL).
-_FLOW_NAME = "expense-collector"
-_DB_BASENAME = "flow_doctor_expense_collector"
-_ALERT_TOPICS = (FleetTelegramTopic.OPS_HEALTH,)
+# Over-budget alert (config#2843): an advisory pace signal, not a critical
+# incident. One chat message per key per day.
+_DEDUP_WINDOW_MIN = 1440
 
 # SSM parameter names (batch-read; absent ones degrade that row to
 # status="not_configured", never the whole run).
@@ -397,6 +408,10 @@ def _pace(projected: float | None, limit: float | None) -> str | None:
 # at $30/month. A 402 is the event where days_to_zero already reached 0, so
 # this has to fire strictly before that.
 BALANCE_ALERT_DAYS = float(os.environ.get("BALANCE_ALERT_DAYS", "7"))
+#: Its own alert source, so the tier registry can page it while the
+#: spend notices under "expense-collector" stay tracked-only (registry row
+#: expense_collector_balance_depletion in infrastructure/overseer/playbooks.yaml).
+BALANCE_ALERT_SOURCE = "expense-collector/balance-depletion"
 #: Below this the burn estimate is noise and days_to_zero is not computed —
 #: same reasoning as MIN_PROJECTION_FRAC, applied to the same measurement.
 MIN_BURN_USD_PER_DAY = 1e-6
@@ -549,14 +564,13 @@ def alert_cost_source_degradations(
     identity = json.dumps(sorted(counts.items()), separators=(",", ":"))
     fingerprint = hashlib.sha256(identity.encode()).hexdigest()[:16]
     try:
-        return notify_via_flow_doctor(
-            "\n".join(lines), silent=False, severity="warning",
+        return alerts.publish(
+            "\n".join(lines), severity="warning", source="expense-collector",
+            sns=False,
             dedup_key=f"{_FLOW_NAME}:cost-source-degradation:{fingerprint}",
-            flow_name=_FLOW_NAME, topics=_ALERT_TOPICS,
-            db_basename=_DB_BASENAME,
-            context={"degraded_cost_rows": sum(counts.values())},
-            source="flow-doctor:expense-collector",
-        )
+            dedup_window_min=_DEDUP_WINDOW_MIN, chat_cooldown="key",
+            raise_on_total_failure=False,  # notification surface only
+        ).any_ok
     except Exception as exc:  # noqa: BLE001 — notification surface only
         logger.warning("cost-source degradation alert send failed (non-fatal): %s", exc)
         return False
@@ -581,7 +595,7 @@ def run_cost_source_degradation_alert(
 # ---------------------------------------------------------------------------
 # Over-budget Telegram alert (config#2843) — rising-edge state per provider,
 # per calendar month. Mirrors the retired usage-pace-alert Lambda's
-# _load_state/_save_state/notify_via_flow_doctor mechanism (git history @
+# _load_state/_save_state mechanism (git history @
 # nousergon-data#831~1) rather than reimplementing it.
 # ---------------------------------------------------------------------------
 
@@ -670,14 +684,11 @@ def _alert_over_budget(rows: list[dict[str, Any]], period: str) -> bool:  # pyri
     # a provider joining the set later is a different message.
     dedup_key = f"{_FLOW_NAME}:over-budget:{period}:{','.join(keys)}"
     try:
-        return notify_via_flow_doctor(
-            text, silent=False, severity="warning", dedup_key=dedup_key,
-            flow_name=_FLOW_NAME, topics=_ALERT_TOPICS, db_basename=_DB_BASENAME,
-            context={"providers": keys, "period": period, "pace": "over"},
-            # Matches playbooks.yaml's registered `expense_collector_telegram`
-            # class source exactly (config-I3513).
-            source="flow-doctor:expense-collector",
-        )
+        return alerts.publish(
+            text, severity="warning", source="expense-collector", sns=False,
+            dedup_key=dedup_key, dedup_window_min=_DEDUP_WINDOW_MIN, chat_cooldown="key",
+            raise_on_total_failure=False,  # delivery surface only
+        ).any_ok
     except Exception as exc:  # noqa: BLE001 — delivery surface only
         logger.warning("over-budget alert Telegram send failed (non-fatal): %s", exc)
         return False
@@ -751,13 +762,11 @@ def _alert_balance_depletion(row: dict, period: str) -> bool:
     )
     dedup_key = f"{_FLOW_NAME}:balance:{row['key']}:{period}"
     try:
-        return notify_via_flow_doctor(
-            text, silent=False, severity="critical", dedup_key=dedup_key,
-            flow_name=_FLOW_NAME, topics=_ALERT_TOPICS, db_basename=_DB_BASENAME,
-            context={"provider": row["key"], "period": period,
-                     "funded_balance_usd": bal, "days_to_zero": dtz},
-            source="flow-doctor:expense-collector",
-        )
+        return alerts.publish(
+            text, severity="critical", source=BALANCE_ALERT_SOURCE, sns=False,
+            dedup_key=dedup_key, dedup_window_min=_DEDUP_WINDOW_MIN, chat_cooldown="key",
+            raise_on_total_failure=False,  # delivery surface only
+        ).any_ok
     except Exception as exc:  # noqa: BLE001 — delivery surface only
         logger.warning("balance-depletion alert Telegram send failed (non-fatal): %s", exc)
         return False
@@ -2287,6 +2296,7 @@ def _dispatch_spend_monitor() -> dict:
         return {"dispatched": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+@monitor_handler
 def handler(event: dict, context: Any) -> dict:  # noqa: ARG001 — Lambda contract  # pyright: ignore[reportExplicitAny, reportMissingTypeArgument, reportUnknownParameterType]  # Lambda context object
     """Dispatches on ``event.get("mode")`` — one Lambda, two EventBridge
     Scheduler rules with different ``Input`` (this codebase's established

@@ -41,7 +41,9 @@ ROLE_NAME="alpha-engine-spot-orphan-reaper-role"
 POLICY_NAME="alpha-engine-spot-orphan-reaper-policy"
 RULE_NAME="alpha-engine-spot-orphan-reaper-hourly"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # Canonical function env — defined ONCE so the create / update / smoke paths can
 # never drift out of lockstep. MAX_SPOT_BUDGET_SECONDS is the single global reap

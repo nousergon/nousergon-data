@@ -867,11 +867,11 @@ def test_recursion_budget_check_warns_when_sibling_absent(monkeypatch):
         ("alpha-engine-scanner", "alpha-engine-scanner"),
         ("alpha-engine-scanner:live", "alpha-engine-scanner"),
         (
-            "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-substrate-health-gate",
+            "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-substrate-health-gate",
             "alpha-engine-substrate-health-gate",
         ),
         (
-            "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-evaluator:live",
+            "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-evaluator:live",
             "alpha-engine-evaluator",
         ),
     ],

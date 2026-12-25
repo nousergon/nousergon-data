@@ -46,7 +46,7 @@ def _sf(exec_start: datetime | None, name: str = "eod-x"):
 
     cli.list_executions.side_effect = _list
     cli.start_execution.return_value = {
-        "executionArn": "arn:aws:states:us-east-1:711398986525:execution:ne-postclose-trading-pipeline:eod-backstop-x"
+        "executionArn": "arn:aws:states:us-east-1:123456789012:execution:ne-postclose-trading-pipeline:eod-backstop-x"
     }
     return cli
 
@@ -306,7 +306,7 @@ def _collection_event(*, status="SUCCEEDED", name="a1b2c3d4-sched",
         "time": "2026-09-29T23:40:00Z",
         "detail": {
             "stateMachineArn": index.COLLECTION_SF_ARN,
-            "executionArn": arn or f"arn:aws:states:us-east-1:711398986525:execution:ne-data-collection-eod:{name}",
+            "executionArn": arn or f"arn:aws:states:us-east-1:123456789012:execution:ne-data-collection-eod:{name}",
             "name": name,
             "status": status,
             "startDate": int(start.timestamp() * 1000),
@@ -354,7 +354,7 @@ class TestCollectionTerminal:
 
     def test_another_state_machine_is_ignored(self):
         event = _collection_event()
-        event["detail"]["stateMachineArn"] = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-data-collection-morning"
+        event["detail"]["stateMachineArn"] = "arn:aws:states:us-east-1:123456789012:stateMachine:ne-data-collection-morning"
         result, start = self._run(event)
         assert result["reason"] == "not_the_eod_collection"
         start.assert_not_called()
@@ -403,7 +403,7 @@ class TestCollectionTerminal:
             self._run(event)
 
     def test_the_execution_name_is_deterministic_and_leaves_room_for_the_heal_replay(self):
-        arn = "arn:aws:states:us-east-1:711398986525:execution:ne-data-collection-eod:" + "x" * 80
+        arn = "arn:aws:states:us-east-1:123456789012:execution:ne-data-collection-eod:" + "x" * 80
         a = index._execution_name_for("2026-09-29", arn)
         assert a == index._execution_name_for("2026-09-29", arn)
         assert a != index._execution_name_for("2026-09-29", arn + "y")

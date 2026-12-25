@@ -80,13 +80,20 @@ class TestRouting:
             "alpha-engine-sf-watch-spot-dispatcher"
         assert lam.invoke.call_args.kwargs["InvocationType"] == "RequestResponse"
 
-    def test_ci_watch_routes_to_its_executor(self, index_mod):
+    def test_alert_drain_routes_to_its_executor(self, index_mod):
+        index, fake_boto3 = index_mod
+        lam = _lambda_client_returning(fake_boto3, {"launched": True, "reason": "launched"})
+        out = index.handler({"playbook": "alert-drain", "payload": {}}, None)
+        assert out["routed"] is True
+        assert lam.invoke.call_args.kwargs["FunctionName"] == "alpha-engine-alert-drain-dispatcher"
+
+    def test_disabled_ci_watch_is_declined_without_invoking(self, index_mod):
         index, fake_boto3 = index_mod
         lam = _lambda_client_returning(fake_boto3, {"launched": True, "reason": "launched"})
         out = index.handler({"playbook": "ci-watch",
                              "payload": {"repo": "nousergon/krepis", "sha": "a" * 40}}, None)
-        assert out["routed"] is True
-        assert lam.invoke.call_args.kwargs["FunctionName"] == "alpha-engine-ci-watch-dispatcher"
+        assert out == {"routed": False, "reason": "playbook_disabled", "playbook": "ci-watch"}
+        lam.invoke.assert_not_called()
 
     def test_benign_decline_does_not_escalate(self, index_mod):
         index, fake_boto3 = index_mod
@@ -118,7 +125,7 @@ class TestWiringFailures:
     def test_executor_invoke_error_escalates_clean_json(self, index_mod):
         index, fake_boto3 = index_mod
         _lambda_client_returning(fake_boto3, {"x": 1}, function_error="Unhandled")
-        out = index.handler({"playbook": "ci-watch", "payload": {}}, None)
+        out = index.handler({"playbook": "alert-drain", "payload": {}}, None)
         assert out["routed"] is False and out["reason"] == "executor_invoke_failed"
         index._file_p1.assert_called_once()
 
@@ -286,6 +293,6 @@ def test_real_ledger_write_uses_payload_key_and_failure_is_non_fatal(index_mod):
 def test_invoke_error_uses_payload_dispatch_run_id_for_ledger(index_mod):
     index, fake_boto3 = index_mod
     lam = _lambda_client_returning(fake_boto3, {}, function_error="Unhandled")
-    index.handler({"playbook": "ci-watch", "payload": {}}, None)
+    index.handler({"playbook": "alert-drain", "payload": {}}, None)
     sent = json.loads(lam.invoke.call_args.kwargs["Payload"])
     assert index._write_ledger.call_args.args[0] == sent["dispatch_run_id"]

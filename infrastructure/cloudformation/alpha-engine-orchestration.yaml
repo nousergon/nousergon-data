@@ -27,22 +27,10 @@ Parameters:
     Type: String
     Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-data-collector:live
 
-  PredictorLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-predictor-inference:live
-
-  AlertsLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-research-alerts
-
-  # alpha-engine-config-I2717/I2722 (2026-07-16): the data-spot-dispatcher and
-  # predictor-health-check Lambdas are managed OUTSIDE this stack (operator-
-  # deployed, no --bootstrap IAM here) — same pattern as the other Lambda ARN
-  # Parameters above, this stack only wires EventBridge glue to them by ARN.
-  DataSpotDispatcherLambdaArn:
-    Type: String
-    Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-data-spot-dispatcher
-
+  # alpha-engine-config-I2722 (2026-07-16): the predictor-health-check Lambda
+  # is managed OUTSIDE this stack (operator-deployed, no --bootstrap IAM here)
+  # — same pattern as the other Lambda ARN Parameters above, this stack only
+  # wires EventBridge glue to it by ARN.
   PredictorHealthCheckLambdaArn:
     Type: String
     Default: arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-predictor-health-check:live
@@ -343,8 +331,7 @@ Resources:
           #
           # Scope WAS the cadence trigger only. Widened 2026-08-14 (Brian
           # ruling, "disable it in the meantime"): the Friday shell-run trigger
-          # Lambda (infrastructure/lambdas/eod-success-friday-shell-trigger/
-          # index.py::_build_shell_run_input) and both inputs in
+          # Lambda (since retired) and both inputs in
           # infrastructure/run_weekly_offcycle.sh now carry the flag too, so no
           # AUTOMATIC launch path runs parity until I7309 clears.
           #
@@ -404,8 +391,8 @@ Resources:
 
   # Friday-PM "shell run" cron rule (alpha-engine-friday-shell-run) RETIRED
   # 2026-05-29 (ROADMAP L4055): superseded by the event-driven
-  # alpha-engine-eod-success-friday-shell-trigger Lambda
-  # (infrastructure/lambdas/eod-success-friday-shell-trigger/, shipped #282),
+  # alpha-engine-eod-success-friday-shell-trigger Lambda (shipped #282;
+  # itself since retired, along with its code),
   # which fires the Saturday SF in shell_run mode on the Friday EOD-SF
   # SUCCEEDED transition (trading_day-bound, not wall-clock) — eliminating the
   # cron's three failure modes (no-fire on Friday EOD failure, late-rerun
@@ -507,66 +494,6 @@ Resources:
   # --------------------------------------------------------------------------
   # EventBridge Rules — Independent Triggers
   # --------------------------------------------------------------------------
-  ResearchAlerts:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: alpha-research-alerts
-      Description: Intraday price alerts every 30 min during market hours
-      ScheduleExpression: 'cron(0/30 13-21 ? * MON-FRI *)'
-      # PAUSED 2026-08-07 (Brian ruling — see infrastructure/automation_pause.json).
-      # State lives here, not only live in AWS: deploy-infrastructure.yml re-applies
-      # this stack on EVERY push to main, so a console-only disable comes back on the
-      # next merge. Flip to ENABLED and drop the manifest entry to un-pause.
-      State: DISABLED
-      Targets:
-        - Id: alerts-lambda
-          Arn: !Ref AlertsLambdaArn
-
-  ResearchAlertsPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref AlertsLambdaArn
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt ResearchAlerts.Arn
-
-  # alpha-engine-config-I2717 (Brian ruling 2026-07-16, option 1: standalone
-  # daily heal): the universe-gap self-heal (formerly the head of the
-  # preopen SF's MorningArcticAppend state) + the chronic-polygon-gap heal
-  # (formerly the preopen SF's ChronicGapSelfHeal state, both REMOVED from
-  # step_function_daily.json — see alpha-engine-config-I2722) now run as one
-  # standalone EventBridge-triggered spot job, invoking the SAME
-  # alpha-engine-data-spot-dispatcher Lambda the preopen/postclose SFs use,
-  # via its "daily-heal" workload (weekly_collector.py --daily-heal).
-  # 09:00 UTC — hours before the 12:45 UTC preopen, so a healed day still
-  # lands same-day ahead of predictor inference.
-  DailyHealTrigger:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: alpha-engine-daily-heal
-      Description: Weekday 09:00 UTC — standalone universe-gap + chronic-polygon-gap data heal (alpha-engine-config-I2717), off the preopen critical path
-      ScheduleExpression: 'cron(0 9 ? * MON-FRI *)'
-      # PAUSED 2026-08-07 (Brian ruling — see infrastructure/automation_pause.json).
-      # State lives here, not only live in AWS: deploy-infrastructure.yml re-applies
-      # this stack on EVERY push to main, so a console-only disable comes back on the
-      # next merge. Flip to ENABLED and drop the manifest entry to un-pause.
-      State: DISABLED
-      Targets:
-        # SINGLE TARGET PER RULE — see SaturdayTrigger's Targets comment for
-        # the 2026-05-26 duplicate-target incident that codified this
-        # invariant fleet-wide.
-        - Id: daily-heal-dispatch
-          Arn: !Ref DataSpotDispatcherLambdaArn
-          Input: '{"workload": "daily-heal"}'
-
-  DailyHealTriggerPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref DataSpotDispatcherLambdaArn
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt DailyHealTrigger.Arn
-
   # alpha-engine-config-I2722 (Brian ruling 2026-07-16): PredictorHealthCheck
   # + PredictorDriftCheck re-home off the preopen SF onto their own direct
   # EventBridge triggers — approach (a)/(b) per state, NO new bundled health
@@ -624,43 +551,6 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: events.amazonaws.com
       SourceArn: !GetAtt PredictorHealthCheckTrigger.Arn
-
-  # config#1853 daily prediction-health producer, re-homed per I2722. The
-  # SF-era Payload threaded $.trading_day_gate.Payload.check_date for the
-  # `date` field — no such state exists on a bare EventBridge invoke, so this
-  # omits `date` entirely: nousergon/crucible-predictor's check_drift now
-  # defaults a missing date to nousergon_lib.dates.last_closed_trading_day()
-  # (fixed alongside this PR — see crucible-predictor-PR<N>, previously
-  # date.today() which is NOT trading-day-aware per this repo's Date
-  # Conventions rule).
-  PredictorDriftCheckTrigger:
-    Type: AWS::Events::Rule
-    Properties:
-      Name: alpha-engine-predictor-drift-check
-      Description: Weekday 14:40 UTC — daily prediction-drift producer (config#1853), re-homed off the preopen SF (alpha-engine-config-I2722)
-      ScheduleExpression: 'cron(40 14 ? * MON-FRI *)'
-      # PAUSED 2026-08-07 (Brian ruling — see infrastructure/automation_pause.json).
-      # State lives here, not only live in AWS: deploy-infrastructure.yml re-applies
-      # this stack on EVERY push to main, so a console-only disable comes back on the
-      # next merge. Flip to ENABLED and drop the manifest entry to un-pause.
-      State: DISABLED
-      Targets:
-        - Id: predictor-drift-check
-          Arn: !Ref PredictorLambdaArn
-          Input: '{"action": "check_drift"}'
-          # Bounded retry: a once-a-day check needs at most a couple of
-          # re-deliveries, not the AWS default of 185 (cost gate).
-          RetryPolicy:
-            MaximumRetryAttempts: 2
-            MaximumEventAgeInSeconds: 3600
-
-  PredictorDriftCheckTriggerPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref PredictorLambdaArn
-      Action: lambda:InvokeFunction
-      Principal: events.amazonaws.com
-      SourceArn: !GetAtt PredictorDriftCheckTrigger.Arn
 
   # --------------------------------------------------------------------------
   # EventBridge Scheduler — Stop Trading Instance (10 PM PT backstop)

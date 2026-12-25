@@ -21,10 +21,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# No sys.modules stub for `flow_doctor_telegram` here: test_handler.py owns
-# that guard and captures the REAL module first, so a stub installed by this
-# file (if collected first) would hand it the stub. Every handler run below
-# patches `index.notify_via_flow_doctor` and `index.publish` itself.
+# Every handler run below patches `index.publish` itself.
 
 import unregistered_envelopes as ue  # noqa: E402
 from nousergon_lib.artifact_freshness import ArtifactSpec  # noqa: E402
@@ -410,7 +407,6 @@ def _run_handler(monkeypatch, objects):
                         lambda *a, **k: index._unresolved("test"))
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     index.handler({}, None)
     rows = json.loads(next(b for k, b in s3.put_calls
                            if k == "_freshness_monitor/check_results.json"))

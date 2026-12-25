@@ -276,7 +276,7 @@ class TestRehearsalStageCoverage:
 
     def test_execution_arn_reaches_the_coverage_assertion(self, index_mod, monkeypatch):
         arn = (
-            "arn:aws:states:us-east-1:711398986525:execution:"
+            "arn:aws:states:us-east-1:123456789012:execution:"
             "ne-weekly-freshness-pipeline:rehearsal-2026-10-16-2"
         )
         call = self._calls(

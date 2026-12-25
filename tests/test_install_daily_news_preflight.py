@@ -57,10 +57,6 @@ def test_requirements_carry_the_rag_ingest_deps():
         "the slim venv must ride the lib's [rag] extra so psycopg2-binary/"
         f"pgvector stay in lockstep with the lib pin — requested extras: {sorted(_requested)}"
     )
-    assert "flow-doctor" in _requested, (
-        "the daily-news chain needs flow-doctor for krepis.logging's error handler "
-        f"— requested extras: {sorted(_requested)}"
-    )
     # The pin is read from requirements.txt rather than spelled here, so a
     # Dependabot bump of both files (the mirror kept) does not fail this test.
     _main_pin = re.search(r"^voyageai\S*", _MAIN_REQS, re.M)

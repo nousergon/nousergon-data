@@ -7,8 +7,8 @@ connectivity + env-var checks that fail fast and loud instead of
 letting the Saturday pipeline run to "success" with empty RAG tables.
 
 Run via ``python -m rag.preflight`` (or equivalent) — raises on any
-missing requirement. Flow-doctor picks up the raised exception and
-fires an email + GitHub issue.
+missing requirement. ``guard_entrypoint`` turns the raised exception into
+an alert (krepis.alerts.publish) in a deployed run.
 """
 
 from __future__ import annotations
@@ -20,21 +20,9 @@ import sys
 from nousergon_lib.logging import setup_logging, guard_entrypoint
 from nousergon_lib.preflight import BasePreflight
 
-# Structured logging + flow-doctor singleton via alpha-engine-lib (shared
-# pattern across all 5 entrypoints; see executor/main.py for reference).
-# Module-top so any import-time error in BasePreflight or downstream
-# pipelines invoked after preflight is captured by flow-doctor's ERROR
-# handler. flow-doctor.yaml lives at the repo root (one dir above rag/).
-_FLOW_DOCTOR_EXCLUDE_PATTERNS: list[str] = []
-_FLOW_DOCTOR_YAML = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "flow-doctor.yaml",
-)
-setup_logging(
-    "rag-preflight",
-    flow_doctor_yaml=_FLOW_DOCTOR_YAML,
-    exclude_patterns=_FLOW_DOCTOR_EXCLUDE_PATTERNS,
-)
+# Module-top so any import-time error in BasePreflight is logged; in a
+# deployed run every ERROR line becomes an alert under this source.
+setup_logging("rag-preflight", alert_source="data-collection/log/rag-preflight")
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +43,7 @@ class RAGPreflight(BasePreflight):
     - bucket reachable for `alpha-engine-research`
     """
 
-    def __init__(self, bucket: str):
+    def __init__(self, bucket: str) -> None:
         super().__init__(bucket)
 
     def run(self) -> None:
@@ -80,7 +68,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # Capture an uncaught crash via flow-doctor before re-raising
-    # (no-ops when flow-doctor is inactive).
+    # An uncaught crash becomes an alert before it is re-raised (a no-op
+    # outside a deployed run).
     with guard_entrypoint():
         sys.exit(main())

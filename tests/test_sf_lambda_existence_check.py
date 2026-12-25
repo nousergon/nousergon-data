@@ -40,7 +40,7 @@ def _fake_run(returncode=0, stdout="", stderr=""):
 # ── the codified map against the real repo ──────────────────────────────────
 
 
-def test_map_covers_all_five_orchestrated_state_machines(cle):
+def test_map_covers_all_four_orchestrated_state_machines(cle):
     names = {e["sf_name"] for e in cle.SF_DEFINITIONS}
     assert names == {
         "ne-weekly-freshness-pipeline",
@@ -49,7 +49,6 @@ def test_map_covers_all_five_orchestrated_state_machines(cle):
         # alpha-engine-config-I11269: the collector-gated half of the old
         # post-close SF, split out 2026-09-30.
         "ne-postclose-reconcile-pipeline",
-        "alpha-engine-groom-dispatch",
     }
 
 
@@ -92,12 +91,12 @@ def test_normalize_bare_name(cle):
 
 
 def test_normalize_full_arn(cle):
-    arn = "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-ssm-liveness-poller"
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-ssm-liveness-poller"
     assert cle._normalize_function_name(arn) == "alpha-engine-ssm-liveness-poller"
 
 
 def test_normalize_full_arn_with_qualifier(cle):
-    arn = "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-predictor-inference:live"
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:alpha-engine-predictor-inference:live"
     assert cle._normalize_function_name(arn) == "alpha-engine-predictor-inference"
 
 

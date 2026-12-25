@@ -32,24 +32,39 @@ from pathlib import Path
 import pytest
 
 _REPO = Path(__file__).resolve().parents[1]
-_DEPLOY = _REPO / "infrastructure" / "lambdas" / "freshness-monitor" / "deploy.sh"
+_LAMBDAS = _REPO / "infrastructure" / "lambdas"
+_DEPLOY = _LAMBDAS / "freshness-monitor" / "deploy.sh"
 _SRC = _DEPLOY.read_text(encoding="utf-8")
 _CODE = "\n".join(
     line for line in _SRC.splitlines() if not line.lstrip().startswith("#")
 )
+
+#: Every deploy.sh whose --apply-iam an operator line names. alert-drain-liveness-probe
+#: joined when its iam-policy.json changed: before, the flag was unknown to it and
+#: ignored, so `--apply-iam` ran a full code deploy instead.
+_NARROWING = [_DEPLOY, _LAMBDAS / "alert-drain-liveness-probe" / "deploy.sh"]
+_ids = [path.parent.name for path in _NARROWING]
+
+
+def _code(path: Path) -> str:
+    return "\n".join(
+        line for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
 
 
 def test_deploy_script_exists():
     assert _DEPLOY.is_file(), f"missing {_DEPLOY}"
 
 
-def test_the_apply_iam_block_exits():
+@pytest.mark.parametrize("deploy", _NARROWING, ids=_ids)
+def test_the_apply_iam_block_exits(deploy: Path):
     """The structural invariant, checked without running anything.
 
     A narrowing flag's block ends the run. Without this the block is a prefix
     of the full deploy, not an alternative to it.
     """
-    match = re.search(r"if \$APPLY_IAM; then(.*?)\nfi\n", _CODE, re.DOTALL)
+    match = re.search(r"if \$APPLY_IAM; then(.*?)\nfi\n", _code(deploy), re.DOTALL)
     assert match, "the --apply-iam block is gone or no longer matches `if $APPLY_IAM; then`"
     body = match.group(1)
     assert re.search(r"^\s*exit 0\s*$", body, re.MULTILINE), (
@@ -59,15 +74,17 @@ def test_the_apply_iam_block_exits():
     )
 
 
-def test_apply_iam_runs_before_packaging():
+@pytest.mark.parametrize("deploy", _NARROWING, ids=_ids)
+def test_apply_iam_runs_before_packaging(deploy: Path):
     """"Only" covers the whole run, not just the effects at the end.
 
     Everything below the packaging step installs pip deps, runs the handler
     suite and builds a ~29MB zip. An IAM re-apply needs none of it, and doing
     it anyway is the same promise broken more cheaply.
     """
-    iam_at = _CODE.index("if $APPLY_IAM; then")
-    package_at = _CODE.index("lambda_pip_install.sh")
+    code = _code(deploy)
+    iam_at = code.index("if $APPLY_IAM; then")
+    package_at = code.index("lambda_pip_install.sh")
     assert iam_at < package_at, (
         "the --apply-iam block runs after packaging — it should short-circuit "
         "before any pip install, test run or zip is built"
@@ -83,7 +100,8 @@ def test_apply_iam_runs_before_packaging():
         ("publish-version", "a version publish"),
     ],
 )
-def test_apply_iam_dry_run_takes_no_other_action(tmp_path, forbidden, what):
+@pytest.mark.parametrize("deploy", _NARROWING, ids=_ids)
+def test_apply_iam_dry_run_takes_no_other_action(tmp_path, deploy, forbidden, what):
     """Behavioural half: run the script for real with a stubbed ``aws`` and
     assert the forbidden operation never appears in its output.
 
@@ -105,9 +123,11 @@ def test_apply_iam_dry_run_takes_no_other_action(tmp_path, forbidden, what):
     child = dict(os.environ)
     child["PATH"] = f"{stub_dir}:{child['PATH']}"
     child["DRY_RUN"] = "true"
+    # Pins resolve_account_id (_shared/account_id.sh) so the stub needs no sts answer.
+    child["ACCOUNT_ID"] = "123456789012"
 
     proc = subprocess.run(
-        ["bash", str(_DEPLOY), "--apply-iam", "--dry-run"],
+        ["bash", str(deploy), "--apply-iam", "--dry-run"],
         capture_output=True, text=True, timeout=120, cwd=str(_REPO),
         env=child,
     )

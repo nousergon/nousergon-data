@@ -31,7 +31,7 @@ whose `Resource` is (or is a `.waitForTaskToken`/`.sync`-suffixed variant of)
 normalized to a bare function name before the existence check:
   * a bare name                      (`alpha-engine-scheduled-groom-dispatcher`)
   * a full ARN
-    (`arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-ssm-liveness-poller`)
+    (`arn:aws:lambda:us-east-1:<account-id>:function:alpha-engine-ssm-liveness-poller`)
   * a name with a version/alias qualifier (`alpha-engine-predictor-inference:live`)
 
 Drift cases (all exit non-zero):
