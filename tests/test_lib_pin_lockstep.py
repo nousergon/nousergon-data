@@ -117,7 +117,6 @@ class _Exemption:
 # (lockstep clusters that cannot track root independently) remain.
 #
 # A floor is not an exemption: root >= floor already satisfies it.
-# scheduled-groom-dispatcher: see test_groom_dispatcher_is_not_exempted
 _LAMBDA_PIN_EXEMPTIONS: dict[str, _Exemption] = {
     # EMPTY, and that is the target state (alpha-engine-config-I5751).
     #
@@ -277,55 +276,8 @@ def test_lambda_pins_match_or_are_explicitly_exempted():
             )
 
 
-# --------------------------------------------------------------------------- #
-# Tier→model conformance floor (groom-sweep-policy §2.3 / §5).
-#
-# The groom dispatcher's launch decisions come from the *pinned lib*, not from
-# the Lambda's own code — `nousergon_lib.groom_eligibility.TIER_MODELS` is the
-# single owner of the tier→model assignment. So the policy's tier table is only
-# true in production if the pinned lib is new enough to contain it.
-# --------------------------------------------------------------------------- #
-
-#: First nousergon-lib release where TIER_MODELS["high"] == "deepseek-v4-pro"
-#: (nousergon-lib#252). Below this, live high-tier grooms dispatch claude-sonnet-5,
-#: violating groom-sweep-policy §5 (tier table) and §7 (no Claude for groom traffic).
-_TIER_MODEL_FLOOR = (0, 124, 16)
-
-
 def _version_tuple(pin: str) -> tuple[int, int, int]:
     return tuple(int(part) for part in pin.lstrip("v").split("."))
-
-
-def test_groom_dispatcher_pin_can_express_the_policy_tier_table():
-    """The dispatcher must bundle a lib new enough to know high == deepseek-v4-pro.
-
-    This is the check groom-sweep-policy §2.3 demands for the §5 tier table: it
-    fails if the pin regresses below the release that carries the assignment,
-    however that regression happens (manual edit, revived exemption, bad merge).
-    """
-    pin = _read_pin(
-        "infrastructure/lambdas/scheduled-groom-dispatcher/requirements.txt",
-        _LAMBDA_PIN_RE,
-    )
-    assert _version_tuple(pin) >= _TIER_MODEL_FLOOR, (
-        f"scheduled-groom-dispatcher pins nousergon-lib {pin}, which predates "
-        f"TIER_MODELS['high'] = 'deepseek-v4-pro'. Live complexity:high grooms "
-        f"would dispatch claude-sonnet-5, violating groom-sweep-policy §5 and §7."
-    )
-
-
-def test_groom_dispatcher_is_not_exempted_from_the_root_pin():
-    """Regression guard for the removed exemption.
-
-    Re-adding `scheduled-groom-dispatcher` to `_LAMBDA_PIN_EXEMPTIONS` would
-    reinstate equality-pinning and let the lib go stale silently again. If it ever
-    genuinely needs a CEILING (a real incompatibility with root, not a floor),
-    that is a deliberate change that must also update this test and say why.
-    """
-    assert "scheduled-groom-dispatcher" not in _LAMBDA_PIN_EXEMPTIONS, (
-        "the groom dispatcher must track the root pin — its historical exemption "
-        "reasons were all floors, and equality-pinning them froze the lib"
-    )
 
 
 # --------------------------------------------------------------------------- #

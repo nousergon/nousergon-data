@@ -38,14 +38,6 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SF_PATH = _REPO_ROOT / "infrastructure" / "step_function_groom.json"
-_IAM_PATH = (
-    _REPO_ROOT
-    / "infrastructure"
-    / "lambdas"
-    / "scheduled-groom-dispatcher"
-    / "sf-execution-iam-policy.json"
-)
-
 #: What a relaunch-path Pass state MUST carry forward, post-I4333. These are
 #: exactly the fields the states downstream of it read: LaunchGroomSpot's Payload
 #: merge (schedInput/launchDecision/fod), RelaunchNotifyGate's Choice
@@ -70,41 +62,12 @@ def states() -> dict:
     return doc["MapLaunches"]["ItemProcessor"]["States"]
 
 
-@pytest.fixture(scope="module")
-def iam_policy() -> dict:
-    return json.loads(_IAM_PATH.read_text())
-
-
 def test_completion_marker_task_token_timeout_routes_to_retry(states):
     """config-I4333: when the task token times out, CheckCompletionMarkerTaskToken
     invokes the Lambda and routes to CheckRetryBudget for the relaunch decision."""
     st = states["CheckCompletionMarkerTaskToken"]
     assert st["Resource"] == "arn:aws:states:::lambda:invoke"
     assert st["Next"] == "CheckRetryBudget"
-
-
-def test_sf_role_grants_head_object_on_completion_marker(iam_policy):
-    """A HeadObject call is authorized by ``s3:GetObject`` — there is no
-    ``s3:HeadObject`` IAM action (alpha-engine-config-I7571).
-
-    This assertion was INVERTED until 2026-08-17: it required the literal
-    ``s3:HeadObject`` to be present, i.e. it enforced the very defect it was
-    named after. ``put-role-policy`` accepts unknown action strings without
-    error, so the grant is inert at apply time and 403s only at call time —
-    which is exactly why a test, not the AWS API, has to be the thing that
-    catches it.
-    """
-    marker_stmts = [
-        s
-        for s in iam_policy["Statement"]
-        if s.get("Sid") == "CheckGroomRunCompletionMarker"
-    ]
-    assert len(marker_stmts) == 1
-    actions = marker_stmts[0]["Action"]
-    if isinstance(actions, str):
-        actions = [actions]
-    assert "s3:GetObject" in actions
-    assert "s3:HeadObject" not in actions
 
 
 def test_prep_relaunch_carries_the_fields_its_successors_read(states):
@@ -378,89 +341,6 @@ def test_lane_death_catch_precedes_the_catch_all():
 
 # ── §2.1: ONE authoritative runtime bound for a lane ─────────────────────────
 
-
-def _dispatcher_max_runtime() -> int:
-    import re
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "infrastructure" / "lambdas"
-           / "scheduled-groom-dispatcher" / "index.py").read_text()
-    m = re.search(r'GROOM_MAX_RUNTIME_SECONDS",\s*"(\d+)"', src)
-    assert m, "could not read MAX_RUNTIME_SECONDS from the dispatcher"
-    return int(m.group(1))
-
-
-def test_runtime_bound_is_single_and_authoritative():
-    """The box must never outlive the lane the SF is waiting on.
-
-    groom-sweep-policy §2.1: "where two mechanisms bound the same thing, the
-    TIGHTER one is the real budget regardless of intent."
-
-    Measured 2026-07-30 — three copies that did not agree:
-
-        SF LaunchGroomSpot TimeoutSeconds   10800s (180 min)  <- real budget
-        dispatcher MAX_RUNTIME_SECONDS      21600s (360 min)
-        bootstrap watchdog default          21600s (360 min)
-
-    The failure is not cosmetic. The SF abandons the lane at 180 min and fires
-    a relaunch while the ORIGINAL box works on for another three hours; the
-    relaunch's concurrent-tier guard then refuses because that box is alive —
-    the alpha-engine-config-I4987 no-op relaunch, manufactured on a timer. The
-    reconciler was mis-armed identically: deadline_utc was now + 360 min, so a
-    lane the SF had already given up on stayed 'not overdue' for three hours.
-    """
-    # 2026-08-03: this test reads the DISPATCHER constant, which is the SSM
-    # command timeout — NOT the box's own watchdog, which lives in
-    # alpha-engine-config and is invisible from here. That blind spot let the
-    # same class recur in the opposite direction: Brian's 3.5h ruling moved the
-    # bootstrap watchdog to 12600 while this constant and the lane sat at
-    # 10800, so both would have abandoned a lane at 3h while the box worked to
-    # 3.5h — and this assertion still passed, because the layer that changed
-    # was not one it can see.
-    #
-    # The cross-repo half is asserted from the other side by
-    # alpha-engine-config scripts/test_groom_run_telemetry.py
-    # (test_budget_layers_nest_in_the_right_order). Neither repo can check the
-    # whole ladder alone; both halves are named so a reader knows to look.
-    lane_timeout = _lane_state()["TimeoutSeconds"]
-    box_bound = _dispatcher_max_runtime()
-    assert box_bound <= lane_timeout, (
-        f"the box may run {box_bound}s but the SF abandons the lane at "
-        f"{lane_timeout}s — every timeout leaves an orphan box that blocks its "
-        "own relaunch"
-    )
-
-
-def test_the_runtime_bound_reaches_the_box():
-    """A constant the box never receives is not a bound.
-
-    groom_spot_bootstrap.sh reads `${MAX_RUNTIME_SECONDS:-<default>}`. If the
-    dispatcher does not export it, the box silently uses its own default and
-    the value tested above governs nothing on the machine it is about.
-    """
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "infrastructure" / "lambdas"
-           / "scheduled-groom-dispatcher" / "index.py").read_text()
-    assert "export MAX_RUNTIME_SECONDS=" in src, (
-        "the dispatcher never exports MAX_RUNTIME_SECONDS, so the box falls "
-        "back to its own default and the two can diverge freely"
-    )
-    assert "{runtime_bound_export}" in src, (
-        "the export is built but never interpolated into the bootstrap command"
-    )
-
-
-# ── The completion check actually gates the relaunch (I5914) ──────────────────
-#
-# CheckCompletionMarkerTaskToken has existed since config#1645 writing
-# $.markerResult that NOTHING read: CheckRetryBudget branched on retry_count vs
-# max_retries alone. The state's NAME asserted a guard the state machine did not
-# have, and the invocation it made was the expensive decide_only backlog
-# enumeration whose output was then discarded.
-#
-# That was inert only while the ladder was unreachable for reclaimed lanes (the
-# I5919 catch gap). Inverting the catch default made the ladder live for every
-# reclaim, which turns "relaunch without checking completion" into "re-run a
-# lane that already drained its queue".
 
 def test_retry_budget_checks_completion_before_spending_a_retry(states):
     """The completion branch must exist AND be evaluated first.

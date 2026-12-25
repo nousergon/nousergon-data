@@ -46,6 +46,9 @@ LAMBDA_BACKED_PLAYBOOKS = sorted(
     name
     for name, spec in REGISTRY["playbooks"].items()
     if spec.get("trigger_type", "lambda_dispatch") != "github_actions_cron"
+    # A disabled playbook's executor may already be deleted from this repo;
+    # the router declines it, so there is no executor source to pin.
+    and spec["enabled"]
 )
 GHA_CRON_PLAYBOOKS = sorted(
     name
@@ -80,7 +83,7 @@ def test_executor_function_matches_dir_convention(name):
 
 @pytest.mark.parametrize(
     "name",
-    sorted(k for k, v in REGISTRY["playbooks"].items() if v.get("routed")),
+    sorted(k for k, v in REGISTRY["playbooks"].items() if v.get("routed") and v["enabled"]),
 )
 def test_benign_reasons_exist_in_executor_source(name):
     spec = REGISTRY["playbooks"][name]
@@ -172,84 +175,19 @@ def test_liveness_probe_bundles_this_registry():
     assert "overseer/playbooks.yaml" in deploy
 
 
-def _sibling_dispatcher_pipeline_names() -> set[str]:
-    """SF names in saturday-sf-watch-dispatcher's PIPELINES dict — the SSoT the
-    sf-watch liveness pipeline list must mirror. (Was pinned inside the sf-watch
-    probe's own test before I2831 moved the list into this registry.)"""
-    text = (LAMBDAS_DIR / "saturday-sf-watch-dispatcher" / "index.py").read_text()
-    start = text.index("PIPELINES: dict")
-    end = text.index("\n}\n", start)
-    block = text[start:end]
-    # Only keys at the dict's own 4-space indent are pipeline names.
-    return set(re.findall(r'^ {4}"([\w.-]+)":\s*\{', block, re.M))
-
-
-def test_sf_watch_liveness_pipelines_lockstep_with_dispatcher():
-    """REGRESSION GUARD (moved from sf-watch-reclaim-sweep-handler's own test): the
-    sf-watch playbook's liveness pipeline list (the eventbridge_rule
+def test_sf_watch_liveness_lists_agree():
+    """The sf-watch playbook's liveness pipeline list (the eventbridge_rule
     ``expect_state_machines`` + ``state_machines_exist`` list — ONE YAML anchor)
-    must exactly match saturday-sf-watch-dispatcher's PIPELINES registry. Drift
-    would silently check a stale pipeline set — the exact class the probe exists
-    to catch."""
+    and the sf_watch_invocation_success check's pipelines must name the same
+    state machines. Their former external source of truth,
+    saturday-sf-watch-dispatcher's PIPELINES, was deleted with that disabled
+    dispatcher (data-collector move, row 18)."""
     checks = REGISTRY["playbooks"]["sf-watch"]["liveness"]["checks"]
     ebr = next(c for c in checks if c["type"] == "eventbridge_rule")
     sme = next(c for c in checks if c["type"] == "state_machines_exist")
-    # The anchor: the two lists are literally the same object after YAML load.
-    assert ebr["expect_state_machines"] == sme["state_machines"]
-    registry_pipes = set(ebr["expect_state_machines"])
-    sibling = _sibling_dispatcher_pipeline_names()
-    assert registry_pipes == sibling, (
-        "sf-watch liveness pipeline list drifted from saturday-sf-watch-dispatcher's "
-        f"PIPELINES — only-registry: {sorted(registry_pipes - sibling)}, "
-        f"only-dispatcher: {sorted(sibling - registry_pipes)}"
-    )
-
-
-# ── sf_watch_invocation_success lockstep (alpha-engine-config-I2901) ─────────
-
-
-def _sibling_dispatcher_watch_prefixes() -> dict[str, str]:
-    """{state_machine_name: watch_prefix} parsed from saturday-sf-watch-
-    dispatcher's PIPELINES dict — the SSoT the sf_watch_invocation_success
-    check's ``pipelines`` (state_machine + watch_prefix pairs) must mirror.
-    Scopes the ``watch_prefix`` search to each pipeline's OWN segment (bounded
-    by the next top-level key, or end-of-dict) so a nested sub-dict (e.g. the
-    weekday pipeline's ``fast_path`` block) can never be mistaken for a
-    sibling's fields."""
-    text = (LAMBDAS_DIR / "saturday-sf-watch-dispatcher" / "index.py").read_text()
-    start = text.index("PIPELINES: dict")
-    end = text.index("\n}\n", start)
-    block = text[start:end]
-    matches = list(re.finditer(r'^ {4}"([\w.-]+)":\s*\{', block, re.M))
-    prefixes: dict[str, str] = {}
-    for i, m in enumerate(matches):
-        seg_end = matches[i + 1].start() if i + 1 < len(matches) else len(block)
-        segment = block[m.end():seg_end]
-        wp = re.search(r'"watch_prefix":\s*"([^"]+)"', segment)
-        if wp:
-            prefixes[m.group(1)] = wp.group(1)
-    return prefixes
-
-
-def test_sf_watch_invocation_success_pipelines_lockstep_with_dispatcher():
-    """REGRESSION GUARD (alpha-engine-config-I2901): the sf_watch_invocation_
-    success check's per-pipeline ``watch_prefix`` must exactly match
-    saturday-sf-watch-dispatcher's PIPELINES mapping — a drifted prefix would
-    make the check read the WRONG S3 key and either false-alarm or (worse)
-    silently never find the real watch-log, defeating the whole check."""
-    checks = REGISTRY["playbooks"]["sf-watch"]["liveness"]["checks"]
     inv = next(c for c in checks if c["type"] == "sf_watch_invocation_success")
-    registry_map = {p["state_machine"]: p["watch_prefix"] for p in inv["pipelines"]}
-    sibling_map = _sibling_dispatcher_watch_prefixes()
-    assert registry_map == sibling_map, (
-        "sf_watch_invocation_success pipelines drifted from saturday-sf-watch-"
-        f"dispatcher's PIPELINES watch_prefix mapping — registry: {registry_map}, "
-        f"dispatcher: {sibling_map}"
-    )
-    # Must cover exactly the same pipeline set as the eventbridge_rule/
-    # state_machines_exist anchor — no silent partial coverage of the 3 SFs.
-    ebr = next(c for c in checks if c["type"] == "eventbridge_rule")
-    assert set(registry_map) == set(ebr["expect_state_machines"])
+    assert ebr["expect_state_machines"] == sme["state_machines"]
+    assert {p["state_machine"] for p in inv["pipelines"]} == set(ebr["expect_state_machines"])
 
 
 # ── scheduler_schedule_exists coverage (alpha-engine-config-I2906) ───────────
@@ -466,7 +404,7 @@ def test_registry_model_passes_its_executor_validator():
     """
     checked = 0
     for name, spec in REGISTRY["playbooks"].items():
-        if not spec.get("routed") or not spec.get("model"):
+        if not spec.get("routed") or not spec.get("model") or not spec["enabled"]:
             continue
         exec_dir = spec.get("executor_lambda_dir")
         assert exec_dir, f"routed playbook {name!r} has no executor_lambda_dir"
@@ -480,7 +418,7 @@ def test_registry_model_passes_its_executor_validator():
             f"never launches"
         )
         checked += 1
-    assert checked >= 3, f"expected >=3 routed playbooks with models, checked {checked}"
+    assert checked >= 2, f"expected >=2 enabled routed playbooks with models, checked {checked}"
 
 
 # Fleet ROUTING-TIER suffixes. These are LiteLLM/registry group aliases

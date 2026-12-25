@@ -105,7 +105,11 @@ print('index.py syntax OK')
 # wall and patched its own copy in place rather than the shared helper,
 # which is what left the other three exposed.
 source "${SCRIPT_DIR}/../_shared/run_handler_tests.sh"
-run_handler_tests "${SCRIPT_DIR}"
+# index.py imports krepis.spot_bootstrap at module scope, and the tests stub
+# boto3 and nousergon_lib but not krepis, so the preflight installs krepis
+# from this Lambda's own pin (as alert-drain-dispatcher does).
+KREPIS_REQ=$(requirement_pin "${SCRIPT_DIR}/requirements.txt" krepis)
+run_handler_tests "${SCRIPT_DIR}" "${KREPIS_REQ}"
 
 # ----- 1. Package: pip install deps + zip handler ---------------------------
 

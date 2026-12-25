@@ -23,22 +23,14 @@ per-handler success assertion (e.g. the `grep -q '"fired": *true'` check in
 such check, since a crashed handler can also fail a semantic check for the
 wrong reason.
 
-Two scripts' `--smoke` paths do not do a direct, synchronous `aws lambda
-invoke` and so cannot call `assert_no_function_error` in the standard shape:
+One script's `--smoke` path does not do a direct, synchronous `aws lambda
+invoke`: `changelog-incident-mirror`'s real-world smoke path publishes via SNS
+(async, no invoke response). It keeps that real path AND adds one direct
+invoke (mirroring the synthetic-SNS-envelope technique already used by
+`backstop-telegram-notifier` / `overseer-backstop-responder`) purely so
+`assert_no_function_error` has a response to check.
 
-  * `scheduled-groom-dispatcher` dispatches via `aws stepfunctions
-    start-execution` (the SF's first state invokes the groom Lambda,
-    config#1472) — its crash check is `assert_sf_lambda_task_not_failed`,
-    a bounded poll for that state failing, defined in the same shared file.
-  * `changelog-incident-mirror`'s real-world smoke path publishes via SNS
-    (async, no invoke response) — it keeps that real path AND adds one
-    direct invoke (mirroring the synthetic-SNS-envelope technique already
-    used by `backstop-telegram-notifier` / `overseer-backstop-responder`)
-    purely so `assert_no_function_error` has a response to check.
-
-Both still source `_shared/smoke.sh` and call one of its two assertions, so
-this guard covers all 31 with one rule: source the helper, call an
-assertion from it.
+Every script sources `_shared/smoke.sh` and calls its assertion.
 """
 
 from __future__ import annotations
@@ -58,7 +50,7 @@ DEPLOY_SCRIPTS = sorted(REPO.glob("infrastructure/lambdas/*/deploy.sh"))
 # --smoke mentioned only in a usage/help comment does not count.
 _SMOKE_FLAG = re.compile(r'--smoke\)|"--smoke"')
 
-_ASSERT_CALLS = ("assert_no_function_error", "assert_sf_lambda_task_not_failed")
+_ASSERT_CALLS = ("assert_no_function_error",)
 
 # Scripts whose --smoke path recognizes the flag but is exempt from calling
 # the shared assertion. This set may ONLY SHRINK (mirrors
@@ -75,7 +67,7 @@ def _smoke_scripts() -> "list[Path]":
 
 def test_there_are_smoke_scripts_to_check():
     """A guard that silently matches nothing is not a guard."""
-    assert len(_smoke_scripts()) >= 30
+    assert len(_smoke_scripts()) >= 25
 
 
 @pytest.mark.parametrize("script", _smoke_scripts(), ids=lambda p: p.parent.name)
