@@ -17,8 +17,8 @@
 # (2026-07-29). requirements.txt pins numpy>=2.4.6, which needs Python 3.11+, so
 # that venv cannot be repaired by installing wheels into it — and rebuilding it
 # would change the interpreter daily-news runs on. A dedicated venv is the fix
-# with no blast radius: `python3.12 -m venv .venv-intraday` +
-# `pip install -r requirements.txt`, created by the installer.
+# with no blast radius: `python3.12 -m venv .venv-intraday`, filled with the
+# `box` extra by infrastructure/sync-box-venv.sh.
 #
 # DEPENDENCIES move with the code (nousergon/strategy#255). The checkout is
 # advanced by the box's puller on every merge; this venv used to be installed by

@@ -41,6 +41,14 @@ STAMP="${VENV_DIR}/.box-extra.sha256"
 
 log() { echo "sync-box-venv: venv=${VENV_DIR} $*"; }
 
+# One converger per venv. The installer runs on merge while the timer ticks every
+# five minutes, and a merge that changes the extra is exactly when both see a new
+# hash; two pip runs in one venv can leave a package half written. Everything
+# below, the stamp read included, runs under this lock. The unit's
+# TimeoutStartSec bounds the wait.
+exec 9>"${VENV_DIR}.lock"
+flock 9
+
 # requirements.txt pins numpy>=2.4.6 (Python 3.11+), and the box's default
 # python3 is 3.9: a venv on an older interpreter cannot be repaired by wheels.
 if [ ! -x "$PY" ] || ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then

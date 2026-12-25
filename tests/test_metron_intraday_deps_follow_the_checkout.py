@@ -125,3 +125,27 @@ def test_a_venv_that_cannot_import_the_job_stops_the_tick_and_retries(box):
     retried = _sync(box, "json")
     assert retried.returncode == 0, retried.stderr
     assert _pip_runs(box) == 2
+
+
+def test_a_second_converger_waits_instead_of_running_pip_alongside(box):
+    """The merge-time installer and the five-minute tick can converge the same
+    venv at once. The second must wait for the first, stamp read included, so two
+    pip runs never write one venv together."""
+    import fcntl
+
+    assert _sync(box, "json").returncode == 0
+    with open(f"{box['venv']}.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "TELEGRAM_"))}
+        waiting = subprocess.Popen(
+            ["bash", str(box["repo"] / "infrastructure" / HELPER.name), str(box["venv"]), "json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        try:
+            waiting.wait(timeout=2)
+            raise AssertionError("the helper ran while another converger held the lock")
+        except subprocess.TimeoutExpired:
+            pass
+    out, err = waiting.communicate(timeout=30)
+    assert waiting.returncode == 0, err
+    assert "outcome=current" in out
