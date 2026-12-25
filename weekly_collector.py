@@ -228,7 +228,8 @@ _DEGRADED_DEFECT_REGISTRY: dict[str, dict[str, str]] = {
             "the next EOD run's data_spine_window verdict is ok: each of the last "
             "D20_SPINE_WINDOW_SESSIONS market_data/eod_closes/{session}.json documents "
             "is published, non-empty and dated to its session, and every undeclared "
-            "symbol's bar is within D20_MAX_BAR_LAG_SESSIONS of the run's session"
+            "symbol's bar is within its lag class limit (D20_MAX_BAR_LAG_SESSIONS, or "
+            "D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS for a mutual fund) of the run's session"
         ),
     },
     "historical_constituents": {

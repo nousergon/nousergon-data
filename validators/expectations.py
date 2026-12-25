@@ -74,7 +74,7 @@ import logging
 import pathlib
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 from botocore.exceptions import ClientError
@@ -825,6 +825,7 @@ def check_spine_window(
     denominator_symbols: Any,
     max_bar_lag_sessions: int,
     bar_lag: Any,
+    max_bar_lag_for: Callable[[str], int] | None = None,
     exclusions: Mapping[str, Mapping[str, str]] | None = None,
     suffix_map: Mapping[str, str] | None = None,
     class_rules: Sequence[Mapping[str, Any]] | None = None,
@@ -843,7 +844,9 @@ def check_spine_window(
       ``session`` (``bar_lag(bar_date, session) -> int``). A symbol published
       with an older bar is NOT covered for this session and is named with its
       lag; exclusions, suffix map and class rules apply exactly as in
-      ``check_cardinality``.
+      ``check_cardinality``. ``max_bar_lag_for(symbol) -> int``, when given,
+      is the symbol's own lag class limit (a mutual fund whose NAV lands a
+      session late); ``None`` applies ``max_bar_lag_sessions`` to every symbol.
 
     Earlier sessions are graded on the session axis only: the universe is read
     once, today, and grading last week's spine against today's holdings would
@@ -884,10 +887,12 @@ def check_spine_window(
                 lag = int(bar_lag(str(bar), session)) if bar else None
             except (TypeError, ValueError):
                 lag = None
-            if lag is not None and lag <= max_bar_lag_sessions:
+            limit = max_bar_lag_for(f"{symbol}") if max_bar_lag_for else max_bar_lag_sessions
+            if lag is not None and lag <= limit:
                 fresh.append(str(symbol))
             else:
-                stale.append(f"{symbol}@{bar} (lag {lag if lag is not None else 'unreadable'})")
+                class_limit = f", class limit {limit}" if limit != max_bar_lag_sessions else ""
+                stale.append(f"{symbol}@{bar} (lag {lag if lag is not None else 'unreadable'}{class_limit})")
 
     symbols = check_cardinality(
         unit_id=unit_id,
@@ -915,7 +920,8 @@ def check_spine_window(
     if stale:
         detail += (
             f"; {len(stale)} symbol(s) on {session} with a bar older than "
-            f"{max_bar_lag_sessions} session(s), not counted covered: {', '.join(stale)}"
+            f"{max_bar_lag_sessions} session(s) or its named class limit, not counted covered: "
+            f"{', '.join(stale)}"
         )
     detail += f". Symbol axis on {session}: {symbols.detail}"
 
