@@ -277,3 +277,63 @@ def test_a_carried_forward_hole_beside_a_restated_split_is_stable_across_refresh
         assert row["Close"] == pytest.approx(first["Close"])
         assert row["Volume"] == first["Volume"]
 
+
+
+# ── The filler refuses to guess a near-1 factor's effect on volume ──────────
+
+
+@pytest.mark.parametrize(
+    ("k", "ratios", "expected"),
+    [
+        (1.05, [1 / 1.05], 1 / 1.05),  # CBSH: stock dividend, measured on the neighbour
+        (1.02, [1 / 1.02], 1 / 1.02),  # a 2% stock dividend still resolves
+        (0.99, [1.0], 1.0),  # cash dividend: volume kept
+        (0.5, [float("nan")], 2.0),  # a 2:1 split needs no volume evidence
+        (1.003, [float("nan")], 1.0),  # immaterial factor
+    ],
+)
+def test_volume_scale_resolves_only_clear_evidence(k: float, ratios: list[float], expected: float):
+    from collectors.price_cache_holes import _volume_scale  # pyright: ignore[reportPrivateUsage]
+
+    assert _volume_scale(k, ratios) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "ratios",
+    [
+        [float("nan")],  # neighbour volume missing or unreadable
+        [0.0],  # zero volume
+        [],  # no Volume column at all
+        [0.981],  # 1/k plus a 3% vendor revision: near neither answer
+        [1.0, 1 / 1.05],  # the two neighbours disagree
+    ],
+)
+def test_near_one_factor_with_ambiguous_volume_evidence_is_refused(ratios: list[float]):
+    """Falling back to "keep volume" for a near-1 factor is the B1 compounding."""
+    from collectors.price_cache_holes import _volume_scale  # pyright: ignore[reportPrivateUsage]
+
+    assert _volume_scale(1.05, ratios) is None
+
+
+def test_a_refused_volume_fills_price_only_and_reports_ticker_date_and_k(caplog):
+    """The session is still filled (dropping it trips the universe row-loss
+    guard) with the right price and no volume, and the run says so at ERROR."""
+    from collectors.price_cache_holes import SessionHoleFiller
+
+    vendor_full = _vendor_frame(adjusted=False)
+    vendor = vendor_full.drop(pd.Timestamp("2026-11-30"))
+    stored = _restater(STOCK_DIVIDEND).restate("CBSH", vendor_full)
+    stored["Volume"] = stored["Volume"].astype("float64")
+    stored.loc["2026-11-27", "Volume"] = float("nan")  # the hole's own-side neighbour has no volume
+    filler = SessionHoleFiller(
+        _CarryS3(stored), "b", window_start=date(2026, 11, 24), expected_last=date(2026, 12, 3),
+        cache_keys=lambda t: ["cache/CBSH.parquet"],
+    )
+    filled = filler.fill("CBSH", vendor.copy())
+    row = filled.loc["2026-11-30"]
+    assert row["Close"] == pytest.approx(53.73)  # back on the vendor's basis
+    assert pd.isna(row["Volume"])
+    with caplog.at_level(logging.ERROR):
+        summary = filler.report()
+    assert summary["volume_refused"] == 1
+    assert "CBSH" in caplog.text and "2026-11-30" in caplog.text and "1.05" in caplog.text

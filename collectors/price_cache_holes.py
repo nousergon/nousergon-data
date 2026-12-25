@@ -83,31 +83,57 @@ HOLE_FILL_FACTOR_AGREEMENT = 1e-3
 #: say which kind of change the factor is (see :func:`_volume_scale`).
 _SPLIT_SCALE_THRESHOLD = 0.2
 
-#: Max relative distance of the neighbours' measured volume ratio from 1 (no
-#: share-count change: a cash dividend, or the same basis) or from ``1/k`` (a
-#: split or stock dividend, which moves volume inversely to price). Volume is
-#: not dividend-adjusted, so on the same bars the ratio is exact up to feed noise.
-VOLUME_BASIS_AGREEMENT = 0.02
+#: Below this distance from 1, a basis factor's effect on volume is immaterial
+#: (smaller than any stock dividend and than two volume feeds' own disagreement),
+#: so volume is carried unchanged without asking the neighbours.
+_VOLUME_IMMATERIAL = 0.005
 
 
-def _volume_scale(k: float, volume_ratios: "list[float]") -> float:
-    """Factor to multiply a source bar's volume by to put it on the fetch's basis.
+def _volume_scale(k: float, volume_ratios: "list[float]") -> "float | None":
+    """Factor to multiply a source bar's volume by to put it on the fetch's
+    basis, or None when the evidence cannot say.
 
     The kind of change behind the price factor ``k`` decides it, not its size: a
     split or stock dividend divides volume by ``k``, a cash dividend leaves it.
-    The neighbours' own ``fetched.Volume / source.Volume`` tells the two apart.
-    A 5% stock dividend restated into the cache (``collectors.price_cache_splits``)
-    is the case a size rule missed: kept unchanged and then restated again on
-    every refresh, the carried-forward volume grew 5% a run (CBSH 2026-11-30).
-    When the volumes settle nothing (no volume, or a ratio near neither answer),
-    the size rule decides, as before.
+    Volume is never dividend-adjusted, so each neighbour's own
+    ``fetched.Volume / source.Volume`` tells the two apart: it is 1 for a cash
+    dividend (or the same basis) and ``1/k`` for a share-count change. An answer
+    is taken only when every usable ratio is clearly nearer it, in log distance
+    less than half the distance to the other answer and inside the gap between
+    them. A 5% stock dividend restated into the cache
+    (``collectors.price_cache_splits``) is the case a size rule missed: kept
+    unchanged and then restated again on every refresh, the carried-forward
+    volume grew 5% a run (CBSH 2026-11-30).
+
+    When the ratios settle nothing (none usable, mixed, or near neither), a
+    factor more than 20% from 1 can only be a split, so volume is divided by
+    ``k``. A nearer factor returns None: guessing is how the CBSH volume grew.
     """
-    finite = [r for r in volume_ratios if math.isfinite(r) and r > 0]
-    if finite and all(abs(r - 1.0) <= VOLUME_BASIS_AGREEMENT for r in finite):
+    if k <= 0 or not math.isfinite(k):
+        return None
+    if abs(k - 1.0) < _VOLUME_IMMATERIAL:
         return 1.0
-    if finite and all(abs(r * k - 1.0) <= VOLUME_BASIS_AGREEMENT for r in finite):
+    gap = abs(math.log(k))
+    picks: set[str] = set()
+    for r in volume_ratios:
+        if not (math.isfinite(r) and r > 0):
+            picks.add("unusable")
+            continue
+        to_one = abs(math.log(r))
+        to_split = abs(math.log(r * k))
+        if to_one < 0.5 * to_split and to_one < gap:
+            picks.add("keep")
+        elif to_split < 0.5 * to_one and to_split < gap:
+            picks.add("split")
+        else:
+            picks.add("unclear")
+    if picks == {"keep"}:
+        return 1.0
+    if picks == {"split"}:
         return 1.0 / k
-    return 1.0 / k if abs(k - 1.0) > _SPLIT_SCALE_THRESHOLD else 1.0
+    if abs(k - 1.0) > _SPLIT_SCALE_THRESHOLD:
+        return 1.0 / k
+    return None
 
 #: An unfilled hole this many NYSE sessions old or newer pages at ERROR: the
 #: D19 staging file for it should still exist (``staging/`` expires after 7
@@ -209,6 +235,9 @@ class SessionHoleFiller:
         self._scans: "dict[date, frozenset[tuple[str, date]] | None]" = {}
         self.filled: dict[str, dict[date, str]] = {}
         self.unfilled: dict[str, dict[date, str]] = {}
+        # {ticker: {session: k}}: filled with price only, volume left empty.
+        self.volume_refused: dict[str, dict[date, float]] = {}
+        self._volume_refused_k: "float | None" = None
 
     # ── detection ────────────────────────────────────────────────────────
     def holes(self, index: pd.Index) -> list[date]:
@@ -415,6 +444,7 @@ class SessionHoleFiller:
             return None, "source has no bar for the session"
         before = fetched.index[fetched.index < h]
         after = fetched.index[fetched.index > h]
+        self._volume_refused_k = None
         factors: list[float] = []
         volume_ratios: list[float] = []
         neighbours: list[date] = []
@@ -457,6 +487,13 @@ class SessionHoleFiller:
             elif col == "Volume":
                 vol = bar.get("Volume", float("nan"))
                 if pd.isna(vol):
+                    row[col] = float("nan")
+                elif v_scale is None:
+                    # The neighbours cannot say whether k moved the share count.
+                    # Fill the price (dropping the session would trip the
+                    # universe row-loss guard) and publish no volume rather than
+                    # one off by k; report() names it at ERROR.
+                    self._volume_refused_k = k
                     row[col] = float("nan")
                 else:
                     vol = float(vol) * v_scale
@@ -515,6 +552,8 @@ class SessionHoleFiller:
                 else:
                     rows[pd.Timestamp(h)] = row
                     self.filled.setdefault(ticker, {})[h] = name
+                    if self._volume_refused_k is not None:
+                        self.volume_refused.setdefault(ticker, {})[h] = self._volume_refused_k
             pending = still
 
         if pending:
@@ -535,6 +574,7 @@ class SessionHoleFiller:
         """
         self.filled.pop(ticker, None)
         self.unfilled.pop(ticker, None)
+        self.volume_refused.pop(ticker, None)
 
     # ── recording ────────────────────────────────────────────────────────
     def report(self, log: logging.Logger = logger) -> dict:
@@ -567,4 +607,19 @@ class SessionHoleFiller:
                 "" if recent else " [all older than the D19 staging retention: long-standing gaps]",
             )
             summary["unfilled_by_session"] = dict(by_session)
+        if self.volume_refused:
+            refused = {
+                t: {h.isoformat(): round(k, 6) for h, k in m.items()}
+                for t, m in sorted(self.volume_refused.items())
+            }
+            log.error(
+                "price_cache hole fill: %d filled bar(s) across %d ticker(s) were published "
+                "with NO volume, because the neighbours' volumes could not say whether the "
+                "basis factor k is a share-count change (split or stock dividend) or a cash "
+                "dividend; guessing compounds the volume on every refresh. {ticker: "
+                "{session: k}}: %s — see collectors/price_cache_holes.py::_volume_scale",
+                sum(len(m) for m in refused.values()), len(refused),
+                dict(list(refused.items())[:_SAMPLE]),
+            )
+            summary["volume_refused"] = sum(len(m) for m in refused.values())
         return summary
