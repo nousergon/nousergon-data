@@ -64,6 +64,7 @@ sys.path.insert(0, str(_REPO_ROOT))
 
 from infrastructure.sf_definitions import (  # noqa: E402
     CODIFIED_FUNCTION_TIMEOUTS_SEC,
+    all_lambda_invoke_states,
     DEFINITION_FILES as _DEFS,
     LAMBDA_SERVICE_MAX_SEC as _LAMBDA_SERVICE_MAX_SEC,
     lambda_invoke_states as _shared_lambda_invoke_states,
@@ -630,3 +631,15 @@ def test_the_ssm_scan_is_not_empty(definition: str) -> None:
     """
     found = list(_ssm_send_command_states(_states(definition)))
     assert found, f"{definition}: no ssm:sendCommand states found — the walk is broken"
+
+
+def test_every_codified_function_timeout_is_invoked_by_a_codified_state() -> None:
+    """A row no state invokes turns the daily SF-ARN Drift Check red.
+
+    The live checker (``check-lambda-timeout-drift.py``) reports it as
+    ``[codified-but-uninvoked]``, but only after merge. Deleting a definition
+    (the groom state machine, nousergon-data#2671) without its timeout row made
+    main's drift check red on 2026-12-26; this catches it on the PR.
+    """
+    invoked = {s.normalized_name for s in all_lambda_invoke_states()}
+    assert set(CODIFIED_FUNCTION_TIMEOUTS_SEC) - invoked == set()
