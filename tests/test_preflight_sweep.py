@@ -85,7 +85,7 @@ def _stage(name: Any="DataPhase1") -> Any:
         classification="sweepable",
         box_dir="alpha-engine-data",
         repo="nousergon/nousergon-data",
-        launcher="infrastructure/spot_data_phase1.sh",
+        launcher="infrastructure/spot_data_weekly.sh",
         commands=["echo hi"],
     )
 
@@ -131,7 +131,7 @@ def test_a_stage_teardown_trap_is_suppressed_not_run() -> None:
 def test_ordinary_commands_are_not_mistaken_for_teardown() -> None:
     for line in (
         "cd /home/ec2-user/alpha-engine-data",
-        "bash infrastructure/spot_data_phase1.sh --preflight-only",
+        "bash infrastructure/spot_data_weekly.sh --preflight-only",
         "python -m foo --halt-on-error --no-shutdown-hook",
     ):
         assert not ps._is_box_teardown(line), line

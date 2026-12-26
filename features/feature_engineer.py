@@ -71,14 +71,21 @@ _BASELINE_FEATURE_CFG: dict = {
 def _load_feature_cfg_overrides() -> dict:
     """Per-key FEATURE_CFG overrides from the experiment package.
 
-    Search mirrors weekly_collector.load_config + the package layer:
-    experiments/$ALPHA_ENGINE_EXPERIMENT_ID/data/config.yaml first, legacy
-    alpha-engine-config/data/config.yaml next, repo-local config.yaml last.
-    A MISSING file falls through (baseline applies); a present-but-corrupt
-    file or an unknown key RAISES — a typo'd override silently reverting a
-    window to baseline would be an invisible behavior change (no-silent-
-    fails: the failure surfaces at import, caught by SF preflight/CI).
+    Search mirrors weekly_collector.load_config (nousergon-lib's
+    resolve_experiment_config): under the config root,
+    experiments/$ALPHA_ENGINE_EXPERIMENT_ID/data/config.yaml first, then
+    data/config.yaml, then the repo-local config.yaml. The config root is
+    $NOUSERGON_CONFIG_ROOT when set (the data-spot box sets it), else the
+    resolver's default clone locations.
+    A MISSING file falls through (baseline applies) only when
+    NOUSERGON_CONFIG_ROOT is unset (CI, a laptop). When it is set, the run
+    declared where its config is, so a miss RAISES instead of silently running
+    on the baseline. A present-but-corrupt file or an unknown key RAISES — a
+    typo'd override silently reverting a window to baseline would be an
+    invisible behavior change (no-silent-fails: the failure surfaces at
+    import, caught by SF preflight/CI).
     """
+    import os
     from pathlib import Path
 
     import yaml
@@ -109,6 +116,10 @@ def _load_feature_cfg_overrides() -> dict:
                 f"match any baseline FEATURE_CFG key — typo or removed param."
             )
         return overrides
+    if os.environ.get("NOUSERGON_CONFIG_ROOT", "").strip():
+        raise FileNotFoundError(
+            f"NOUSERGON_CONFIG_ROOT is set but no data/config.yaml candidate exists: {candidates}"
+        )
     return {}
 
 
@@ -1111,7 +1122,7 @@ def compute_features(
 
     # ── v2.0 features — alternative data signals (O10-O12) ────────────────────
 
-    def _safe_float(val, default: float = 0.0) -> float:
+    def _safe_float(val, default: float = 0.0) -> float:  # noqa: ANN001 — untyped feed JSON values
         """Coerce to float, treating None as the default."""
         return float(val) if val is not None else default
 

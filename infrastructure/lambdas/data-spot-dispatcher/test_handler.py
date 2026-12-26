@@ -388,14 +388,34 @@ def test_bootstrap_is_the_shared_renderers_output(monkeypatch):
 
 def test_the_pat_reaches_only_the_private_repo(monkeypatch):
     """nousergon-data is public and was already cloned without a credential;
-    alpha-engine-config is the one that needs the PAT, read on the BOX."""
+    the config repo is the one that needs the PAT, read on the BOX."""
     index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
     cmd = index._bootstrap_command(
         "morning-enrich", "python weekly_collector.py --morning-enrich", "tok"
     )
     authed = [ln for ln in cmd.splitlines() if "x-access-token" in ln]
     assert len(authed) == 1, authed
-    assert index.CONFIG_REPO in authed[0]
+    assert index.CONFIG_REPO == "nousergon/system-ops"
+    assert f"github.com/{index.CONFIG_REPO}.git" in authed[0]
+
+
+def test_the_box_installs_the_config_file_and_exports_its_root(monkeypatch):
+    index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
+    cmd = index._bootstrap_command(
+        "morning-enrich", "python weekly_collector.py --morning-enrich", "tok"
+    )
+    assert index.CONFIG_PATH == "nousergon-data/collection.yaml"
+    assert index.CONFIG_ROOT == "/home/ec2-user/nousergon-config"
+    lines = [
+        "rm -rf /home/ec2-user/system-ops /home/ec2-user/nousergon-config",
+        "install -D -m 0644 /home/ec2-user/system-ops/nousergon-data/collection.yaml "
+        "/home/ec2-user/nousergon-config/data/config.yaml \\",
+        "export NOUSERGON_CONFIG_ROOT=/home/ec2-user/nousergon-config",
+    ]
+    at = [cmd.index(ln + "\n") for ln in lines]
+    assert at == sorted(at)
+    assert '|| fail "config install failed"' in cmd
+    assert '|| fail "config does not resolve from NOUSERGON_CONFIG_ROOT"' in cmd
 
 
 # ── alpha-engine-config-I10739: the standalone data-collection stack ─────────
@@ -419,7 +439,7 @@ def _install_calendar(monkeypatch, answer):
 
 
 def test_weekly_phase1_workload_runs_phase1_then_prune_as_one_pipeline_element(monkeypatch):
-    """Same two commands, same order as spot_data_phase1.sh; the subshell makes
+    """Same two commands, same order as the deleted spot_data_phase1.sh; the subshell makes
     its exit code the pair's, so a failed phase 1 cannot pass."""
     index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
     workload, cmd = index._resolve_workload({"workload": "weekly-phase-one"})
