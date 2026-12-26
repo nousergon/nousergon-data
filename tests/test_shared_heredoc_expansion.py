@@ -6,7 +6,7 @@ runs it. A variable assigned inside the body and referenced there unescaped
 where it is unset, so the worker receives an empty string. The detector for
 that class is shared fleet-wide as ``nousergon_lib.shell_contracts``
 (nousergon-lib-PR562, alpha-engine-config-I13949); this file runs it over
-this repo's two dispatch launchers (alpha-engine-config-I13952).
+this repo's dispatch launcher (alpha-engine-config-I13952).
 
 Three properties are asserted per script:
 
@@ -21,11 +21,6 @@ Recorded mutation evidence (2026-11-22, nousergon-lib v0.124.229, run with
 ``detect_heredoc_expansions`` against temporary copies; the repository files
 were not changed):
 
-* ``spot_data_weekly.sh``: un-escaping ``tee -a "\\$LOG_FILE"`` to
-  ``tee -a "$LOG_FILE"`` in the phase2-only heredoc (opening line 1247,
-  reference line 1261) produced exactly
-  ``HeredocExpansionDiagnostic(variable='LOG_FILE', opening_line=1247,
-  reference_line=1261)``.
 * ``run_weekly_offcycle.sh``: its four heredocs are JSON bodies with no
   heredoc-local assignment, so there was nothing to un-escape. The temporary
   mutation added ``_CALLER=offcycle`` and an unescaped ``echo "$_CALLER"``
@@ -33,12 +28,8 @@ were not changed):
   ``HeredocExpansionDiagnostic(variable='_CALLER', opening_line=158,
   reference_line=161)``.
 
-The first run over ``main`` also found one real finding in
-``spot_data_weekly.sh``: ``RUN_TOKEN`` in the phase2-only heredoc. That
-expansion is a deliberate dispatcher-side injection (the SF execution name
-reaches the launcher through its environment), so it is declared in the
-dispatching shell, which is how the detector recognises an intentional
-injection; nothing here exempts it.
+The second launcher this file covered, ``spot_data_weekly.sh``, was deleted
+with the v1 DataPhase2/RAGIngestion stages.
 """
 
 from __future__ import annotations
@@ -57,16 +48,6 @@ INFRA = Path(__file__).resolve().parent.parent / "infrastructure"
 # and discoverable, or the guard below silently covers less than it claims.
 EXPECTED_UNQUOTED: dict[str, tuple[str, ...]] = {
     "run_weekly_offcycle.sh": ("EOF", "EOF", "EOF", "EOF"),
-    "spot_data_weekly.sh": (
-        "DEPS",
-        "SMOKE",
-        "RAG_SMOKE",
-        "RAG_ONLY_PREFLIGHT",
-        "RAG_ONLY",
-        "PHASE2_ONLY",
-        "PREFLIGHT_WORKLOADS",
-        "WORKLOADS",
-    ),
 }
 
 # An unquoted heredoc opener: `<<WORD` or `<<-WORD`, not a here-string

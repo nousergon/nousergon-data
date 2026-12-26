@@ -52,7 +52,14 @@ import logging
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from typing import TypeAlias
+
+    #: A parsed JSON value (a state machine definition and its parts).
+    _Json: TypeAlias = "bool | int | float | str | list[_Json] | dict[str, _Json] | None"
 
 log = logging.getLogger(__name__)
 
@@ -326,7 +333,9 @@ def check_arctic_connectivity(ctx: PreflightContext) -> CheckResult:
         import arcticdb as adb
         from nousergon_lib.arcticdb import open_arctic
         arctic = open_arctic(ctx.bucket, region="us-east-1")
-        libs = set(arctic.list_libraries())
+        # nousergon-lib's open_arctic types its handle as a Protocol holding only
+        # get_library; the real arcticdb.Arctic it returns has list_libraries.
+        libs = set(getattr(arctic, "list_libraries")())  # noqa: B009
         if "universe" not in libs or "macro" not in libs:
             return CheckResult(
                 name="arctic_connectivity",
@@ -942,7 +951,7 @@ def scan_command_checkouts(command_value: str) -> "list[str]":
     return seen
 
 
-def _read_pinned_version(requirements_path) -> str | None:
+def _read_pinned_version(requirements_path: Path) -> str | None:
     """Read a package version from a requirements file.
 
     Supports ``pinned==X.Y.Z`` lines. Returns the version string or None.
@@ -1031,7 +1040,7 @@ def check_tool_contracts(ctx: PreflightContext) -> CheckResult:
     checked = 0
     seen_repos: set[str] = set()
 
-    def _walk_commands(node) -> None:
+    def _walk_commands(node: _Json) -> None:
         nonlocal checked
         if isinstance(node, dict):
             for key, val in node.items():
@@ -1194,7 +1203,7 @@ _SELF_DESCRIBING_KEYS = {
 }
 
 
-def _collect_jsonpath_refs(node, path: str = "") -> list[tuple[str, str]]:
+def _collect_jsonpath_refs(node: _Json, path: str = "") -> list[tuple[str, str]]:
     """Collect every JSONPath reference (``.$``-suffixed key or JSONPath in
     a string value) from the SF definition.
 
@@ -1219,7 +1228,7 @@ def _collect_jsonpath_refs(node, path: str = "") -> list[tuple[str, str]]:
     return refs
 
 
-def _collect_produced_roots(node) -> "set[str]":
+def _collect_produced_roots(node: _Json) -> "set[str]":
     """Top-level keys the definition WRITES somewhere, from three shapes.
 
     A ref rooted in one of these does not resolve against the execution
@@ -1259,7 +1268,7 @@ def _collect_produced_roots(node) -> "set[str]":
     return roots
 
 
-def _has_output_replacing_state(node) -> bool:
+def _has_output_replacing_state(node: _Json) -> bool:
     """True if any state REPLACES its output with something the definition
     does not name — an AWS API response.
 

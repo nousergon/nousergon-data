@@ -242,13 +242,17 @@ COST_TAG_VALUE = "data-collection"
 
 DATA_REPO = os.environ.get("DATA_SPOT_REPO", "nousergon/nousergon-data")
 DATA_BRANCH = os.environ.get("DATA_SPOT_BRANCH", "main")
-# Private config package weekly_collector.py resolves via resolve_experiment_config
-# (experiments/reference/data/config.yaml). The spot box mirrors groom-dispatcher:
-# read the fleet PAT from SSM (executor role grants alpha-engine/* GetParameter)
-# and shallow-clone alpha-engine-config. spot_data_weekly.sh stages config via S3
-# from ae-dashboard instead — no dispatcher host with a local clone exists here.
-CONFIG_REPO = os.environ.get("DATA_SPOT_CONFIG_REPO", "nousergon/alpha-engine-config")
+# The collector config (data/config.yaml to weekly_collector.load_config and
+# features.feature_engineer) lives in the PRIVATE config repo at CONFIG_PATH. The
+# box reads the fleet PAT from SSM (executor role grants alpha-engine/*
+# GetParameter), shallow-clones the repo, installs that one file as
+# CONFIG_ROOT/data/config.yaml and exports NOUSERGON_CONFIG_ROOT=CONFIG_ROOT, the
+# only root nousergon-lib's resolve_experiment_config then searches. No resolver
+# lookup by a repository directory name is left on this path.
+CONFIG_REPO = os.environ.get("DATA_SPOT_CONFIG_REPO", "nousergon/system-ops")
 CONFIG_BRANCH = os.environ.get("DATA_SPOT_CONFIG_BRANCH", "main")
+CONFIG_PATH = os.environ.get("DATA_SPOT_CONFIG_PATH", "nousergon-data/collection.yaml")
+CONFIG_ROOT = "/home/ec2-user/nousergon-config"
 GH_PAT_SSM = os.environ.get(
     "DATA_SPOT_GH_PAT_SSM", "/alpha-engine/saturday_sf_watch/github_pat"
 )
@@ -514,7 +518,7 @@ _WORKLOADS: dict[str, str] = {
     # (`market_data/valuation_medians`, constituents, macro, fundamentals, the
     # universe prune) as a dispatcher workload, so the standalone
     # `nousergon-data-collection` stack can run it without the weekly SF's
-    # `DataPhase1` state (`infrastructure/spot_data_phase1.sh`), which Crucible
+    # `DataPhase1` state (the since-deleted `infrastructure/spot_data_phase1.sh`), which Crucible
     # v2 phase 4 disables. SAME two commands in the SAME order that script's run
     # block executes (`weekly_collector.py --phase 1`, then
     # `builders.prune_delisted_tickers --apply`), so the data contract is
@@ -1300,8 +1304,8 @@ def _bootstrap_spec(
     """The part of this box's provisioning krepis renders.
 
     ``nousergon-data`` is public and was already cloned from a plain URL, so
-    it moves here unchanged. ``alpha-engine-config`` is private and stays in
-    the tail, where the PAT is read on the BOX from SSM — the renderer bakes
+    it moves here unchanged. The config repo (``CONFIG_REPO``) is private and
+    stays in the tail, where the PAT is read on the BOX from SSM — the renderer bakes
     URLs in as launcher-side literals, so expressing that clone here would
     mean this Lambda reading the secret and embedding it in an SSM document.
 
@@ -1364,15 +1368,9 @@ def _bootstrap_spec(
             "KREPIS_ROUTER_CREDENTIAL_SECRET": os.environ.get(
                 "DATA_SPOT_ROUTER_CREDENTIAL_SECRET", "ROUTER_CONSUMER_DATA"
             ),
-            "KREPIS_APPCONFIG_APPLICATION": os.environ.get(
-                "DATA_SPOT_APPCONFIG_APPLICATION", "alpha-engine"
-            ),
-            "KREPIS_APPCONFIG_CONFIG_PROFILE": os.environ.get(
-                "DATA_SPOT_APPCONFIG_CONFIG_PROFILE", "llm-model-registry"
-            ),
-            "KREPIS_APPCONFIG_ENVIRONMENT": os.environ.get(
-                "DATA_SPOT_APPCONFIG_ENVIRONMENT", "production"
-            ),
+            # The registry krepis.router resolves groups from: a local copy
+            # of MODEL_REGISTRY_URI, fetched by the tail before the collector.
+            "LLM_MODEL_REGISTRY_PATH": MODEL_REGISTRY_PATH,
             **run_log_exports,
         },
     )
@@ -1384,6 +1382,15 @@ def _bootstrap_spec(
 #: evidence for live at ``data_collection/runs/…``, and the daily report's
 #: log-resolution row (`data_gate.report`) lists one prefix, not two.
 RUN_LOG_BUCKET = _per_env("DATA_COLLECTION_RUN_LOG_BUCKET", "alpha-engine-research")
+
+#: The LLM model registry the box's krepis.router reads (flow-doctor's
+#: diagnosis resolves its `low` group from it). This is the copy published
+#: daily for the Director and the crucible-v2 boxes, which fetch it the same way.
+MODEL_REGISTRY_URI = os.environ.get(
+    "DATA_SPOT_MODEL_REGISTRY_URI",
+    "s3://alpha-engine-research/director/LLM_MODEL_REGISTRY.yaml",
+)
+MODEL_REGISTRY_PATH = "/opt/llm-routing/LLM_MODEL_REGISTRY.yaml"
 RUN_LOG_PREFIX = os.environ.get("DATA_COLLECTION_RUN_LOG_PREFIX", "data_collection/logs")
 
 #: The env var the box exports and ``run_units.resolve_log_location()`` reads,
@@ -1601,9 +1608,10 @@ def _bootstrap_command(
     instance_id: str = "unknown-instance",
     trading_day: "str | None" = None,
 ) -> str:
-    """The async SSM RunShellScript body: install runtime, clone alpha-engine-data
-    + alpha-engine-config (private config.yaml), build the venv, run the collector,
-    self-terminate.
+    """The async SSM RunShellScript body: install runtime, clone nousergon-data
+    + the private config repo (installs ``CONFIG_PATH`` under ``CONFIG_ROOT``
+    and exports ``NOUSERGON_CONFIG_ROOT``), build the venv, check the config
+    resolves, run the collector, self-terminate.
 
     Runs as root on the box. Composed (alpha-engine-config-I7372) as a PRELUDE
     this Lambda owns (``fail()``, EXIT trap), then
@@ -1656,16 +1664,20 @@ def _bootstrap_command(
     tail = f"""set +e
 set -uo pipefail
 git config --global --add safe.directory '*' || true
-# alpha-engine-config is PRIVATE. The PAT is read HERE, on the box, from SSM
+# The config repo is PRIVATE. The PAT is read HERE, on the box, from SSM
 # via the instance profile — never known to this Lambda, never in the SSM
 # document.
 PAT=$(aws ssm get-parameter --name {GH_PAT_SSM} --with-decryption \\
   --query Parameter.Value --output text --region {REGION}) || fail "PAT read failed"
 [ -n "$PAT" ] || fail "PAT empty"
-rm -rf /home/ec2-user/alpha-engine-config
+rm -rf /home/ec2-user/system-ops {CONFIG_ROOT}
 git clone --depth 1 --branch {CONFIG_BRANCH} \\
   "https://x-access-token:${{PAT}}@github.com/{CONFIG_REPO}.git" \\
-  /home/ec2-user/alpha-engine-config || fail "config clone failed"
+  /home/ec2-user/system-ops || fail "config clone failed"
+install -D -m 0644 /home/ec2-user/system-ops/{CONFIG_PATH} {CONFIG_ROOT}/data/config.yaml \\
+  || fail "config install failed"
+export NOUSERGON_CONFIG_ROOT={CONFIG_ROOT}
+echo "[data-spot] config repo={CONFIG_REPO} commit=$(git -C /home/ec2-user/system-ops rev-parse HEAD) blob=$(git hash-object {CONFIG_ROOT}/data/config.yaml) sha256=$(sha256sum <{CONFIG_ROOT}/data/config.yaml | cut -c1-64)"
 cd /home/ec2-user/alpha-engine-data
 # python3.12 literally, matching the renderer, which has already installed and
 # ASSERTED it: requirements.txt is resolved against 3.12 and the AMI's python3
@@ -1674,6 +1686,16 @@ python3.12 -m venv .venv || fail "venv create failed"
 source .venv/bin/activate
 pip install --upgrade pip -q || fail "pip upgrade failed"
 pip install -q -r requirements.txt || fail "deps install failed"
+# The model registry for flow-doctor's diagnosis. A failed fetch costs the
+# diagnosis (krepis then names the missing file), never the collection.
+mkdir -p "$(dirname {MODEL_REGISTRY_PATH})"
+aws s3 cp --only-show-errors {MODEL_REGISTRY_URI} {MODEL_REGISTRY_PATH} \\
+  || echo "[data-spot] model registry fetch failed: {MODEL_REGISTRY_URI}; diagnosis will not resolve" >&2
+# The run-time proof that the installed nousergon-lib honours
+# NOUSERGON_CONFIG_ROOT: a lib without it would search the old roots, find
+# nothing on this box, and fail only inside the collector.
+python -c 'from nousergon_lib.config import resolve_experiment_config as r; print("[data-spot] config resolved", r("data","config.yaml",repo_root=".",resolve=True))' \\
+  || fail "config does not resolve from NOUSERGON_CONFIG_ROOT"
 # gitleaks + DLP preflight boot gate, for EVERY workload (alpha-engine-config-I10370,
 # I10866). Same pin, same asset, same gate as _spot_common.sh::install_gitleaks_dlp.
 # Without it, flow-doctor's diagnosis fails closed with "gitleaks binary not found

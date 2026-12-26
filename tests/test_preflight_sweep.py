@@ -85,7 +85,7 @@ def _stage(name: Any="DataPhase1") -> Any:
         classification="sweepable",
         box_dir="alpha-engine-data",
         repo="nousergon/nousergon-data",
-        launcher="infrastructure/spot_data_phase1.sh",
+        launcher="infrastructure/spot_data_weekly.sh",
         commands=["echo hi"],
     )
 
@@ -131,7 +131,7 @@ def test_a_stage_teardown_trap_is_suppressed_not_run() -> None:
 def test_ordinary_commands_are_not_mistaken_for_teardown() -> None:
     for line in (
         "cd /home/ec2-user/alpha-engine-data",
-        "bash infrastructure/spot_data_phase1.sh --preflight-only",
+        "bash infrastructure/spot_data_weekly.sh --preflight-only",
         "python -m foo --halt-on-error --no-shutdown-hook",
     ):
         assert not ps._is_box_teardown(line), line
@@ -1610,7 +1610,8 @@ def test_a_stale_dedicated_box_acknowledgement_fails_the_run(tmp_path: Any) -> N
 # ── A retired stage is not run, and is never silent (alpha-engine-config-I13374) ─
 
 
-#: Brian 2026-11-07 (Backtester) and 2026-11-10 ("Retire all 8").
+#: Brian 2026-11-07 (Backtester) and 2026-11-10 ("Retire all 8"), plus the
+#: v1 data stages whose launchers were deleted (alpha-engine-config-I10655).
 RETIRED_STAGES = (
     "Backtester",
     "ParityParallel.PitParityLookahead",
@@ -1621,6 +1622,8 @@ RETIRED_STAGES = (
     "EvaluatorOptimize",
     "PredictorBacktest",
     "PortfolioOptimizerBacktest",
+    "ResearchPredictorParallel.DataPhase2",
+    "ResearchPredictorParallel.RAGIngestion",
 )
 
 
