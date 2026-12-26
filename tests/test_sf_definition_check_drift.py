@@ -78,7 +78,7 @@ def fake_repo(cd, tmp_path, monkeypatch):
 # ── codified map against the real repo ──────────────────────────────────────
 
 
-def test_map_covers_all_five_orchestrated_state_machines(cd):
+def test_map_covers_all_four_orchestrated_state_machines(cd):
     # alpha-engine-config-I2890 (2026-07-17): the I2544/I2545 advisory +
     # Sunday-modelzoo child SFs were retired (splits reversed — the weekly SF
     # runs the full inline pattern again), so the map is back to four.
@@ -90,7 +90,6 @@ def test_map_covers_all_five_orchestrated_state_machines(cd):
         # alpha-engine-config-I11269: the collector-gated half of the old
         # post-close SF, split out 2026-09-30.
         "ne-postclose-reconcile-pipeline",
-        "alpha-engine-groom-dispatch",
     }
 
 
@@ -116,27 +115,6 @@ def test_s3_constants_match_deploy_script(cd):
     deploy = (_REPO_ROOT / "infrastructure" / "deploy-infrastructure.sh").read_text()
     assert f'BUCKET="{cd.S3_BUCKET}"' in deploy
     assert cd.S3_PREFIX == "infrastructure/"
-
-
-def test_groom_entry_uses_live_dispatch_name_not_stale_pipeline_name(cd):
-    """alpha-engine-config#2391: deploy-infrastructure.sh targets
-    `alpha-engine-groom-dispatch` — the OLD `alpha-engine-groom-pipeline`
-    name is a dead state machine. This map previously still carried the
-    stale name, which meant this drift guard would have quietly checked
-    nothing real even if it had been wired up (describe-state-machine on
-    a dead ARN reads as missing-in-aws, not as "extend coverage")."""
-    entries = {e["sf_name"]: e for e in cd.SF_DEFINITIONS}
-    assert "alpha-engine-groom-pipeline" not in entries
-    assert entries["alpha-engine-groom-dispatch"]["definition_file"] == "step_function_groom.json"
-
-
-def test_groom_arn_in_deploy_script_matches_map(cd):
-    """The map's groom sf_name must be the same literal deploy-infrastructure.sh
-    actually creates/updates (GROOM_ARN), not a name that merely looks plausible."""
-    deploy = (_REPO_ROOT / "infrastructure" / "deploy-infrastructure.sh").read_text()
-    entries = {e["sf_name"]: e for e in cd.SF_DEFINITIONS}
-    groom_name = entries["alpha-engine-groom-dispatch"]["sf_name"]
-    assert f'GROOM_ARN="arn:aws:states:$REGION:${{ACCOUNT_ID}}:stateMachine:{groom_name}"' in deploy
 
 
 # ── normalization ───────────────────────────────────────────────────────────
@@ -248,84 +226,6 @@ def test_check_sf_missing_s3_staged_object(cd, fake_repo):
 def test_check_sf_missing_repo_file(cd, fake_repo):
     entry = {"sf_name": "fake-sf", "definition_file": "nope.json"}
     findings = cd._check_sf(entry)
-    assert len(findings) == 1
-    assert "not found" in findings[0]
-
-
-# ── groom-dispatch specifically (alpha-engine-config#2391) ──────────────────
-#
-# Exercises the real SF_DEFINITIONS entry for alpha-engine-groom-dispatch
-# (not a fake_repo stand-in) against the actual on-disk
-# infrastructure/step_function_groom.json, mirroring how the weekly/daily/eod
-# entries are covered above — same _dispatcher mocked-CLI shape, just pointed
-# at the groom entry and the real repo file instead of a tmp_path fixture.
-
-
-def _groom_entry(cd):
-    return next(e for e in cd.SF_DEFINITIONS if e["sf_name"] == "alpha-engine-groom-dispatch")
-
-
-def test_check_sf_groom_dispatch_clean_when_all_three_copies_match(cd):
-    entry = _groom_entry(cd)
-    repo_def = json.loads((_REPO_ROOT / "infrastructure" / entry["definition_file"]).read_text())
-    with patch.object(
-        cd.subprocess,
-        "run",
-        side_effect=_dispatcher(live_def=_stamped(repo_def), s3_def=_stamped(repo_def)),
-    ):
-        findings = cd._check_sf(entry)
-    assert findings == []
-
-
-def test_check_sf_groom_dispatch_detects_live_drift(cd):
-    """The exact incident class config#2391 documents: an ASL change lands in
-    the repo but never reaches the live groom-dispatch state machine (e.g.
-    because a deploy path targeted the wrong/dead SF name) — this must be
-    reported as LIVE drift and fail the check."""
-    entry = _groom_entry(cd)
-    repo_def = json.loads((_REPO_ROOT / "infrastructure" / entry["definition_file"]).read_text())
-    stale_live = json.loads(json.dumps(repo_def))
-    stale_live["Comment"] = "a stale groom comment from 11 days ago"
-    with patch.object(
-        cd.subprocess,
-        "run",
-        side_effect=_dispatcher(live_def=_stamped(stale_live), s3_def=_stamped(repo_def)),
-    ):
-        findings = cd._check_sf(entry)
-    assert len(findings) == 1
-    assert "alpha-engine-groom-dispatch" in findings[0]
-    assert "LIVE" in findings[0]
-
-
-def test_check_sf_groom_dispatch_detects_stale_s3_staged_copy(cd):
-    entry = _groom_entry(cd)
-    repo_def = json.loads((_REPO_ROOT / "infrastructure" / entry["definition_file"]).read_text())
-    stale_s3 = json.loads(json.dumps(repo_def))
-    stale_s3["Comment"] = "a stale S3-staged groom comment"
-    with patch.object(
-        cd.subprocess,
-        "run",
-        side_effect=_dispatcher(live_def=_stamped(repo_def), s3_def=_stamped(stale_s3)),
-    ):
-        findings = cd._check_sf(entry)
-    assert len(findings) == 1
-    assert "alpha-engine-groom-dispatch" in findings[0]
-    assert "S3 staged copy" in findings[0]
-
-
-def test_check_sf_groom_dispatch_missing_on_aws(cd):
-    """If deploy-infrastructure.sh regresses back to the dead
-    alpha-engine-groom-pipeline name (or any other wrong target), describe-
-    state-machine on the codified alpha-engine-groom-dispatch ARN comes back
-    missing — this must fail loud, not silently pass."""
-    entry = _groom_entry(cd)
-    repo_def = json.loads((_REPO_ROOT / "infrastructure" / entry["definition_file"]).read_text())
-    with patch.object(
-        cd.subprocess,
-        "run",
-        side_effect=_dispatcher(s3_def=_stamped(repo_def), sf_missing=True),
-    ):
-        findings = cd._check_sf(entry)
     assert len(findings) == 1
     assert "not found" in findings[0]
 

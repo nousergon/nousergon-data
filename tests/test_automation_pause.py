@@ -851,25 +851,6 @@ def test_every_watched_name_is_a_real_manifest_trigger(manifest, module):
         assert not unknown, f"{entry['name']} watches undeclared trigger(s): {unknown}"
 
 
-def test_ci_watch_reclaim_legs_are_declared_for_its_alarm_to_watch(manifest, module):
-    # The property is that both legs are DECLARED somewhere the alarm's
-    # justification resolves — paused_names() is paused ∪ pending — not that
-    # they sit in one particular block. Which block is a fact about AWS, and
-    # it changed: measured 2026-08-13, neither rule exists live (the whole
-    # ci-watch-liveness-probe component is codified in its deploy.sh and never
-    # bootstrapped), so `paused` would make --check red with [missing-in-aws]
-    # forever. `pending` is the block for exactly that, and pinning the
-    # earlier block here turned a correct manifest correction into a red test.
-    declared = module.paused_names(manifest)
-    for name in ("alpha-engine-ci-watch-spot-interruption",
-                 "alpha-engine-ci-watch-instance-terminated"):
-        assert name in declared, (
-            f"{name} is declared in neither `paused` nor `pending` — the "
-            f"ci-watch alarm entry watches it, so its silencing would rest on "
-            f"a name no checker reads"
-        )
-
-
 def test_alarm_justified_derives_live_from_paused_names_not_a_cached_flag(module):
     """The core un-pause property: lifting a pause changes the verdict on the
     NEXT read, with no second field to edit."""
@@ -1835,8 +1816,8 @@ def test_release_keys_cover_exactly_the_paused_set(module, manifest):
 def test_a_paused_trigger_with_no_release_is_a_finding(module, manifest):
     """RED proof — a newly paused trigger cannot land without an owner."""
     rel = _releases()
-    rel.pop("events:alpha-engine-predictor-drift-check")
-    assert ("alpha-engine-predictor-drift-check", "trigger-release-undeclared") in \
+    rel.pop("events:alpha-engine-saturday")
+    assert ("alpha-engine-saturday", "trigger-release-undeclared") in \
         _kinds(module.release_findings(manifest, rel))
 
 
@@ -1849,15 +1830,15 @@ def test_a_paused_trigger_with_no_release_is_a_finding(module, manifest):
 ])
 def test_a_malformed_release_is_a_finding(module, manifest, field, value, kind):
     rel = _releases()
-    rel["events:alpha-engine-daily-heal"][field] = value
-    assert ("alpha-engine-daily-heal", kind) in _kinds(module.release_findings(manifest, rel))
+    rel["events:alpha-engine-saturday"][field] = value
+    assert ("alpha-engine-saturday", kind) in _kinds(module.release_findings(manifest, rel))
 
 
 def test_a_release_for_a_trigger_no_longer_paused_is_a_finding(module, manifest):
     """An entry that outlives its pause reads as an owner for nothing."""
     m = json.loads(json.dumps(manifest))
-    del m["paused"]["events_rules"]["alpha-engine-daily-heal"]
-    assert ("alpha-engine-daily-heal", "trigger-release-orphaned") in \
+    del m["paused"]["events_rules"]["alpha-engine-saturday"]
+    assert ("alpha-engine-saturday", "trigger-release-orphaned") in \
         _kinds(module.release_findings(m, _releases()))
 
 
@@ -1881,5 +1862,5 @@ def test_release_findings_never_move_live_state(module, monkeypatch):
     monkeypatch.setattr(module, "_aws", boom)
     monkeypatch.setattr(module, "_disable", boom)
     rel = _releases()
-    rel["events:alpha-engine-daily-heal"]["issue"] = ""
+    rel["events:alpha-engine-saturday"]["issue"] = ""
     module.release_findings(None, rel)

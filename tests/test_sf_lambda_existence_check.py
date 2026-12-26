@@ -40,7 +40,7 @@ def _fake_run(returncode=0, stdout="", stderr=""):
 # ── the codified map against the real repo ──────────────────────────────────
 
 
-def test_map_covers_all_five_orchestrated_state_machines(cle):
+def test_map_covers_all_four_orchestrated_state_machines(cle):
     names = {e["sf_name"] for e in cle.SF_DEFINITIONS}
     assert names == {
         "ne-weekly-freshness-pipeline",
@@ -49,7 +49,6 @@ def test_map_covers_all_five_orchestrated_state_machines(cle):
         # alpha-engine-config-I11269: the collector-gated half of the old
         # post-close SF, split out 2026-09-30.
         "ne-postclose-reconcile-pipeline",
-        "alpha-engine-groom-dispatch",
     }
 
 

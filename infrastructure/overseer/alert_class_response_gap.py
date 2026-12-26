@@ -58,7 +58,6 @@ GRANDFATHERED_CLASSES: frozenset[str] = frozenset({
     "backtester_stance_drift",
     "boot_pull",
     "box_health",
-    "canary_replay_liveness",
     "check_systemd_unit_drift",
     "data_constituents_drift",
     "data_phase_marker_sweep",

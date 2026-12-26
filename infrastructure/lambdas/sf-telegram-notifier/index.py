@@ -87,13 +87,6 @@ _SF_LABELS: dict[str, str] = {
     # half of the post-close pipeline, split into its own machine. Its terminal
     # is the one that carries the EOD artifact check below.
     "ne-postclose-reconcile-pipeline": "Post-close Reconcile SF",
-    # 2026-07-28: wired for FAILURE transitions only, via its own
-    # `alpha-engine-groom-sf-failure` rule (see deploy.sh §2c). Successes are
-    # reported by the SF's own NotifyCycleComplete roll-up, which names each
-    # lane's terminal state — strictly more informative than this generic
-    # notifier could be. Without this entry the label falls back to the raw
-    # state-machine name, which is legible but not consistent with the others.
-    "alpha-engine-groom-dispatch": "Backlog Groom Dispatch SF",
 }
 
 _PREFLIGHT_LABEL_OVERRIDE: dict[str, str] = {
@@ -605,9 +598,8 @@ _DAY_CLOSERS: frozenset[str] = frozenset({
     "ne-postclose-reconcile-pipeline",
     "ne-weekly-freshness-pipeline",
 })
-#: The pipelines a day's message counts. The groom dispatch SF is backlog
-#: plumbing, not a pipeline Brian reads about.
-_DAY_PIPELINES: tuple[str, ...] = tuple(n for n in _SF_LABELS if n != "alpha-engine-groom-dispatch")
+#: The pipelines a day's message counts.
+_DAY_PIPELINES: tuple[str, ...] = tuple(_SF_LABELS)
 _DAY_WINDOW_S = 20 * 3600
 # Bound on list_executions pages walked per pipeline for the day message (100
 # runs a page). Exhausting it inside the window reads UNREADABLE, never absent.

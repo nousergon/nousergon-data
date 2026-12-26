@@ -8,7 +8,7 @@ set -euo pipefail
 export AWS_PROFILE=ne-admin AWS_REGION=us-east-1
 REPO="$HOME/Development/nousergon-data"
 OBJ="arn:aws:s3:::alpha-engine-research/overseer/alert_tier_registry.json"
-LAMBDAS=(pipeline-watchdog canary-replay-liveness-probe data-spot-dispatcher
+LAMBDAS=(pipeline-watchdog data-spot-dispatcher
   eod-snapshot-existence-check overseer-dispatcher preopen-deploy-readiness-probe
   weekly-coverage-sweep)
 
