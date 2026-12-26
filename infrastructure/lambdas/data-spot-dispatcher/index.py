@@ -498,7 +498,7 @@ _WORKLOADS: dict[str, str] = {
     # never a daily operation and D33's own weekday heal is a different unit
     # with a different scope. No `trading_day` template: the heal always
     # operates on the CURRENT chronic-gap state, the same "today" semantics
-    # `weekly-phase-one` and `rag-weekly-ingestion` already use.
+    # `weekly-phase-one` already uses.
     "chronic-gap-heal": "python weekly_collector.py --chronic-gap-heal",
     # alpha-engine-config-I10704: the one-off, idempotent in-region load of
     # every DECLARED benchmark proxy (features.compute.
@@ -667,8 +667,8 @@ _WORKLOADS: dict[str, str] = {
     # alpha-engine-config-I10753: the five weekly units with no standalone
     # successor (D15, D16, D40, D41, D46). D40/D41 (analyst snapshotter /
     # analyst_revisions) are RETIRED by Brian ruling 2026-09-14 R7 — no
-    # workload; see their descriptors' `retirement:` block. D15, D16 and D46
-    # get real successors here.
+    # workload; see their descriptors' `retirement:` block. D16 and D46 had one
+    # (`rag-weekly-ingestion`) until they were retired 2026-12-26. D15's is here.
     #
     # SAME command the v1 SF's DataPhase2 state ran
     # (`infrastructure/spot_data_weekly.sh --phase2-only` ->
@@ -692,40 +692,6 @@ _WORKLOADS: dict[str, str] = {
     # Operator-started with `aws lambda invoke`; pass the date
     # `market_data/latest_weekly.json` names.
     "arcticdb-dated": "python weekly_collector.py --phase 1 --only arcticdb --date {trading_day}",
-    # SAME script the v1 SF's RAGIngestion state ran
-    # (`infrastructure/spot_rag_ingestion.sh` -> `bash
-    # rag/pipelines/run_weekly_ingestion.sh`), now wrapped by
-    # `rag/pipelines/run_weekly_ingestion_recorded.py`
-    # (alpha-engine-config-I10862): a thin `run_units.recorded_entry("D16", ...)`
-    # entrypoint that runs the SAME unchanged bash script as a subprocess and
-    # writes `data_collection/runs/D16/{trading_day}/{run_id}.json` around it
-    # — the ingestion steps themselves, their order, their env/venv resolution
-    # are untouched. Covers D16 (its own writes) AND D46 (Form 4 insider
-    # transactions, step 5 of the script) — D46 does NOT get its own
-    # dispatcher key: it is a substep of this same script, not a standalone
-    # entry point, so a second key would re-run the identical EDGAR fetch a
-    # second time per week. D40/D41 (step 7, analyst pipeline) still execute as part of this
-    # unchanged script (this dispatcher does not own
-    # rag/pipelines/run_weekly_ingestion.sh — that is `nousergon-data`'s RAG
-    # pipeline code, a sibling surface); their retirement is at the
-    # descriptor/registry layer (not tracked, not asserted), matching the
-    # standing "retiring a producer never deletes its archive" preference.
-    #
-    # The RAG-specific secrets (VOYAGE_API_KEY, FINNHUB_API_KEY,
-    # EDGAR_IDENTITY, RAG_DATABASE_URL) are NOT part of this dispatcher's
-    # generic bootstrap — the phase-1/phase-2 boxes never needed them
-    # (I10753 gotcha). Fetched here with the EXACT SSM read-loop
-    # `infrastructure/spot_rag_ingestion.sh` already uses, verbatim, so this
-    # workload's on-box environment mirrors what run_weekly_ingestion.sh has
-    # always run under rather than a parallel invention.
-    "rag-weekly-ingestion": (
-        "( for name in VOYAGE_API_KEY FINNHUB_API_KEY EDGAR_IDENTITY RAG_DATABASE_URL; do "
-        "val=$(aws ssm get-parameter --name /alpha-engine/$name --with-decryption "
-        "--query Parameter.Value --output text --region us-east-1 2>/dev/null || echo ''); "
-        "if [ -z \"$val\" ]; then echo \"ERROR: could not fetch /alpha-engine/$name from SSM\" >&2; exit 1; fi; "
-        "export $name=\"$val\"; unset val; done; "
-        "python -m rag.pipelines.run_weekly_ingestion_recorded )"
-    ),
     # alpha-engine-config-I10778, plan P-11: the pre-cutover shadow run. Chains
     # the FOUR weekday-boundary invocations that a live v1 producer still owns
     # today — morning-enrich (was step_function_daily.json MorningEnrich),

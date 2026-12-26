@@ -56,8 +56,7 @@ def units() -> list[descriptors.Unit]:
 
 @pytest.fixture(scope="module")
 def prefixes(units) -> dict[str, str]:
-    """Each weekly verify unit's manifest folder, as the store sees it (D46
-    records under D16's prefix, so writing one covers both)."""
+    """Each weekly verify unit's manifest folder, as the store sees it."""
     by_id = {u.unit_id: u for u in units}
     verify = _schedule("data-collection-weekly")["input"]["verify_units"]
     return {uid: by_id[uid].run_manifest_prefix.removeprefix("data_collection/") for uid in verify}
@@ -111,16 +110,16 @@ def test_the_weekly_schedule_is_the_one_the_ruling_names():
 
 
 def test_a_week_finished_by_a_rerun_past_the_grace_is_complete(tmp_path, units, prefixes):
-    """THE defect: the 2026-10-10 shape. D16 (and D46, on D16's prefix) failed
-    in the fire's own run and were finished by a rerun 10h36m later."""
-    _week(tmp_path, prefixes, late={prefixes["D16"]: dt.timedelta(hours=10, minutes=38)})
+    """THE defect: the 2026-10-10 shape (a unit failed in the fire's own run and was
+    finished by a rerun 10h36m later), on a unit the schedule still runs."""
+    _week(tmp_path, prefixes, late={prefixes["D15"]: dt.timedelta(hours=10, minutes=38)})
     cycles = _weekly(tmp_path, units)
     assert not cycles.unmeasurable, cycles.reason
     assert [c.fire for c in cycles.cycles] == [_weekly_fire(SATURDAY)]
     reading = exit_criteria.read_consecutive_cycles(cycles, required=1)
     assert reading.met is True, reading.detail
     assert "partial-run rule" in reading.detail
-    assert "D16" in reading.detail and "D46" in reading.detail
+    assert "D15" in reading.detail
 
 
 def test_inside_the_grace_the_detail_names_no_rerun(tmp_path, units, prefixes):
@@ -133,13 +132,13 @@ def test_inside_the_grace_the_detail_names_no_rerun(tmp_path, units, prefixes):
 def test_a_unit_still_missing_after_its_reruns_keeps_the_week_incomplete(tmp_path, units, prefixes):
     fire = _weekly_fire(SATURDAY)
     _week(tmp_path, prefixes, late={})
-    for key in (tmp_path / prefixes["D16"]).rglob("*.json"):
+    for key in (tmp_path / prefixes["D15"]).rglob("*.json"):
         key.unlink()
-    _manifest(tmp_path, prefixes["D16"], "FIRE", fire + dt.timedelta(minutes=30), status="failed")
-    _manifest(tmp_path, prefixes["D16"], "RERUN", fire + dt.timedelta(hours=11), status="failed")
+    _manifest(tmp_path, prefixes["D15"], "FIRE", fire + dt.timedelta(minutes=30), status="failed")
+    _manifest(tmp_path, prefixes["D15"], "RERUN", fire + dt.timedelta(hours=11), status="failed")
     reading = exit_criteria.read_consecutive_cycles(_weekly(tmp_path, units), required=1)
     assert reading.met is False, reading.detail
-    assert "'D16'" in reading.detail and "'D46'" in reading.detail
+    assert "'D15'" in reading.detail
 
 
 def test_a_fire_that_never_ran_is_not_rescued_by_a_rerun(tmp_path, units, prefixes):
@@ -159,7 +158,7 @@ def test_a_fire_that_never_ran_is_not_rescued_by_a_rerun(tmp_path, units, prefix
 def test_no_rerun_counts_past_the_partial_run_window(tmp_path, units, prefixes):
     """A run started after `PARTIAL_RUN_WINDOW` belongs to no earlier fire, so
     it can never complete one week and then the next."""
-    _week(tmp_path, prefixes, late={prefixes["D16"]: standalone.PARTIAL_RUN_WINDOW + dt.timedelta(minutes=1)})
+    _week(tmp_path, prefixes, late={prefixes["D15"]: standalone.PARTIAL_RUN_WINDOW + dt.timedelta(minutes=1)})
     friday_after = SATURDAY + dt.timedelta(days=6)
     reading = exit_criteria.read_consecutive_cycles(
         _weekly(
@@ -171,7 +170,7 @@ def test_no_rerun_counts_past_the_partial_run_window(tmp_path, units, prefixes):
         required=1,
     )
     assert reading.met is False, reading.detail
-    assert "'D16'" in reading.detail
+    assert "'D15'" in reading.detail
 
 
 def test_the_eod_cycle_window_is_not_widened(tmp_path, units):

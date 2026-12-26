@@ -254,6 +254,9 @@ def _marker_key(run_token: str) -> str:
     return f"tmp/canary/{run_token}.json"
 
 
+_FINISHED_AT_SLOT = "__finished_at__"
+
+
 def _fail_marker_command(run_token: str, run_log_uri: str, detail: str) -> str:
     """One shell line that writes a synthetic FAIL marker unless the probes
     already wrote this run's marker (they touch MARKER_SENTINEL after the
@@ -265,7 +268,13 @@ def _fail_marker_command(run_token: str, run_log_uri: str, detail: str) -> str:
         "probes": [],
         "detail": detail,
         "run_log_s3_uri": run_log_uri,
+        "finished_at": _FINISHED_AT_SLOT,
     })
+    # The poller accepts only a marker whose finished_at is at or after its
+    # own dispatch time, so the stamp is taken on the box when the marker is
+    # written, not when the Lambda renders the command.
+    payload = payload.replace(
+        json.dumps(_FINISHED_AT_SLOT), "'\"$(date +%s)\"'")
     target = f"s3://{MARKER_BUCKET}/{_marker_key(run_token)}"
     return (
         f"[ -e {MARKER_SENTINEL} ] || "
