@@ -99,7 +99,7 @@ jobs:
             --instance-ids "${DASHBOARD_INSTANCE_ID}" \
             --document-name "AWS-RunShellScript" \
             --parameters 'commands=["cd /home/ec2-user/alpha-engine-data && sudo -u ec2-user git fetch origin && sudo -u ec2-user git reset --hard origin/main && sudo bash /home/ec2-user/alpha-engine-data/infrastructure/install-daily-news.sh && sudo bash /home/ec2-user/alpha-engine-data/infrastructure/install-metron-intraday.sh"]' \
-            --comment "config#2352 deploy-on-merge: daily-news + metron-intraday unit refresh (${{ github.sha }})" \
+            --comment "daily-news + metron-intraday unit refresh ${{ github.sha }}" \
             --query "Command.CommandId" --output text)
           echo "command_id=${CMD_ID}" >> "$GITHUB_OUTPUT"
           echo "Dispatched SSM command ${CMD_ID}"
