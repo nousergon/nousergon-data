@@ -1,5 +1,5 @@
 # boto3 is provided by the Lambda python3.12 runtime; pinned for reproducible builds.
-boto3>=1.34.0
+boto3>=1.45.6
 # alpha-engine-config-I9329 — the shared nousergon_lib.spot_dispatch chokepoint
 # (launch_with_fallback + wait_ssm_online + send_async_command +
 # terminate_on_failure). Pinned in LOCKSTEP with this repo's root
