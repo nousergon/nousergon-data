@@ -257,7 +257,7 @@ def ingest_ticker(
     return ingested
 
 
-def main():
+def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     parser = argparse.ArgumentParser(description="Ingest 8-K filings into RAG store")

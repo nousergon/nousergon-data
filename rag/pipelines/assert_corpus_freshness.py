@@ -46,6 +46,10 @@ import json
 import logging
 import sys
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from rag.pipelines._watermarks import WatermarkStore
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +96,7 @@ _CAUSE_TEXT = {
 }
 
 
-def _parse_ts(raw) -> datetime | None:
+def _parse_ts(raw: str | None) -> datetime | None:
     if not raw:
         return None
     try:
@@ -106,7 +110,7 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if dt else None
 
 
-def _last_ingest(store, doc_type: str) -> datetime | None:
+def _last_ingest(store: WatermarkStore, doc_type: str) -> datetime | None:
     """Newest confirmed mark for ``doc_type`` across the whole store.
 
     That is the last time the news ingest confirmed a run, whatever its fetch
@@ -140,7 +144,7 @@ def assess(
     bucket: str,
     max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
     min_coverage: float = DEFAULT_MIN_COVERAGE,
-    s3_client=None,
+    s3_client: object | None = None,
     now: datetime | None = None,
 ) -> dict:
     """Return the freshness verdict for the current decision set.
