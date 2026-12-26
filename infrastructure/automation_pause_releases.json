@@ -85,6 +85,11 @@
     "re_exam": "2026-12-02",
     "release_when": "Brian rules on alpha-engine-config-I12715: delete with the v1 path at Crucible v2 phase 4 (alpha-engine-config-I9760), re-enable, or keep paused with a new re-exam. The issue that paused it (I6617, the 2026-08-07 ruling) is closed, so nothing else owns the switch back on."
   },
+  "events:alpha-research-thinktank-daily": {
+    "issue": "strategy-I282",
+    "re_exam": "2027-01-31",
+    "release_when": "Not released by re-enable. The owner stopped the Think Tank on 2026-12-26. The pause ends when the rule is deleted with its dispatcher, and this entry and the paused entry go with it."
+  },
   "events:overseer-intake-cw-alarm-state": {
     "issue": "alpha-engine-config-I6984",
     "re_exam": "2026-12-01",

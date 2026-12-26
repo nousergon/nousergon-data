@@ -413,10 +413,11 @@ def test_weekly_mirrors_the_v1_order(stack, tpl):
     not on D15/D16/D46, and at the tail its bounded wait would have to cover
     two workloads it does not read (tests/test_v1_collection_readiness_wait.py).
     alpha-engine-config-I11812 retires D34 and drops the workload: its ticker
-    list is empty by design, and D33's daily heal carries the same chronic heal."""
+    list is empty by design, and D33's daily heal carries the same chronic heal.
+    D16 and D46 are retired too, so rag-weekly-ingestion is gone."""
     weekly = {s["name"]: s for s in stack.schedules(tpl)}["data-collection-weekly"]["input"]
     assert weekly["workloads"] == [
-        "morning-enrich", "weekly-phase-one", "alternative-phase-two", "rag-weekly-ingestion",
+        "morning-enrich", "weekly-phase-one", "alternative-phase-two",
     ]
     assert weekly["require_trading_day"] is False
 

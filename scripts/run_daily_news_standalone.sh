@@ -83,34 +83,12 @@ set -a
 source /home/ec2-user/.alpha-engine.env 2>/dev/null || true
 set +a
 
-# ── RAG corpus-ingest secrets (alpha-engine-config#6063) ────────────────────
-# RAG_DATABASE_URL + VOYAGE_API_KEY come from SSM Parameter Store, NOT the
-# SCP'd .env — the Phase-2 SSM migration spot_data_weekly.sh documents
-# (2026-04-17 SF failure: RAG_DATABASE_URL truncated at an unquoted & in the
-# .env; SSM stores the value as an opaque string, no shell-parse fragility).
-# The dashboard role's tracked alpha-engine-ssm-read.json grants
-# ssm:GetParameter on /alpha-engine/*. Fail-loud: the RAG ingest is a designed
-# part of this run (config-I5702) — a missing secret is an environment error
-# that fails EVERY run, and the silent-degradation variant is exactly the bug
-# this fix closes (the ingest itself stays fail-soft in daily_news.py for
-# service-level failures: pgvector down, Voyage throttled).
-for name in RAG_DATABASE_URL VOYAGE_API_KEY; do
-    val=$(aws ssm get-parameter --name "/alpha-engine/$name" --with-decryption --query 'Parameter.Value' --output text --region "${AWS_REGION:-us-east-1}" 2>/dev/null || echo "")
-    if [ -z "$val" ]; then
-        echo "ERROR: could not fetch /alpha-engine/$name from SSM — required for RAG corpus ingest (alpha-engine-config#6063)" >> "$LOG"
-        exit 1
-    fi
-    export "$name=$val"
-    unset val
-done
-echo "RAG secrets fetched: RAG_DATABASE_URL, VOYAGE_API_KEY" >> "$LOG"
-
 # ── Preflight: prove the venv can import the run's real closure BEFORE
 # running (mirrors install-metron-intraday.sh — the 2026-07-29 incident class:
-# a missing import degrades silently for days). The RAG chain's lazy imports
-# sit inside daily_news.py's fail-soft try/except, so a missing dependency
-# would otherwise be swallowed into rag_status=error with no page.
-.venv/bin/python -c 'import collectors.daily_news; from rag.pipelines._watermarks import WatermarkStore; from rag.pipelines.ingest_news import ingest_articles; from rag.pipelines.run_news_pipeline import NEWS_DOC_TYPE, NEWS_SOURCE, _load_ticker_sector_map' >> "$LOG" 2>&1 || {
+# a missing import degrades silently for days). The company-list import sits
+# inside daily_news.py's fail-soft try/except, so a missing dependency would
+# otherwise only shorten the list.
+.venv/bin/python -c 'import collectors.daily_news; from rag.pipelines.run_news_pipeline import _load_ticker_name_map; from rag.pipelines._rag_scope import load_rag_scope_tickers' >> "$LOG" 2>&1 || {
     echo "ERROR: preflight import failed — the slim venv is missing a dependency of the daily-news chain (see traceback above)" >> "$LOG"
     exit 1
 }
