@@ -43,8 +43,11 @@ CONVENTION:
 from __future__ import annotations
 
 import logging
+from typing import Any, cast
 
 import pandas as pd
+
+from corporate_actions.share_split import is_share_split
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +56,7 @@ log = logging.getLogger(__name__)
 _FACTOR_NOOP_TOL = 1e-9
 
 
-def split_events(ticker: str, client=None) -> list[dict]:
+def split_events(ticker: str, client: Any = None) -> list[dict[str, Any]]:  # pyright: ignore[reportExplicitAny] - polygon client or a test fake
     """Return polygon's split events for ``ticker`` (ascending by date).
 
     Each event is ``{"execution_date": "YYYY-MM-DD", "split_from": int,
@@ -69,9 +72,9 @@ def split_events(ticker: str, client=None) -> list[dict]:
 
 def cumulative_factor(
     events: list[dict],
-    on_or_before_date,
+    on_or_before_date: Any,  # pyright: ignore[reportExplicitAny] - any pd.Timestamp-coercible date
     *,
-    reference_date=None,
+    reference_date: Any = None,  # pyright: ignore[reportExplicitAny] - any pd.Timestamp-coercible date
 ) -> float:
     """Cumulative multiplicative price factor to put ``on_or_before_date`` on
     the ``reference_date`` adjusted scale.
@@ -102,14 +105,17 @@ def restate_series_for_splits(
     df: pd.DataFrame,
     events: list[dict],
     *,
-    price_cols=("Open", "High", "Low", "Close", "VWAP", "Adj_Close"),
-    volume_cols=("Volume",),
+    price_cols: tuple[str, ...] = ("Open", "High", "Low", "Close", "VWAP", "Adj_Close"),
+    volume_cols: tuple[str, ...] = ("Volume",),
 ) -> pd.DataFrame:
     """Back-adjust a price DataFrame so its full history is split-consistent.
 
     For every split event, every row STRICTLY BEFORE the execution date has its
     price columns multiplied by ``split_from/split_to`` and its volume columns
-    divided by the same factor (share count moves inversely to price). Rows on
+    divided by the same factor (share count moves inversely to price). Volume
+    moves only for a share-count change (``share_split.is_share_split``): a
+    spin-off or other distribution polygon writes as a split ratio (1000:1061,
+    100:239) restates price alone, as the declared spin-off path does. Rows on
     or after the latest split are left untouched — they already define the
     current adjusted scale. Returns a new frame (input is not mutated); a frame
     with no in-range splits is returned unchanged (no copy).
@@ -139,14 +145,24 @@ def restate_series_for_splits(
         # No row needs restating (all splits predate the series, or none in range).
         return df
 
+    share_events: list[dict[str, object]] = [
+        cast("dict[str, object]", ev) for ev in cast("list[object]", events)
+        if _is_share_event(cast("dict[str, object]", ev))
+    ]
+    volume_factors = pd.Series(
+        [cumulative_factor(share_events, ts) for ts in idx],  # pyright: ignore[reportUnknownVariableType] - pandas index is untyped
+        index=df.index,
+        dtype="float64",
+    )
+
     out = df.copy()
     for col in price_cols:
         if col in out.columns:
             out[col] = out[col] * factors
     for col in volume_cols:
-        if col in out.columns:
+        if col in out.columns and bool((volume_factors - 1.0).abs().max() > _FACTOR_NOOP_TOL):
             # Volume scales inversely; keep integer-ish volumes round.
-            out[col] = (out[col] / factors).round()
+            out[col] = (out[col] / volume_factors).round()  # pyright: ignore[reportUnknownMemberType] - pandas column is untyped
     log.info(
         "Restated %d row(s) across %d split event(s) — full-history "
         "split-consistent (data#1298)",
@@ -154,3 +170,11 @@ def restate_series_for_splits(
         len(events),
     )
     return out
+
+
+def _is_share_event(ev: dict[str, object]) -> bool:
+    """Whether a split event moves the share count (and so volume)."""
+    try:
+        return is_share_split(float(cast(float, ev["split_from"])), float(cast(float, ev["split_to"])))
+    except (KeyError, TypeError, ValueError):
+        return False
