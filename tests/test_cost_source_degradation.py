@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
-import sys
 import types
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,17 +15,7 @@ import pytest
 
 @pytest.fixture
 def collector(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
-    """Load the Lambda with temporary dependency stubs that cannot leak."""
-    fleet = types.ModuleType("nousergon_lib.flow_doctor_fleet")
-    fleet.FleetTelegramTopic = types.SimpleNamespace(OPS_HEALTH="OPS_HEALTH")  # type: ignore[attr-defined]
-    package = types.ModuleType("nousergon_lib")
-    package.flow_doctor_fleet = fleet  # type: ignore[attr-defined]
-    telegram = types.ModuleType("flow_doctor_telegram")
-    telegram.notify_via_flow_doctor = lambda *args, **kwargs: True  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "nousergon_lib", package)
-    monkeypatch.setitem(sys.modules, "nousergon_lib.flow_doctor_fleet", fleet)
-    monkeypatch.setitem(sys.modules, "flow_doctor_telegram", telegram)
-
+    """Load the Lambda; tests patch ``collector.alerts.publish``."""
     module_path = Path(__file__).parents[1] / "infrastructure/lambdas/expense-collector/index.py"
     monkeypatch.syspath_prepend(str(module_path.parent))
     spec = importlib.util.spec_from_file_location("expense_collector_cost_source_test", module_path)
@@ -113,8 +102,8 @@ def test_alert_contains_groups_and_empty_scan_is_silent(
 ) -> None:  # noqa: ANN401
     sent: list[tuple[str, dict[str, object]]] = []
     monkeypatch.setattr(
-        collector, "notify_via_flow_doctor",
-        lambda text, **kwargs: sent.append((text, kwargs)) or True,
+        collector.alerts, "publish",
+        lambda text, **kwargs: sent.append((text, kwargs)) or types.SimpleNamespace(any_ok=True),
     )
     counts = {
         ("2026-11-20", "alpha", "unpriced"): 2,
@@ -134,8 +123,8 @@ def test_alert_dedup_identity_is_stable_until_degraded_rows_change(
 ) -> None:  # noqa: ANN401
     dedup_keys: list[str] = []
     monkeypatch.setattr(
-        collector, "notify_via_flow_doctor",
-        lambda _text, **kwargs: dedup_keys.append(kwargs["dedup_key"]) or True,
+        collector.alerts, "publish",
+        lambda _text, **kwargs: dedup_keys.append(kwargs["dedup_key"]) or types.SimpleNamespace(any_ok=True),
     )
     existing = {("2026-11-20", "alpha", "unpriced"): 1}
 
@@ -168,7 +157,7 @@ def test_scan_and_notification_failures_are_nonfatal_and_loud(
     caplog.clear()
 
     monkeypatch.setattr(
-        collector, "notify_via_flow_doctor",
+        collector.alerts, "publish",
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("telegram down")),
     )
     with caplog.at_level(logging.WARNING):

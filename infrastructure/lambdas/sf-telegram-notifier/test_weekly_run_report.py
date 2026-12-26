@@ -20,7 +20,7 @@ import weekly_run_report as wr  # noqa: E402
 
 RUN_DATE = "2026-10-23"
 EXEC_ARN = (
-    "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:"
+    "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:"
     "83096d39-1e13-a1e9-358b-7324edd62588_bd991acb-c502-d1fe-7bec-1af17ef43f04"
 )
 START = datetime(2026, 10, 24, 9, 0, 49, tzinfo=timezone.utc)

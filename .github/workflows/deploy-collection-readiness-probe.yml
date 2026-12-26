@@ -18,7 +18,7 @@ name: Deploy collection-readiness-probe
 # IAM: no change needed. github-actions-lambda-deploy's LambdaUpdate
 # statement already grants GetFunction / GetFunctionConfiguration /
 # UpdateFunctionCode / UpdateFunctionConfiguration on
-# arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-*, which
+# arn:aws:lambda:us-east-1:<account-id>:function:alpha-engine-*, which
 # covers alpha-engine-collection-readiness-probe.
 
 on:

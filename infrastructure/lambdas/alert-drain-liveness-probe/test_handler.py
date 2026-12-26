@@ -7,6 +7,7 @@ pattern, simpler payload (a relaunch needs no reconstructed fields, just
 
 from __future__ import annotations
 
+import importlib
 import json
 import sys
 from pathlib import Path
@@ -33,8 +34,8 @@ class FakeClientError(Exception):
 
 @pytest.fixture(autouse=True)
 def reset_notify(monkeypatch):
-    mock = MagicMock(return_value=True)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock)
+    mock = MagicMock(return_value=MagicMock(any_ok=True))
+    monkeypatch.setattr(index.alerts, "publish", mock)
     yield mock
 
 
@@ -91,6 +92,29 @@ def _run(event, *, ec2=None, s3=None, lam=None):
     return result, ec2, s3, lam
 
 
+def test_lambda_crash_and_error_line_reach_krepis_alerts_publish(monkeypatch):
+    """Prevents a deployed Lambda whose crash or ERROR line reaches nobody now
+    that flow-doctor is retired: module-top ``setup_logging(alert_source=...)``
+    plus ``@monitor_handler`` must hand both to ``krepis.alerts.publish``."""
+    publish = MagicMock()
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "alpha-engine-alert-drain-liveness-probe")
+    importlib.reload(index)  # module-top setup_logging now sees a deployed runtime
+    monkeypatch.setattr(index.alerts, "publish", publish)
+    try:
+        index.logger.error("reclaim ledger unreadable")
+        ec2 = _make_ec2()
+        ec2.describe_tags.side_effect = RuntimeError("describe_tags down")
+        with pytest.raises(RuntimeError, match="describe_tags down"):
+            _run(_reclaim_event(), ec2=ec2)
+    finally:
+        monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME")
+        importlib.reload(index)
+    texts = [c.args[0] for c in publish.call_args_list]
+    assert {c.kwargs["source"] for c in publish.call_args_list} == {"alert-drain-liveness-probe"}
+    assert any(t.startswith("reclaim ledger unreadable") for t in texts)
+    assert any("Uncaught RuntimeError: describe_tags down" in t for t in texts)
+
+
 def test_scheduled_probe_event_is_a_documented_noop():
     result, _, s3, lam = _run({})
     assert result == {"reclaim_event": False, "noop": True}
@@ -119,7 +143,7 @@ def test_reclaim_event_for_non_drain_box_exits_quietly():
     assert result["watch_box"] is False
     s3.head_object.assert_not_called()
     lam.invoke.assert_not_called()
-    index.notify_via_flow_doctor.assert_not_called()
+    index.alerts.publish.assert_not_called()
 
 
 def test_reclaim_with_completion_marker_is_clean_exit():
@@ -129,7 +153,7 @@ def test_reclaim_with_completion_marker_is_clean_exit():
     assert result["completed"] is True
     assert s3.head_object.call_args.kwargs["Key"] == COMPLETION_KEY
     lam.invoke.assert_not_called()
-    index.notify_via_flow_doctor.assert_not_called()
+    index.alerts.publish.assert_not_called()
 
 
 def test_reclaim_with_missing_run_id_tag_escalates_loud():
@@ -138,8 +162,8 @@ def test_reclaim_with_missing_run_id_tag_escalates_loud():
     assert result["reason"] == "missing_discriminator_tag"
     assert result["escalated"] is True
     lam.invoke.assert_not_called()
-    kwargs = index.notify_via_flow_doctor.call_args.kwargs
-    assert kwargs["silent"] is False
+    kwargs = index.alerts.publish.call_args.kwargs
+    assert "silent" not in kwargs  # an escalation pushes
     assert kwargs["severity"] == "error"
 
 
@@ -166,8 +190,8 @@ def test_first_mid_run_death_relaunches_once_with_record_before_invoke():
         # run_id the dispatcher mints resets the bound it is supposed to spend.
         "lineage_id": RUN_ID,
     }
-    index.notify_via_flow_doctor.assert_called_once()
-    assert index.notify_via_flow_doctor.call_args.kwargs["silent"] is True
+    index.alerts.publish.assert_called_once()
+    assert index.alerts.publish.call_args.kwargs["silent"] is True
 
 
 def test_duplicate_notification_for_same_dead_instance_is_a_noop():
@@ -176,7 +200,7 @@ def test_duplicate_notification_for_same_dead_instance_is_a_noop():
     assert result["duplicate_notification"] is True
     lam.invoke.assert_not_called()
     s3.put_object.assert_not_called()
-    index.notify_via_flow_doctor.assert_not_called()
+    index.alerts.publish.assert_not_called()
 
 
 def test_second_death_for_different_instance_escalates_loud_not_relaunch():
@@ -186,9 +210,9 @@ def test_second_death_for_different_instance_escalates_loud_not_relaunch():
     assert result["escalated"] is True
     lam.invoke.assert_not_called()
     s3.put_object.assert_not_called()
-    kwargs = index.notify_via_flow_doctor.call_args.kwargs
-    assert kwargs["silent"] is False
-    assert "SECOND watch-box death" in index.notify_via_flow_doctor.call_args.args[0]
+    kwargs = index.alerts.publish.call_args.kwargs
+    assert "silent" not in kwargs  # an escalation pushes
+    assert "SECOND watch-box death" in index.alerts.publish.call_args.args[0]
 
 
 def test_invoke_failure_still_records_ledger_and_escalates():
@@ -199,7 +223,7 @@ def test_invoke_failure_still_records_ledger_and_escalates():
     assert result["reason"] == "invoke_failed"
     assert result["escalated"] is True
     s3.put_object.assert_called_once()
-    assert index.notify_via_flow_doctor.call_args.kwargs["severity"] == "error"
+    assert index.alerts.publish.call_args.kwargs["severity"] == "error"
 
 
 def test_dead_drill_box_never_relaunches_or_escalates():
@@ -212,7 +236,7 @@ def test_dead_drill_box_never_relaunches_or_escalates():
     assert result["relaunched"] is False
     s3.put_object.assert_not_called()
     lam.invoke.assert_not_called()
-    index.notify_via_flow_doctor.assert_not_called()
+    index.alerts.publish.assert_not_called()
 
 
 def test_completed_drill_box_is_clean_no_relaunch_no_page():
@@ -223,7 +247,7 @@ def test_completed_drill_box_is_clean_no_relaunch_no_page():
     assert result["drill"] is True
     assert result["completed"] is True
     lam.invoke.assert_not_called()
-    index.notify_via_flow_doctor.assert_not_called()
+    index.alerts.publish.assert_not_called()
 
 
 def test_keys_derived_from_run_id():
@@ -259,10 +283,10 @@ class TestOnlyAReclaimMayRelaunch:
 
     def test_that_escalation_is_loud(self):
         _run(_terminated_event())
-        kwargs = index.notify_via_flow_doctor.call_args.kwargs
-        assert kwargs["silent"] is False
+        kwargs = index.alerts.publish.call_args.kwargs
+        assert "silent" not in kwargs  # an escalation pushes
         assert kwargs["severity"] == "error"
-        assert "NOT reclaimed" in index.notify_via_flow_doctor.call_args.args[0]
+        assert "NOT reclaimed" in index.alerts.publish.call_args.args[0]
 
     def test_a_spot_interruption_warning_still_relaunches(self):
         """The fix must not disarm the case the probe exists for."""
@@ -277,12 +301,12 @@ class TestOnlyAReclaimMayRelaunch:
         assert result["completed"] is True
         assert "reason" not in result
         lam.invoke.assert_not_called()
-        index.notify_via_flow_doctor.assert_not_called()
+        index.alerts.publish.assert_not_called()
 
     def test_the_workload_failure_page_dedups_per_lineage(self):
         """A stuck lane pages once per chain, not once per box."""
         _run(_terminated_event())
-        key = index.notify_via_flow_doctor.call_args.kwargs["dedup_key"]
+        key = index.alerts.publish.call_args.kwargs["dedup_key"]
         assert key.endswith(f":workload_failure:{RUN_ID}")
 
 
@@ -333,7 +357,7 @@ class TestTheBoundKeysOnLineage:
     def test_second_death_page_dedups_per_lineage(self):
         s3 = _make_s3(relaunch={"dead_instance_id": "i-first"})
         _run(_reclaim_event(instance_id="i-second"), s3=s3)
-        key = index.notify_via_flow_doctor.call_args.kwargs["dedup_key"]
+        key = index.alerts.publish.call_args.kwargs["dedup_key"]
         assert key.endswith(f":second_death:{RUN_ID}")
 
     def test_the_ledger_records_both_identities(self):

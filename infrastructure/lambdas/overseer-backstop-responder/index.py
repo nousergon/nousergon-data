@@ -176,7 +176,6 @@ ALARM_ACTIONS: dict[str, dict] = {
 DISPATCH_FLAGS = [
     ("router", ROUTER_FUNCTION, "OVERSEER_DISPATCH_ENABLED"),
     ("alert-drain", "alpha-engine-alert-drain-dispatcher", "ALERT_DRAIN_DISPATCH_ENABLED"),
-    ("ci-watch", "alpha-engine-ci-watch-dispatcher", "CI_WATCH_DISPATCH_ENABLED"),
     ("sf-watch", "alpha-engine-sf-watch-spot-dispatcher", "SF_WATCH_DISPATCH_ENABLED"),
 ]
 
@@ -669,7 +668,7 @@ def _resolution_line(outcome: dict) -> str:
             "and a second firing inside the cooldown escalates to a person.")
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict, context: object) -> dict:  # noqa: ARG001 — Lambda contract
     now = _utcnow()
     # Default ALARM: an event we could not parse is treated as an incident, not
     # silently downgraded to a recovery. Failing toward the loud side is the

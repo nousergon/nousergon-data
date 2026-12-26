@@ -17,7 +17,7 @@
 # events:DescribeRule/ListTargetsByRule + states:DescribeStateMachine +
 # lambda:GetFunctionConfiguration + ec2:Describe{Images,SecurityGroups,Subnets}
 # + sqs:GetQueueUrl + s3 Get/List on the run-window prefixes + s3 Get/Put on the
-# dedup state key + dynamodb on the flow-doctor store. NO InvokeFunction / EC2
+# dedup state key + the krepis.alerts state (markers, tier registry, bus). NO InvokeFunction / EC2
 # mutate — this probe never acts.
 #
 # alpha-engine-config-I2901/I2906 (2026-07-21): added states:ListExecutions +
@@ -86,7 +86,9 @@ POLICY_NAME="alpha-engine-overseer-liveness-probe-policy"
 SCHED_ROLE_NAME="alpha-engine-overseer-liveness-probe-scheduler-role"
 SCHED_POLICY_NAME="invoke-overseer-liveness-probe"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 FN_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
 SCHED_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${SCHED_ROLE_NAME}"
@@ -142,7 +144,6 @@ echo "Installing deps into ${PKG} (Lambda-safe Docker pip)..."
 bash "${LAMBDAS_DIR}/lambda_pip_install.sh" "${PKG}" "${SCRIPT_DIR}/requirements.txt"
 
 cp "${SCRIPT_DIR}/index.py" "${PKG}/index.py"
-cp "${SCRIPT_DIR}/../flow_doctor_telegram.py" "${PKG}/flow_doctor_telegram.py"
 # The playbook registry is this probe's check table — bundled from the repo
 # SSoT so a registry edit deploys through the normal code path (mirrors
 # overseer-dispatcher/deploy.sh; pinned by
@@ -187,7 +188,7 @@ if $BOOTSTRAP; then
     run aws lambda create-function --function-name "${FUNCTION_NAME}" \
       --runtime python3.12 --role "${ROLE_ARN}" --handler index.handler \
       --zip-file "fileb://${ZIP}" --timeout 60 --memory-size 256 \
-      --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' --region "${REGION}" \
+      --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' --region "${REGION}" \
       --query 'FunctionArn' --output text
   else
     echo "  Lambda exists, code will be updated in step 3"
@@ -289,10 +290,10 @@ echo "✓ Code deployed."
 # under `set -e` rather than printing a reassurance.
 check_iam_policy_on_deploy "${ROLE_NAME}" "${POLICY_NAME}" "${SCRIPT_DIR}/iam-policy.json"
 
-echo "Updating Lambda environment (flow-doctor SSM hydration)..."
+echo "Updating Lambda environment..."
 run aws lambda update-function-configuration \
   --function-name "${FUNCTION_NAME}" \
-  --environment 'Variables={LOG_LEVEL=INFO,FLOW_DOCTOR_ENABLED=1,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' \
+  --environment 'Variables={LOG_LEVEL=INFO,ALPHA_ENGINE_DEPLOYED=1,ACCOUNT_ID='"${ACCOUNT_ID}"'}' \
   --region "${REGION}" \
   --query 'LastUpdateStatus' --output text
 if ! $DRY_RUN; then

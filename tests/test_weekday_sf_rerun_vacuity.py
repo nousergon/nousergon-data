@@ -222,7 +222,7 @@ def _wire(mod, monkeypatch, key, rerun_input):
     return fake
 
 
-ARN = "arn:aws:states:us-east-1:711398986525:execution:ne-postclose-trading-pipeline:x"
+ARN = "arn:aws:states:us-east-1:123456789012:execution:ne-postclose-trading-pipeline:x"
 
 
 def test_dry_run_reports_the_vacuous_verdict(mod, monkeypatch, capsys):

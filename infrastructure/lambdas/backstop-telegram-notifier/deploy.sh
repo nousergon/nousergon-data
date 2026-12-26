@@ -28,7 +28,9 @@ ROLE_NAME="alpha-engine-backstop-telegram-notifier-role"
 POLICY_NAME="alpha-engine-backstop-telegram-notifier-policy"
 BACKSTOP_TOPIC_NAME="alpha-engine-alarm-backstop"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # DRY_RUN honors an ambient env var (true/1/yes) as well as the --dry-run flag.
 case "${DRY_RUN:-false}" in

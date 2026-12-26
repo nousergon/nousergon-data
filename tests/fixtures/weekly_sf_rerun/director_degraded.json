@@ -6,11 +6,11 @@
    "id": 1,
    "previousEventId": 0,
    "executionStartedEventDetails": {
-    "input": "{\"pipeline_role\": \"watch-rerun\", \"run_date\": \"2026-08-01\", \"skip_aggregate_costs\": true, \"skip_backtester_stage_only\": true, \"skip_challenger_shadow\": true, \"skip_counterfactual\": true, \"skip_data_phase1\": true, \"skip_data_phase2\": true, \"skip_eval_judge\": true, \"skip_morning_enrich\": true, \"skip_portfolio_optimizer_backtest\": true, \"skip_predictor_backtest\": true, \"skip_predictor_training\": true, \"skip_rag_ingestion\": true, \"skip_rationale_clustering\": true, \"skip_regime_retrospective_eval\": true, \"skip_regime_substrate\": true, \"skip_replay_concordance\": true, \"skip_scanner\": true, \"skip_signals_envelope\": true, \"skip_thinktank_coverage\": true, \"sns_topic_arn\": \"arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts\"}",
+    "input": "{\"pipeline_role\": \"watch-rerun\", \"run_date\": \"2026-08-01\", \"skip_aggregate_costs\": true, \"skip_backtester_stage_only\": true, \"skip_challenger_shadow\": true, \"skip_counterfactual\": true, \"skip_data_phase1\": true, \"skip_data_phase2\": true, \"skip_eval_judge\": true, \"skip_morning_enrich\": true, \"skip_portfolio_optimizer_backtest\": true, \"skip_predictor_backtest\": true, \"skip_predictor_training\": true, \"skip_rag_ingestion\": true, \"skip_rationale_clustering\": true, \"skip_regime_retrospective_eval\": true, \"skip_regime_substrate\": true, \"skip_replay_concordance\": true, \"skip_scanner\": true, \"skip_signals_envelope\": true, \"skip_thinktank_coverage\": true, \"sns_topic_arn\": \"arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts\"}",
     "inputDetails": {
      "truncated": false
     },
-    "roleArn": "arn:aws:iam::711398986525:role/alpha-engine-step-functions-role"
+    "roleArn": "arn:aws:iam::123456789012:role/alpha-engine-step-functions-role"
    }
   },
   {
@@ -28,7 +28,7 @@
    "previousEventId": 2,
    "stateExitedEventDetails": {
     "name": "InitializeInput",
-    "output": "{\"research_dry\":false,\"data_phase2_dry\":false,\"skip_backtester_stage_only\":true,\"skip_rationale_clustering\":true,\"skip_eval_judge\":true,\"pipeline_label\":\"\",\"skip_challenger_shadow\":true,\"skip_rag_ingestion\":true,\"skip_scanner\":true,\"skip_replay_concordance\":true,\"preflight_args\":\"\",\"skip_predictor_backtest\":true,\"skip_counterfactual\":true,\"skip_morning_enrich\":true,\"pipeline_role\":\"watch-rerun\",\"skip_thinktank_coverage\":true,\"skip_predictor_training\":true,\"sns_topic_arn\":\"arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts\",\"regime_action\":\"produce\",\"skip_portfolio_optimizer_backtest\":true,\"skip_data_phase2\":true,\"skip_regime_retrospective_eval\":true,\"skip_data_phase1\":true,\"skip_weekly_run_day_gate\":false,\"skip_signals_envelope\":true,\"skip_regime_substrate\":true,\"skip_aggregate_costs\":true,\"run_date\":\"2026-08-01\"}",
+    "output": "{\"research_dry\":false,\"data_phase2_dry\":false,\"skip_backtester_stage_only\":true,\"skip_rationale_clustering\":true,\"skip_eval_judge\":true,\"pipeline_label\":\"\",\"skip_challenger_shadow\":true,\"skip_rag_ingestion\":true,\"skip_scanner\":true,\"skip_replay_concordance\":true,\"preflight_args\":\"\",\"skip_predictor_backtest\":true,\"skip_counterfactual\":true,\"skip_morning_enrich\":true,\"pipeline_role\":\"watch-rerun\",\"skip_thinktank_coverage\":true,\"skip_predictor_training\":true,\"sns_topic_arn\":\"arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts\",\"regime_action\":\"produce\",\"skip_portfolio_optimizer_backtest\":true,\"skip_data_phase2\":true,\"skip_regime_retrospective_eval\":true,\"skip_data_phase1\":true,\"skip_weekly_run_day_gate\":false,\"skip_signals_envelope\":true,\"skip_regime_substrate\":true,\"skip_aggregate_costs\":true,\"run_date\":\"2026-08-01\"}",
     "outputDetails": {
      "truncated": false
     }

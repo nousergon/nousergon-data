@@ -10,9 +10,7 @@ of the 3 Step Functions, checks whether at least one execution started in
 the expected window. If a check fails, publishes an alert via
 ``nousergon_lib.alerts.publish`` to a DISTINCT SNS topic
 (``alpha-engine-watchdog-alerts``, NOT the existing ``alpha-engine-alerts``
-topic) and routes Telegram through flow-doctor forum topics
-(``PIPELINE_OBSERVER_TELEGRAM_TOPICS`` — config#1742 T2) — channel
-independence preserved per plan doc §3.5.
+topic) and to Telegram in the same call.
 
 **Per-SF watchdog semantics:**
 
@@ -160,8 +158,8 @@ early-warning once the median crosses ``WARN_TREND_TIME_PT``. Requires at
 least 3 of the 5 days present or the trend check is skipped (insufficient
 data), never fabricated from fewer points.
 
-No new SNS topic / Telegram channel — reuses ``WATCHDOG_SNS_TOPIC_ARN`` +
-``notify_via_flow_doctor`` exactly like the 3 existing checks, via a
+No new SNS topic / Telegram channel — reuses ``WATCHDOG_SNS_TOPIC_ARN``
+exactly like the 3 existing checks, via a
 shared ``_publish_watchdog_alert`` helper factored out of ``_check_sf``'s
 alert path (config#2412 PR — DRY, no behavior change to the 3 existing
 checks).
@@ -193,14 +191,12 @@ from nousergon_lib.trading_calendar import (
     next_trading_day,
     previous_trading_day,
 )
-from flow_doctor_telegram import notify_via_flow_doctor
-from nousergon_lib.flow_doctor_fleet import PIPELINE_OBSERVER_TELEGRAM_TOPICS
+from krepis.logging import monitor_handler, setup_logging
 
 # The weekly-SF silence deadman's slot derivation + classification
 # (alpha-engine-config#6738). ONE implementation, two entry points: the
 # operator CLI at ``scripts/weekly_sf_silence_deadman.py`` and this Lambda.
-# deploy.sh copies that file flat into the zip alongside index.py — the same
-# device already used for ``flow_doctor_telegram.py`` — so the scheduled check
+# deploy.sh copies that file flat into the zip alongside index.py, so the scheduled check
 # and the manual rerun can never diverge in what they consider a silent slot.
 # Its module-level imports are stdlib only (boto3 is imported inside its
 # ``main``), so this costs the Lambda no cold-start weight beyond the file.
@@ -229,11 +225,11 @@ except ModuleNotFoundError:  # in-repo layout (pytest, ci.yml glob runner)
     )
 
 
+# ERROR lines and an uncaught handler exception become alerts under the same
+# source as the watchdog's own alerts.
+setup_logging("pipeline-watchdog", alert_source="alpha-engine-pipeline-watchdog")
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
-
-_FLOW_NAME = "pipeline-watchdog"
-_DB_BASENAME = "flow_doctor_pipeline_watchdog"
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
 ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
@@ -800,9 +796,8 @@ def _count_executions_in_window(
     )
 
 
-#: alpha-engine-config-I13257: flow-doctor >= 0.19.7 moves a sender's own
-#: ``Resolution:`` line into the Telegram footer in place of "none tracked
-#: yet". Message substring -> the tracked item that resolves it, first match
+#: alpha-engine-config-I13257: krepis.alerts.publish keeps a sender's own
+#: ``Resolution:`` line in place of its default "none tracked yet". Message substring -> the tracked item that resolves it, first match
 #: wins; no match leaves the default. Only durable arcs belong here, never a
 #: one-day incident (the nightly sweep files those).
 ALERT_RESOLUTIONS = (
@@ -843,38 +838,22 @@ def _publish_watchdog_alert(
         severity=severity,
         source="alpha-engine-pipeline-watchdog",
         sns=True,
-        telegram=False,
+        telegram=True,
         sns_topic_arn=WATCHDOG_SNS_TOPIC_ARN,
         dedup_key=dedup_key,
         dedup_window_min=dedup_window_min,
+        chat_cooldown="key",
     )
-    # Only an explicit True from publish() suppresses Telegram: a missing or
-    # malformed verdict must still page rather than silence the channel.
     dedup_skipped = getattr(cast(object, result), "dedup_skipped", False) is True
-    telegram_ok = False
-    if not dedup_skipped:
-        telegram_ok = notify_via_flow_doctor(
-            message,
-            silent=False,
-            severity=severity,
-            dedup_key=dedup_key,
-            flow_name=_FLOW_NAME,
-            topics=PIPELINE_OBSERVER_TELEGRAM_TOPICS,
-            db_basename=_DB_BASENAME,
-            context=context,  # pyright: ignore[reportUnknownArgumentType]
-            # Must match the SNS/bus alerts.publish() source= above exactly —
-            # both paths alert on the same event, and the registered
-            # `pipeline_watchdog_stuck_sf` class in playbooks.yaml keys on this
-            # string (config-I3513).
-            source="alpha-engine-pipeline-watchdog",
-        )
+    telegram_ok = getattr(getattr(cast(object, result), "telegram", None), "ok", False) is True
     logger.warning(
-        "watchdog ALERT: severity=%s dedup_key=%s sns_ok=%s telegram_ok=%s dedup_skipped=%s",
+        "watchdog ALERT: severity=%s dedup_key=%s sns_ok=%s telegram_ok=%s dedup_skipped=%s context=%s",
         severity,
         dedup_key,
         result.sns.ok,
         telegram_ok,
         dedup_skipped,
+        context,  # pyright: ignore[reportUnknownArgumentType]
     )
     return (
         f"sns_ok={result.sns.ok} telegram_ok={telegram_ok} "
@@ -2049,7 +2028,8 @@ def _check_weekly_silence(
         # The check reports UNKNOWN, never OK — an unreadable declaration is
         # never rendered as "no silent slots".
         reason = f"{type(exc).__name__}: {exc}"
-        logger.error(
+        # WARNING, not ERROR: the watchdog alert below is this failure's one alert.
+        logger.warning(
             "weekly-silence deadman DEGRADED: cannot read %s — %s",
             CADENCE_SSM_PARAM, reason,
         )
@@ -2165,6 +2145,7 @@ def _check_weekly_silence(
     )
 
 
+@monitor_handler
 def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 — Lambda contract
     """EventBridge cron handler. Runs the 3 per-SF liveness checks, the
     preopen schedule-buffer canary, and the 2 prior-day failed-run checks,

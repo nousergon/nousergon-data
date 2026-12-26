@@ -1,0 +1,64 @@
+# A made-up environment registry for tests (nousergon_lib.env schema v1).
+#
+# Since nousergon-lib v0.124.344 the library ships no deployment values:
+# nousergon_lib.env raises RegistryNotConfiguredError unless NE_ENV_REGISTRY
+# names a registry file. The operator's real registry is private; public CI
+# reads this one instead. Every value here is fake: no account, bucket, topic
+# or stack below exists. Validate with:
+#   python -m nousergon_lib.env check --registry tests/fixtures/env_registry.yaml --default-only stacks.orchestration
+schema_version: 1
+default: prod
+environments:
+  prod:
+    account: "000000000000"
+    region: us-east-1
+    buckets:
+      research: example-research
+      crucible: example-crucible
+    stores: {}
+    stacks:
+      data_collection: example-data-collection
+      orchestration: example-orchestration
+    state_store:
+      neon_branch: example-main
+    topics:
+      alerts: example-alerts
+      pages_muted: example-pages-muted
+    instances: {}
+    ssm_prefixes:
+      config: /example/
+    llm_cap_usd: 10.0
+    alert_routing: page
+    trader:
+      routing_allowed: []
+    universe:
+      scope: full
+      bucket: research
+      key: example/universe.json
+    schedules_et: {}
+  staging:
+    account: "111111111111"
+    region: us-east-1
+    buckets:
+      research: example-research
+      crucible: example-staging-crucible
+    stores: {}
+    stacks:
+      data_collection: example-data-collection
+    state_store:
+      neon_branch: example-staging
+    topics:
+      alerts: example-staging-pages-muted
+      pages_muted: example-staging-pages-muted
+    instances: {}
+    ssm_prefixes:
+      config: /example-staging/
+    llm_cap_usd: 1.0
+    alert_routing: digest
+    trader:
+      routing_allowed: []
+    universe:
+      scope: full
+      bucket: research
+      key: example/universe.json
+    schedules_et: {}

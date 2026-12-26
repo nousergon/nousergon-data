@@ -360,8 +360,8 @@ def test_notify_never_raises_even_when_the_sink_import_is_broken(mod, monkeypatc
     real_import = builtins.__import__
 
     def _boom_import(name, *a, **kw):
-        if name == "flow_doctor_telegram":
-            raise ImportError("simulated: flow_doctor_telegram unavailable")
+        if name == "krepis":
+            raise ImportError("simulated: krepis unavailable")
         return real_import(name, *a, **kw)
 
     monkeypatch.setattr(builtins, "__import__", _boom_import)
@@ -372,24 +372,19 @@ def test_notify_never_raises_even_when_the_sink_import_is_broken(mod, monkeypatc
     )
 
 
-def test_notify_passes_explicit_source_to_notify_via_flow_doctor(mod, monkeypatch):
+def test_notify_passes_explicit_source_to_alerts_publish(mod, monkeypatch):
     """Regression guard for config-I3513: notify() must pass an explicit
-    ``source=`` to ``notify_via_flow_doctor``, matching its own
-    ``flow_name`` ("arctic-migration"). Before this fix it passed no
-    ``source`` at all — and unlike a Lambda, this script has no
-    ``AWS_LAMBDA_FUNCTION_NAME`` fallback either, so the resulting bus
-    event's attribution resolved to ``None`` entirely."""
-    lambdas_dir = str(REPO_ROOT / "infrastructure" / "lambdas")
-    monkeypatch.syspath_prepend(lambdas_dir)
-    import flow_doctor_telegram as fdt
+    ``source=`` ("arctic-migration"). This script has no
+    ``AWS_LAMBDA_FUNCTION_NAME`` fallback, so without it the bus event's
+    attribution resolves to ``None`` and the registry row never matches."""
+    from krepis import alerts
 
     calls = []
 
-    def _fake_notify(*args, **kwargs):
+    def _fake_publish(*args, **kwargs):
         calls.append(kwargs)
-        return True
 
-    monkeypatch.setattr(fdt, "notify_via_flow_doctor", _fake_notify)
+    monkeypatch.setattr(alerts, "publish", _fake_publish)
 
     mod.notify(
         outcome="success", severity="info", text="hi", dedup_key="k",
@@ -397,10 +392,6 @@ def test_notify_passes_explicit_source_to_notify_via_flow_doctor(mod, monkeypatc
     )
     assert len(calls) == 1
     assert calls[0]["source"] == "arctic-migration"
-    assert calls[0]["flow_name"] == "arctic-migration"
-
-
-# ── write_completion_marker() best-effort swallow ────────────────────────
 
 
 def test_write_completion_marker_swallows_s3_failure(mod, monkeypatch):

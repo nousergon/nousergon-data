@@ -472,7 +472,7 @@ class WeeklyPreflightExecutionInputForwardingTests(unittest.TestCase):
             "skip_scanner": True,
             "skip_aggregate_costs": False,
             "pipeline_role": "watch-rerun",
-            "sns_topic_arn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+            "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts",
         }
         self._handler()(event, None)
         self.assertEqual(recorded["run_date"], "2026-08-16")

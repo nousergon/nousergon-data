@@ -41,7 +41,9 @@ FUNCTION_NAME="alpha-engine-changelog-cloudwatch-mirror"
 ROLE_NAME="alpha-engine-changelog-cloudwatch-mirror-role"
 POLICY_NAME="alpha-engine-changelog-cloudwatch-mirror-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 SUBSCRIPTION_FILTER_NAME="alpha-engine-error-mirror"
 # Subscription filter pattern — matches lines containing any of:
 #   ERROR, CRITICAL, "Task timed out". Quoted strings are required for
@@ -68,11 +70,8 @@ TARGET_FUNCTIONS=(
   # mirrors are deliberately EXCLUDED per the recursion guard above and get a
   # CloudWatch Errors alarm instead (watch-the-watchers — config#1273 follow-up).
   "alpha-engine-eod-backstop"
-  "alpha-engine-eod-success-friday-shell-trigger"
   "alpha-engine-freshness-monitor"
-  "alpha-engine-friday-shell-run-report"
   "alpha-engine-pipeline-watchdog"
-  "alpha-engine-saturday-integrity-sentinel"
   "alpha-engine-saturday-sf-watch-dispatcher"
   "alpha-engine-sf-telegram-notifier"
   "alpha-engine-spot-orphan-reaper"

@@ -81,7 +81,7 @@ expects**, does a matching execution exist?
   each genuinely new silent day pages exactly once even though it stays
   visible in the look-back for four more firings.
 - Slot derivation is **imported** from `scripts/weekly_sf_silence_deadman.py`
-  (packaged flat into the zip by `deploy.sh`, like `flow_doctor_telegram.py`),
+  (packaged flat into the zip by `deploy.sh`),
   so the scheduled check and the manual rerun
   (`./scripts/weekly_sf_silence_deadman.py --live`) cannot disagree.
 - Deliberately **not** rebuilt on `AWS/States ExecutionsStarted`: that metric
@@ -188,7 +188,7 @@ Bootstrap is idempotent — re-running creates only missing resources.
 
 ```bash
 aws sns subscribe \
-  --topic-arn arn:aws:sns:us-east-1:711398986525:alpha-engine-watchdog-alerts \
+  --topic-arn arn:aws:sns:us-east-1:<account-id>:alpha-engine-watchdog-alerts \
   --protocol email \
   --notification-endpoint cipher813@gmail.com \
   --region us-east-1
@@ -208,9 +208,9 @@ aws sns subscribe \
   per-slot `OK` / `GATED_OFF` / `CRITICAL` split — is in the returned
   summary dict, logged at INFO on every firing.
 - IAM: minimum-privilege per `iam-policy.json` — list + describe SF
-  executions, publish to ONE SNS topic, read the Telegram/flow-doctor SSM
-  parameters and the weekly-SF cadence declaration, read/write 1 S3 prefix
-  (dedup markers), the flow-doctor DynamoDB store. NO
+  executions, publish to ONE SNS topic, read the Telegram SSM parameters and
+  the weekly-SF cadence declaration, the krepis.alerts state (dedup markers,
+  tier registry, intake bus). NO
   `states:StartExecution`, NO `alpha-engine-alerts` publish.
 - Trigger state: `alpha-engine-pipeline-watchdog-daily` is listed under
   `not_paused` in `infrastructure/automation_pause.json` (Brian ruling

@@ -15,7 +15,7 @@
 #   * --bootstrap here creates ONLY this Lambda's IAM role + inline policy +
 #     the Lambda function itself, plus the one `lambda add-permission`
 #     statement that lets events.amazonaws.com invoke it FROM the CFN-owned
-#     rule ARN (arn:aws:events:us-east-1:711398986525:rule/alpha-engine-
+#     rule ARN (arn:aws:events:us-east-1:<account-id>:rule/alpha-engine-
 #     preflight-sweep-daily). It does NOT create, enable, or touch any
 #     EventBridge rule — there is nothing to reconcile against
 #     automation_pause.json here (`_shared/pause.sh` is deliberately NOT
@@ -58,7 +58,9 @@ ROLE_NAME="alpha-engine-preflight-sweep-dispatcher-role"
 POLICY_NAME="alpha-engine-preflight-sweep-dispatcher-policy"
 RULE_NAME="alpha-engine-preflight-sweep-daily"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 # Bootstrap default (first-time deployment only) — safe default. The update
 # path (step 3) reads the live value and preserves it (config#1818/#2236 bug
 # class: a routine redeploy must not silently re-arm an operator kill-switch).

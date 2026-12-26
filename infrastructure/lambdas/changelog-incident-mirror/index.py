@@ -1,6 +1,6 @@
 """SNS-to-S3 mirror for the system-wide changelog.
 
-Subscribed to arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts.
+Subscribed to arn:aws:sns:us-east-1:<account-id>:alpha-engine-alerts.
 For every SNS message, writes one structured incident entry to:
 
   s3://alpha-engine-research/changelog/entries/{YYYY-MM-DD}/{event_id}.json
@@ -42,8 +42,11 @@ import json
 import os
 from datetime import datetime, timezone
 from hashlib import sha1
+from typing import Any
 
 import boto3
+
+JsonDict = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # raw Lambda event / response, open-ended shape
 
 # Vendored at deploy time (deploy.sh copies _shared/vocab.py + classify.py
 # alongside index.py so the imports work in the Lambda runtime).
@@ -67,7 +70,7 @@ def _put(key: str, body: dict) -> None:
     )
 
 
-def handler(event, context):
+def handler(event: JsonDict, context: object) -> JsonDict:
     wrote = 0
     for record in event.get("Records", []):
         sns = record.get("Sns", {})

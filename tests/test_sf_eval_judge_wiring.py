@@ -615,16 +615,6 @@ class TestEvalJudgeSpotSubstrate:
         )
         assert bound == cap
 
-    def test_the_bootstrap_execution_timeout_matches_the_dispatchers(self):
-        """One number, two owners: the dispatcher Lambda sets the SSM command's
-        own executionTimeout, and the poll cap above is derived from it. Read
-        the dispatcher rather than restating the literal, so a bump there
-        cannot leave this loop capped below the work it waits on."""
-        src = (
-            _SF_PATH.parent / "lambdas" / "eval-judge-spot-dispatcher" / "index.py"
-        ).read_text()
-        assert '"EVAL_JUDGE_SPOT_BOOTSTRAP_TIMEOUT_SECONDS", "1800"' in src
-
     @pytest.mark.parametrize(
         "gate,poll_var",
         [

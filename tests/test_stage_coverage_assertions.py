@@ -27,9 +27,7 @@ SF_DEFINITION = INFRA / "step_function.json"
 #: a per-repo copy would be the fork policy-shared-code forbids. It must be a
 #: `krepis.*` module and not a `nousergon_lib.*` one: under runpy the latter is
 #: a guard-less re-export shim that exits 0 SILENTLY without executing
-#: (config#1646/#1649), which
-#: tests/test_spot_data_weekly_ssm_transport.py::test_uses_lib_ssm_dispatcher_chokepoint
-#: enforces — and which caught exactly this call site.
+#: (config#1646/#1649).
 CLI_MODULE = "krepis.stage_coverage"
 
 
@@ -65,201 +63,40 @@ def _ssm_command_text(body: dict) -> str:
 
 def _launcher_stages_in_this_repo() -> dict[str, str]:
     """Return ``{sf_stage: launcher_script_name}`` for every weekly-SF Task
-    state whose SSM command runs a script out of THIS repo's infrastructure/."""
+    state whose SSM command names a script out of THIS repo's infrastructure/,
+    whether or not the script still exists."""
     definition = json.loads(SF_DEFINITION.read_text())
     found: dict[str, str] = {}
     for name, body in _states(definition).items():
         if body.get("Type") != "Task" or "sendCommand" not in body.get("Resource", ""):
             continue
         text = _ssm_command_text(body)
+        if not re.search(r"cd /home/ec2-user/alpha-engine-data(?=['\"\s\\])", text):
+            continue
         match = re.search(r"bash infrastructure/(spot_[a-z0-9_]+\.sh)", text)
-        if match and (INFRA / match.group(1)).exists():
+        if match:
             found[name] = match.group(1)
     return found
-
-
-def _script(name: str) -> str:
-    return (INFRA / name).read_text()
 
 
 # ── The denominator is derived, not enumerated ───────────────────────────────
 
 
-def test_the_launcher_stage_set_is_discovered_from_the_live_definition() -> None:
-    """Guards the guard: if this returns nothing, every totality test below
-    passes vacuously — a detector that cannot fail."""
+def test_every_launcher_backed_stage_is_retired() -> None:
+    """The two launcher-backed stages this repo owned, DataPhase2 and
+    RAGIngestion, are retired: their launchers were deleted, the definition of
+    the disabled v1 weekly still carries them, and the preflight sweep manifest
+    declares them retired. MorningEnrich and DataPhase1 left earlier with the
+    decoupled data cutover (alpha-engine-config-I11269). A NEW launcher-backed
+    stage fails here, which is the point: a stage added without its own
+    coverage assertion must break a build, not go quiet."""
     stages = _launcher_stages_in_this_repo()
-    assert stages, "no launcher-backed weekly stages discovered — the parser broke"
-    # The two this repo is known to own. A NEW one appearing here is expected
-    # to fail this assertion, which is the point: a stage added without an
-    # assertion must break a build, not go quiet. MorningEnrich and DataPhase1
-    # were the other two until the decoupled data cutover
-    # (alpha-engine-config-I11269) moved that work to ne-data-collection-weekly,
-    # whose completion claim is its units' run manifests.
     assert set(stages) == {"DataPhase2", "RAGIngestion"}
-
-
-# ── Every launcher asserts, and asserts its OWN stage ────────────────────────
-
-
-@pytest.mark.parametrize(
-    ("stage", "script"),
-    sorted(_launcher_stages_in_this_repo().items()),
-)
-def test_each_launcher_asserts_its_own_stage(stage: str, script: str) -> None:
-    body = _script(script)
-    assert CLI_MODULE in body, f"{script} never invokes {CLI_MODULE}"
-    assert f"--stage {stage}" in body, (
-        f"{script} backs SF state {stage} but does not assert under that name — "
-        "a miss would be attributed to a stage that was working"
-    )
-
-
-@pytest.mark.parametrize(
-    ("stage", "script"),
-    sorted(_launcher_stages_in_this_repo().items()),
-)
-def test_each_launcher_passes_the_run_window(stage: str, script: str) -> None:
-    """Without a window, a leftover from a previous cycle satisfies the probe
-    while the consumer reads last week's belief.
-
-    Two forms are legal, and BOTH are a window — never an omission:
-
-    - ``--window-start "$_STAGE_WINDOW_START"`` — this execution's start, the
-      original and still-correct semantics for a stage that always re-writes.
-    - ``--window-start "$_<STAGE>_WINDOW"``, assigned from
-      ``resolve_stage_window_start`` — the CYCLE's first-attempt window, for a
-      stage whose workload auto-skips work an earlier attempt of the same
-      cycle already did (`alpha-engine-config-I10194` §3). The scope limit on
-      that second form, and the derivation behind it, are enforced by
-      `tests/test_stage_window_tracks_the_cycle.py`.
-    """
-    body = _script(script)
-    raw = '--window-start "$_STAGE_WINDOW_START"' in body
-    resolved = "resolve_stage_window_start" in body and re.search(
-        r'--window-start "\$_[A-Z0-9_]+_WINDOW"', body
-    )
-    assert raw or resolved, (
-        f"{script} passes no --window-start at all — an existence-only probe "
-        "cannot tell this run's output from last cycle's leftovers"
-    )
-
-
-@pytest.mark.parametrize(
-    ("stage", "script"),
-    sorted(_launcher_stages_in_this_repo().items()),
-)
-def test_each_launcher_passes_an_explicit_run_date(stage: str, script: str) -> None:
-    """alpha-engine-config-I8155: on the 2026-08-22 weekly run every one of
-    these launchers wrote its verdict under an EMPTY run_date, because the
-    CLI's argparse default (`os.environ.get("RUN_DATE", "")`) resolves empty
-    when the launcher never receives RUN_DATE — which none of these do. The
-    fix is explicit: `--run-date "$EXECUTION_RUN_DATE"`, never a bare
-    `krepis.stage_coverage assert` relying on the CLI default, and never
-    `$RUN_DATE` — that name is reassigned to the trading day by
-    crucible-backtester's infrastructure/_spot_common.sh, so a carrier other
-    code rewrites is exactly the defect this fixes."""
-    body = _script(script)
-    for line in body.splitlines():
-        if CLI_MODULE in line and "assert --stage" in line and f"--stage {stage}" in line:
-            assert '--run-date "$EXECUTION_RUN_DATE"' in line, (
-                f"{script}: the {stage} assertion does not pass an explicit "
-                "--run-date $EXECUTION_RUN_DATE"
-            )
-            assert "$RUN_DATE" not in line.replace("$EXECUTION_RUN_DATE", ""), (
-                f"{script}: the {stage} assertion's --run-date must never read "
-                "the $RUN_DATE carrier — see alpha-engine-config-I8155"
-            )
-            break
-    else:
-        pytest.fail(f"{script}: no assert --stage {stage} line found")
-
-
-def test_the_window_is_captured_before_the_workload_not_after() -> None:
-    """A window taken after the write is trivially satisfied by it."""
-    common = _script("_spot_common.sh")
-    assert "_STAGE_WINDOW_START=" in common
-    # In the one launcher that does not source _spot_common.sh, the capture
-    # must precede the phase2 workload block.
-    weekly = _script("spot_data_weekly.sh")
-    assert weekly.index("_STAGE_WINDOW_START=") < weekly.index('RUN_MODE" = "phase2-only')
-
-
-# ── The assertion may never fail the stage it observes ───────────────────────
-
-
-@pytest.mark.parametrize(
-    "script", sorted(set(_launcher_stages_in_this_repo().values()))
-)
-def test_the_assertion_cannot_fail_the_stage(script: str) -> None:
-    """Observe mode. Every launcher runs under `set -euo pipefail`; an
-    unguarded non-zero here would abort the stage — and a degraded summary
-    routes the whole ~4h weekly run to a Fail state (config-I6891)."""
-    for line in _script(script).splitlines():
-        if CLI_MODULE in line and "assert --stage" in line:
-            assert "||" in line, f"{script}: assertion is not failure-guarded"
-
-
-@pytest.mark.parametrize(
-    "script", sorted(set(_launcher_stages_in_this_repo().values()))
-)
-def test_the_guard_is_loud_not_a_bare_true(script: str) -> None:
-    """`|| true` would make an unreachable assertion indistinguishable from a
-    covered stage — the exact silence this mechanism exists to remove."""
-    for line in _script(script).splitlines():
-        if CLI_MODULE in line and "assert --stage" in line:
-            assert "|| true" not in line
-            assert "WARNING" in line and ">&2" in line
-
-
-# ── Promotion to enforcing is a deliberate, reviewed diff ────────────────────
-
-
-@pytest.mark.parametrize(
-    "script", sorted(set(_launcher_stages_in_this_repo().values()))
-)
-def test_no_call_site_ships_enforcing(script: str) -> None:
-    body = _script(script)
-    for line in body.splitlines():
-        if CLI_MODULE in line and "assert --stage" in line:
-            assert "--enforce" not in line
-    assert "STAGE_COVERAGE_ENFORCE" not in body
-
-
-# ── The Friday shell run must not assert ─────────────────────────────────────
-
-
-def test_preflight_only_paths_exit_before_the_assertion() -> None:
-    """`--preflight-only` is a dry pass that writes nothing by design.
-    Asserting on it would report a miss for every stage, every Friday — and a
-    detector that cries wolf weekly is a detector that gets muted."""
-    for script in ("spot_morning_enrich.sh", "spot_data_phase1.sh", "spot_rag_ingestion.sh"):
-        body = _script(script)
-        assertion_at = body.index(f"{CLI_MODULE} assert")
-        preflight_exit = body.index('if [ "$PREFLIGHT_ONLY" = "1" ]')
-        assert preflight_exit < assertion_at, (
-            f"{script}: the preflight-only early exit must precede the assertion"
-        )
-
-    weekly = _script("spot_data_weekly.sh")
-    phase2_assertion = weekly.index("assert --stage DataPhase2")
-    preflight_exit = weekly.index(
-        "Preflight-only run — heartbeat deliberately NOT emitted"
-    )
-    assert preflight_exit < phase2_assertion
-
-
-# ── The multi-mode launcher derives its stage name ───────────────────────────
-
-
-def test_the_multimode_launcher_asserts_only_the_phase2_stage() -> None:
-    """`spot_data_weekly.sh` serves six RUN_MODEs and only `--phase2-only` is
-    an SF-wired weekly stage. A file-level assertion would file every other
-    mode's run under DataPhase2."""
-    body = _script("spot_data_weekly.sh")
-    assert body.count(f"{CLI_MODULE} assert") == 1
-    block_start = body.index('if [ "$RUN_MODE" = "phase2-only" ]')
-    assert body.index("assert --stage DataPhase2") > block_start
+    manifest = json.loads((INFRA / "preflight_sweep_manifest.json").read_text())
+    retired = {name.rsplit(".", 1)[-1] for name in manifest["retired_stages"]}
+    assert set(stages) <= retired
+    for script in stages.values():
+        assert not (INFRA / script).exists(), f"{script} is back without a stage test"
 
 
 # ── The Lambda-backed stages this repo owns ──────────────────────────────────

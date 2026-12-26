@@ -24,11 +24,12 @@ Subcommands::
 
 ENVIRONMENTS (staging S-18, alpha-engine-config-I12506). ``$NE_ENV`` unset or
 ``prod`` is what runs today and reads only the template: the deploy workflow
-installs no nousergon-lib, and tests prove prod resolved through
-``data_collection_env_params`` is these same values. Any other environment is
-resolved through that module from the fleet registry, and is REFUSED while the
-module lists an open runtime gap, so no staging deploy or check-live can run
-on a parameter set known to touch prod.
+installs no nousergon-lib and no registry. Any other environment is resolved
+through ``data_collection_env_params`` from the operator's private registry
+(``$NE_ENV_REGISTRY``, system-ops ``environments.yaml``; nousergon-lib ships no
+values since v0.124.344), is REFUSED when that variable is unset, and is
+REFUSED while the module lists an open runtime gap, so no staging deploy or
+check-live can run on a parameter set known to touch prod.
 
 ``check-live`` exists because "No changes to deploy" is indistinguishable from
 success, and a merged-but-unapplied stack is a known fleet failure: the deploy
@@ -46,6 +47,8 @@ import os
 import re
 import sys
 from pathlib import Path
+from types import ModuleType
+from typing import NoReturn
 
 import yaml
 
@@ -84,7 +87,7 @@ class _CfnLoader(yaml.SafeLoader):
     and REJECTS aliases: CloudFormation refuses a template that uses them."""
 
 
-def _construct_tag(loader: yaml.SafeLoader, suffix: str, node: yaml.Node):
+def _construct_tag(loader: yaml.SafeLoader, suffix: str, node: yaml.Node) -> dict[str, object]:
     name = "Ref" if suffix == "Ref" else f"Fn::{suffix}"
     if isinstance(node, yaml.ScalarNode):
         value = loader.construct_scalar(node)
@@ -100,7 +103,7 @@ def _construct_tag(loader: yaml.SafeLoader, suffix: str, node: yaml.Node):
 _CfnLoader.add_multi_constructor("!", _construct_tag)
 
 
-def _refuse_alias(self, node):  # noqa: ANN001 — PyYAML composer hook
+def _refuse_alias(self, node) -> NoReturn:  # noqa: ANN001 — PyYAML composer hook
     raise yaml.composer.ComposerError(
         None, None, "YAML aliases are not accepted by CloudFormation", node.start_mark
     )
@@ -225,7 +228,7 @@ class EnvRefused(RuntimeError):
     """The environment cannot be deployed or checked from this checkout."""
 
 
-def _env_params():  # the data_collection_env_params module
+def _env_params() -> ModuleType:  # the data_collection_env_params module
     spec = importlib.util.spec_from_file_location("data_collection_env_params", ENV_PARAMS)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -244,6 +247,11 @@ def env_target(name: str | None = None) -> dict:
         f = deploy_fields()
         return {"env": "prod", "stack": STACK_NAME, "bucket": f["definition-bucket"], "account": "",
                 "region": "", "params": {p: f[f"param-{p}"] for p in STATE_PARAMETERS}}
+    if not os.environ.get("NE_ENV_REGISTRY", "").strip():
+        raise EnvRefused(
+            f"environment {name!r} needs $NE_ENV_REGISTRY: the path of the operator's private environment "
+            "registry (system-ops environments.yaml). nousergon-lib ships no environment values."
+        )
     try:
         r = _env_params().resolve(name)
     except (KeyError, ValueError) as exc:
@@ -442,7 +450,7 @@ def declared_units(directory: Path = UNITS_DIR) -> set[str]:
     return {p.name.split("-", 1)[0] for p in directory.glob("*.yaml")}
 
 
-def _state_maps(states: dict, where: str = "States"):
+def _state_maps(states: dict, where: str = "States"):  # noqa: ANN202 — yields parsed ASL JSON
     yield where, states
     for name, st in states.items():
         for key in ("ItemProcessor", "Iterator"):

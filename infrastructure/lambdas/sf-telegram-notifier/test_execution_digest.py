@@ -499,7 +499,7 @@ def test_build_execution_digest_names_the_hung_state_end_to_end() -> None:
         ]
     }
     lines, hollow, detailed_cause = build_execution_digest(
-        execution_arn="arn:aws:states:us-east-1:711398986525:execution:"
+        execution_arn="arn:aws:states:us-east-1:123456789012:execution:"
         "ne-weekly-freshness-pipeline:watch-rerun-2026-08-10-2",
         is_preflight=False,
         execution_start_ms=start_ms,

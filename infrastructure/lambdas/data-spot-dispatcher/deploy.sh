@@ -68,7 +68,9 @@ FUNCTION_NAME="alpha-engine-data-spot-dispatcher"
 ROLE_NAME="alpha-engine-data-spot-dispatcher-role"
 POLICY_NAME="alpha-engine-data-spot-dispatcher-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # Canonical function env — defined ONCE so the create / update paths can never
 # drift out of lockstep. DATA_SPOT_DISPATCH_ENABLED is the kill-switch the
@@ -126,9 +128,9 @@ source "${SCRIPT_DIR}/../_shared/run_handler_tests.sh"
 # I10787). Lazy-imported in index.py, so the hermetic guard does not demand a
 # stub — but the tests exercise the real loader, so the gate installs it.
 # `nousergon-lib` (the requirements.txt pin, alpha-engine-config-I12506):
-# test_stub_registry_names_match_the_real_registry imports the REAL
-# nousergon_lib.env to prove the stub's environment names exist in the packaged
-# registry. Measured — deploy-data-spot-dispatcher failed on main 2026-11-03
+# test_stub_registry_names_match_the_fixture_registry imports the REAL
+# nousergon_lib.env to prove the stub's environment names exist in the test
+# registry (tests/fixtures/env_registry.yaml). Measured — deploy-data-spot-dispatcher failed on main 2026-11-03
 # (run 41594163913) with ModuleNotFoundError: No module named 'nousergon_lib'.
 NOUSERGON_LIB_REQ=$(requirement_pin "${SCRIPT_DIR}/requirements.txt" nousergon-lib)
 run_handler_tests "${SCRIPT_DIR}" krepis PyYAML "${NOUSERGON_LIB_REQ}"

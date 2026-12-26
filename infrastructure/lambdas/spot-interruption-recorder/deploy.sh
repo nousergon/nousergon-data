@@ -3,17 +3,15 @@
 # Lambda (alpha-engine-config-I5197).
 #
 # --bootstrap creates: (1) this Lambda's OWN execution role + inline policy,
-# (2) the Lambda function, (3) a 5-minute reconciler rule (ENABLED — the
-# Lambda is read-only apart from its own S3 prefix, so running it early is
-# harmless: it simply records nothing on a tick with no evictions), and
-# (4) the spot-interruption-warning rule.
+# (2) the Lambda function, and (3) the spot-interruption-warning rule. The
+# 5-minute CloudTrail reconciler rule (alpha-engine-spot-interruption-recorder-
+# tick) was retired after being disabled since 2026-08-07; the handler's
+# reconciler path still runs on a manual invoke or `--backfill`.
 #
 # WHY THERE IS NO BROAD `EC2 Instance State-change Notification` RULE.
 # EventBridge cannot filter on tags, so such a rule fires for EVERY instance
 # state change in the account and the Lambda would discard most of them. The
-# 5-minute reconciler already meets I5197's "recorded within 5 minutes"
-# criterion from CloudTrail, which — unlike the warning — sees reclaims that
-# happen during bootstrap with no notice emitted. The handler supports the
+# handler supports the
 # state-change path if a scoped rule is ever wanted; nothing here creates one.
 #
 # Usage:
@@ -35,10 +33,11 @@ source "${SCRIPT_DIR}/../_shared/apply_iam_policy.sh"
 FUNCTION_NAME="alpha-engine-spot-interruption-recorder"
 ROLE_NAME="alpha-engine-spot-interruption-recorder-role"
 POLICY_NAME="alpha-engine-spot-interruption-recorder-policy"
-TICK_RULE="alpha-engine-spot-interruption-recorder-tick"
 WARN_RULE="alpha-engine-spot-interruption-warning-record"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # DRY_RUN honors an ambient env var as well as the flag (alpha-engine-config-I2752).
 case "${DRY_RUN:-false}" in
@@ -152,25 +151,11 @@ if $BOOTSTRAP; then
 
   FN_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
 
-  echo "  Creating EventBridge rule: ${TICK_RULE} (ENABLED, 5 min)"
-  run aws events put-rule --name "${TICK_RULE}" \
-    --schedule-expression 'rate(5 minutes)' --state "$(pause_state "${TICK_RULE}")" \
-    --description "Spot-interruption reconciler tick (alpha-engine-config-I5197) - sweeps CloudTrail BidEvictedEvent and records any eviction not already in overseer/interruptions/." \
-    --region "${REGION}" --query 'RuleArn' --output text
-  run aws events put-targets --rule "${TICK_RULE}" \
-    --targets "Id=1,Arn=${FN_ARN}" --region "${REGION}"
-  run_tolerating "ResourceConflictException" \
-    aws lambda add-permission --function-name "${FUNCTION_NAME}" \
-    --statement-id "eventbridge-${TICK_RULE}" --action lambda:InvokeFunction \
-    --principal events.amazonaws.com \
-    --source-arn "arn:aws:events:${REGION}:${ACCOUNT_ID}:rule/${TICK_RULE}" \
-    --region "${REGION}"
-
   echo "  Creating EventBridge rule: ${WARN_RULE} ($(pause_state "${WARN_RULE}"))"
   run aws events put-rule --name "${WARN_RULE}" \
     --event-pattern '{"source":["aws.ec2"],"detail-type":["EC2 Spot Instance Interruption Warning"]}' \
     --state "$(pause_state "${WARN_RULE}")" \
-    --description "Low-latency leg of the spot-interruption recorder (alpha-engine-config-I5197). NOT sufficient alone - AWS emits no warning for a box reclaimed during bootstrap, which is what the reconciler tick covers." \
+    --description "Spot-interruption recorder (alpha-engine-config-I5197). AWS emits no warning for a box reclaimed during bootstrap; --backfill reconciles those from CloudTrail." \
     --region "${REGION}" --query 'RuleArn' --output text
   run aws events put-targets --rule "${WARN_RULE}" \
     --targets "Id=1,Arn=${FN_ARN}" --region "${REGION}"

@@ -35,7 +35,9 @@ FUNCTION_NAME="alpha-engine-weekly-preflight"
 ROLE_NAME="alpha-engine-weekly-preflight-role"
 POLICY_NAME="alpha-engine-weekly-preflight-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 case "${DRY_RUN:-false}" in
   true|1|yes|TRUE|YES) DRY_RUN=true ;;
@@ -138,7 +140,7 @@ fi
 #     "Sid": "InvokeWeeklyPreflight",
 #     "Effect": "Allow",
 #     "Action": "lambda:InvokeFunction",
-#     "Resource": "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-weekly-preflight:*"
+#     "Resource": "arn:aws:lambda:us-east-1:<account-id>:function:alpha-engine-weekly-preflight:*"
 #   }
 echo ""
 echo "NOTE: The SF execution role grant (lambda:InvokeFunction on ${FUNCTION_NAME})"

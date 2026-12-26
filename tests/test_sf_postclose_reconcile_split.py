@@ -313,7 +313,7 @@ def backstop_deploy() -> str:
 def _heredoc(text: str, var: str) -> dict:
     m = re.search(rf"{var}=\$\(cat <<EOF\n(.*?)\nEOF\n\)", text, re.S)
     assert m, f"{var} heredoc not found"
-    body = m.group(1).replace("${REGION}", "us-east-1").replace("${ACCOUNT_ID}", "711398986525")
+    body = m.group(1).replace("${REGION}", "us-east-1").replace("${ACCOUNT_ID}", "123456789012")
     return json.loads(body)
 
 
@@ -323,7 +323,7 @@ def test_the_trigger_rule_matches_the_collections_terminal_states(backstop_deplo
     assert pattern["detail-type"] == ["Step Functions Execution Status Change"]
     detail = pattern["detail"]
     assert detail["stateMachineArn"] == [
-        f"arn:aws:states:us-east-1:711398986525:stateMachine:{COLLECTION_NAME}"
+        f"arn:aws:states:us-east-1:123456789012:stateMachine:{COLLECTION_NAME}"
     ]
     # FAILED / TIMED_OUT start it too: the reconcile's own probe + heal loop
     # decide what a failed collection means. ABORTED is an operator's stop.

@@ -25,7 +25,7 @@ Each drift surfaced only as a cryptic ``ModuleNotFoundError`` raised by
 Rather than continue to hand-maintain (and silently drift) the stub, this
 helper **derives the invariant from the live source**: it statically walks
 ``index.py``'s module-level imports — transitively through any sibling handler
-modules that live inside the Lambda package (e.g. ``flow_doctor_telegram``) —
+modules that live inside the Lambda package (e.g. ``eod_artifact_verification``) —
 and asserts that every non-stdlib, non-installed module the handler imports is
 already resolvable (installed) or present in ``sys.modules`` (stubbed) BEFORE
 ``import index`` runs.
@@ -115,7 +115,7 @@ def assert_hermetic_imports_satisfied(
 
     Walks ``handler``'s module-level imports transitively through sibling
     modules that live inside the Lambda package (so a git-only import pulled in
-    *via* ``flow_doctor_telegram`` is caught too), and asserts each non-local,
+    *via* ``eod_artifact_verification`` is caught too), and asserts each non-local,
     non-stdlib, non-installed module is already in ``sys.modules`` (stubbed).
 
     Args:
@@ -151,7 +151,7 @@ def assert_hermetic_imports_satisfied(
             if module in sys.modules:
                 # Already stubbed/imported: the real source will not execute, so
                 # its own imports are irrelevant. This covers a test that stubs a
-                # whole sibling module (e.g. flow_doctor_telegram) wholesale
+                # whole sibling module wholesale
                 # rather than letting the real file import its git-only deps.
                 continue
             sibling = _is_local_sibling(module, search_dirs)

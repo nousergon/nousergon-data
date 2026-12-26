@@ -9,12 +9,9 @@ rising-edge Telegram alert (first breach fires once, sustained breach stays
 quiet, drop-then-rebreach re-arms).
 
 Run standalone: ``python3 -m pytest test_handler.py -q`` (deploy.sh preflights
-this before every package+ship). Hermetic: `nousergon_lib` +
-`flow_doctor_telegram` are git-only / bundled deps this suite does not require
-installed — they are stubbed in sys.modules BEFORE `import index` (mirrors the
-sibling flow-doctor consumers' tests, e.g. overseer-liveness-probe). The
-notify path is a no-op stub by default; alert-specific tests monkeypatch
-``index.notify_via_flow_doctor`` directly to assert call/no-call.
+this before every package+ship). krepis comes from requirements.txt; under
+pytest it never sends. Alert-specific tests monkeypatch
+``index.alerts.publish`` directly to assert call/no-call.
 """
 
 from __future__ import annotations
@@ -22,7 +19,6 @@ from __future__ import annotations
 import json
 import re
 import sys
-import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -31,25 +27,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
-
-# ── Stub nousergon_lib + flow_doctor_telegram before importing index ──────────
-_ng = types.ModuleType("nousergon_lib")
-_ng_fleet = types.ModuleType("nousergon_lib.flow_doctor_fleet")
-
-
-class _FleetTelegramTopic:
-    CRITICAL = "CRITICAL"
-    OPS_HEALTH = "OPS_HEALTH"
-
-
-_ng_fleet.FleetTelegramTopic = _FleetTelegramTopic
-_ng.flow_doctor_fleet = _ng_fleet
-sys.modules.setdefault("nousergon_lib", _ng)
-sys.modules.setdefault("nousergon_lib.flow_doctor_fleet", _ng_fleet)
-
-_fdt = types.ModuleType("flow_doctor_telegram")
-_fdt.notify_via_flow_doctor = lambda *a, **k: True  # type: ignore[attr-defined]
-sys.modules["flow_doctor_telegram"] = _fdt
 
 from _shared.hermetic_import_guard import (  # noqa: E402
     assert_hermetic_imports_satisfied,
@@ -756,8 +733,8 @@ class TestOverBudgetAlert:
         """A provider's FIRST flip to pace="over" this month fires exactly
         one Telegram ping."""
         s3 = FakeS3({})
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.run_over_budget_alerts(
             s3, self.PERIOD, [_row_with_pace("aws", "over")])
         assert result["alerted"] == ["aws"]
@@ -771,8 +748,8 @@ class TestOverBudgetAlert:
         store = {"expenses/alert_state/2026-07.json": json.dumps(
             {"period": "2026-07", "providers": {"aws": True}}).encode()}
         s3 = FakeS3(store)
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.run_over_budget_alerts(
             s3, self.PERIOD, [_row_with_pace("aws", "over")])
         assert result["alerted"] == []
@@ -784,8 +761,8 @@ class TestOverBudgetAlert:
         """2026-12-01 paged every provider on one day of spend times the month
         (alpha-engine-config-I14071). Held: nothing sent, state untouched."""
         s3 = FakeS3({})
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.run_over_budget_alerts(
             s3, self.PERIOD, [_row_with_pace("aws", "over")], elapsed_days=1.0)
         assert result["alerted"] == [] and "held" in result
@@ -794,8 +771,8 @@ class TestOverBudgetAlert:
 
     def test_alerts_from_the_seventh_day(self, monkeypatch):
         s3 = FakeS3({})
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.run_over_budget_alerts(
             s3, self.PERIOD, [_row_with_pace("aws", "over")], elapsed_days=7.0)
         assert result["alerted"] == ["aws"]
@@ -806,8 +783,8 @@ class TestOverBudgetAlert:
         store = {"expenses/alert_state/2026-07.json": json.dumps(
             {"period": "2026-07", "providers": {"aws": True}}).encode()}
         s3 = FakeS3(store)
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
 
         # Run 1: drops back under — no alert, state clears the flag.
         result = index.run_over_budget_alerts(
@@ -830,8 +807,8 @@ class TestOverBudgetAlert:
         store = {"expenses/alert_state/2026-07.json": json.dumps(
             {"period": "2026-07", "providers": {"aws": True}}).encode()}
         s3 = FakeS3(store)
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         # Dips to 14.0 against a 15.0 budget (93%): still inside the band.
         index.run_over_budget_alerts(
             s3, self.PERIOD, [_row_with_pace("aws", "under", projected_month_end_usd=14.0)])
@@ -852,7 +829,7 @@ class TestOverBudgetAlert:
         store = {"expenses/alert_state/2026-07.json": json.dumps(
             {"period": "2026-07", "providers": {"aws": True, "neon": True}}).encode()}
         s3 = FakeS3(store)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", MagicMock(return_value=True))
+        monkeypatch.setattr(index.alerts, "publish", MagicMock(return_value=MagicMock(any_ok=True)))
         index.run_over_budget_alerts(s3, self.PERIOD, [
             _row_with_pace("aws", "under", budget_usd=None),
             _row_with_pace("neon", "under", projected_month_end_usd=None)])
@@ -865,8 +842,8 @@ class TestOverBudgetAlert:
         store = {"expenses/alert_state/2026-06.json": json.dumps(
             {"period": "2026-06", "providers": {"aws": True}}).encode()}
         s3 = FakeS3(store)
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.run_over_budget_alerts(
             s3, "2026-07", [_row_with_pace("aws", "over")])
         assert result["alerted"] == ["aws"]
@@ -879,8 +856,8 @@ class TestOverBudgetAlert:
         store = {"expenses/alert_state/2026-07.json": json.dumps(
             {"period": "2026-07", "providers": {"aws": True}}).encode()}
         s3 = FakeS3(store)
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.run_over_budget_alerts(s3, self.PERIOD, [
             _row_with_pace("aws", "over"),      # already breached — quiet
             _row_with_pace("neon", "over"),     # fresh breach — alerts
@@ -894,8 +871,8 @@ class TestOverBudgetAlert:
         sent four messages. They share one, each on its own line; the state
         still records each provider, and a later run is quiet."""
         s3 = FakeS3({})
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         rows = [_row_with_pace(k, "over") for k in ("aws", "neon", "deepseek", "anthropic")]
         result = index.run_over_budget_alerts(s3, self.PERIOD, rows)
         assert result["alerted"] == ["aws", "neon", "deepseek", "anthropic"]
@@ -912,8 +889,8 @@ class TestOverBudgetAlert:
     def test_non_over_pace_never_alerts(self, monkeypatch):
         """under / fixed / None paces must never trigger a ping."""
         s3 = FakeS3({})
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.run_over_budget_alerts(s3, self.PERIOD, [
             _row_with_pace("aws", "under"),
             _row_with_pace("claude_max", "fixed"),
@@ -943,8 +920,8 @@ class TestOverBudgetAlert:
         minutes — see test_full_run) — the alert pass must fire for both and
         record state in the rollup bucket."""
         s3, store = env
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.handler({}, None)
         assert set(result["alerts"]["alerted"]) == {"neon", "github_org"}
         assert notify.call_count == 1  # one message for both (I14071)
@@ -965,8 +942,8 @@ class TestOverBudgetAlert:
         budgets = json.loads(store["config/expense_budgets.json"])
         budgets["providers"]["github_org"]["included_minutes"] = 20000  # 1400 well under
         store["config/expense_budgets.json"] = json.dumps(budgets).encode()
-        notify = MagicMock(return_value=True)
-        monkeypatch.setattr(index, "notify_via_flow_doctor", notify)
+        notify = MagicMock(return_value=MagicMock(any_ok=True))
+        monkeypatch.setattr(index.alerts, "publish", notify)
         result = index.handler({}, None)
         assert result["alerts"]["alerted"] == []
         notify.assert_not_called()

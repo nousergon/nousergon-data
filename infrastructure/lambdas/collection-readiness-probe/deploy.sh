@@ -34,7 +34,9 @@ FUNCTION_NAME="alpha-engine-collection-readiness-probe"
 ROLE_NAME="alpha-engine-collection-readiness-probe-role"
 POLICY_NAME="alpha-engine-collection-readiness-probe-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 TRUST_POLICY='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 
 case "${DRY_RUN:-false}" in
