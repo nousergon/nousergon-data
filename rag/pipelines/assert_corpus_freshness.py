@@ -138,7 +138,6 @@ def _not_fresh_cause(
 def assess(
     *,
     bucket: str,
-    run_date: str | None = None,
     max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
     min_coverage: float = DEFAULT_MIN_COVERAGE,
     s3_client=None,
@@ -158,7 +157,7 @@ def assess(
     from rag.pipelines.run_news_pipeline import NEWS_DOC_TYPE, NEWS_SOURCE
 
     now = now or _utcnow()
-    scope = load_rag_scope(bucket=bucket, s3_client=s3_client, run_date=run_date)
+    scope = load_rag_scope(bucket=bucket, s3_client=s3_client, today=now.date())
     tickers = scope["tickers"]
 
     store = WatermarkStore(NEWS_SOURCE, bucket=bucket, s3_client=s3_client)
@@ -250,7 +249,6 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bucket", default="alpha-engine-research")
-    p.add_argument("--run-date", default=None)
     p.add_argument("--max-age-hours", type=int, default=DEFAULT_MAX_AGE_HOURS)
     p.add_argument("--min-coverage", type=float, default=DEFAULT_MIN_COVERAGE)
     p.add_argument(
@@ -262,7 +260,6 @@ def main() -> int:
     try:
         verdict = assess(
             bucket=args.bucket,
-            run_date=args.run_date,
             max_age_hours=args.max_age_hours,
             min_coverage=args.min_coverage,
         )

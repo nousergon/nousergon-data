@@ -119,37 +119,29 @@ def _load_holdings_universe(bucket: str, s3_client: Any) -> list[str]:
         return []
 
 
-def assemble_universe(bucket: str, s3_client: Any) -> list[str]:
-    """Union Metron held tickers ∪ the AE decision set.
+def assemble_universe(bucket: str, s3_client: Any) -> tuple[list[str], str | None]:
+    """``(tickers, scope_error)``: Metron's held tickers and Crucible's list, as one list.
 
-    config-I5700: the AE slice now resolves through ``_rag_scope`` (the
-    scanner's ``cuts.attractiveness_top_60``) rather than ``signals.json``'s
-    ``universe`` array — a 903-row SIZING envelope that was never a scope.
-    The daily and weekly paths therefore resolve ONE identical set, which is
-    what ``rag-corpus-policy.md`` §2.3's one-fetch-one-corpus corollary needs
-    before the daily fetch can serve the corpus.
-
-    Each slice stays fail-soft HERE specifically: this is the morning digest,
-    and a degraded universe is better than no brief. The weekly corpus path
-    calls the same resolver WITHOUT this catch, so an unresolvable scope fails
-    the ingestion loudly instead of quietly filling for the wrong names.
+    Each part is fail-soft here, because a digest for fewer names beats no digest.
+    An unresolved scope is returned as ``scope_error``: the run still publishes what it
+    has, and ``collect`` then fails it, so the gap turns red instead of staying a log line.
     """
     from rag.pipelines._rag_scope import load_rag_scope_tickers
 
     holdings = _load_holdings_universe(bucket, s3_client)
+    scope: list[str] = []
+    scope_error = None
     try:
-        ae = load_rag_scope_tickers(bucket=bucket, s3_client=s3_client)
+        scope = load_rag_scope_tickers(bucket=bucket, s3_client=s3_client)
     except Exception as e:
-        logger.warning("[daily_news] AE decision set unavailable (%s)", e)
-        ae = []
-    universe = sorted(set(holdings) | set(ae))
+        logger.warning("[daily_news] company list unavailable (%s)", e)
+        scope_error = f"{type(e).__name__}: {e}"
+    universe = sorted(set(holdings) | set(scope))
     logger.info(
-        "[daily_news] universe = %d holdings ∪ %d AE-decision-set = %d unique",
-        len(holdings),
-        len(ae),
-        len(universe),
+        "[daily_news] universe = %d holdings ∪ %d on Crucible's list = %d unique",
+        len(holdings), len(scope), len(universe),
     )
-    return universe
+    return universe, scope_error
 
 
 def _build_aggregator() -> AsyncNewsAggregator:
@@ -257,7 +249,7 @@ def collect(
         else None
     )
 
-    universe = assemble_universe(bucket, s3_client)
+    universe, scope_error = assemble_universe(bucket, s3_client)
     if not universe:
         logger.warning("[daily_news] empty universe — skipping news pull")
         # Both slices log and return empty when they can't be read, so this is a fault, on any day.
@@ -455,9 +447,13 @@ def collect(
             "soft-failed/empty digest",
             digest_status, digest_total,
         )
+    if require_digest and scope_error:
+        status = "error"
+        logger.error("[daily_news] published for the held names only: %s", scope_error)
 
     return {
         "status": status,
+        "scope_error": scope_error,
         "tickers": len(universe),
         "articles": len(articles),
         "rows": int(len(df)),

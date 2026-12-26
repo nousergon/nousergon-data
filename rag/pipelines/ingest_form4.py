@@ -618,7 +618,7 @@ def main():
     )
     grp.add_argument(
         "--from-signals", action="store_true",
-        help="Load tickers from the scanner decision set (universe-membership cuts.attractiveness_top_60).",
+        help="Load tickers from Crucible's current choice and the held names.",
     )
     parser.add_argument(
         "--lookback-days", type=int, default=90,
