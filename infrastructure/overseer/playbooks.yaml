@@ -2660,8 +2660,8 @@ alert_classes:
     severities: [dynamic]
     intake: none
     response: operator
-    # DECLARED dynamic: `critical` = a failed migration or a refused mutex
-    # probe, and pages; `warning` (mutex held) and `info` (noop/success) are
+    # DECLARED dynamic: `critical` = a failed migration or a mutex probe that
+    # could not run, and pages; `warning` (mutex held) and `info` (noop/success) are
     # tracked. Resolved per emission. Kept in chat when flow-doctor retired,
     # 2026-12-25.
     tier: dynamic
