@@ -433,6 +433,11 @@ Resources:
   # (`weekly_collector.py::_run_daily_heal` -> `_run_chronic_gap_heal`). The
   # dispatcher key stays, so `--chronic-gap-heal` remains runnable on demand.
   # The paragraphs above that describe D34 joining this schedule are history.
+  #
+  # D16 and D46 RETIRED 2026-12-26: the `rag-weekly-ingestion` workload is gone
+  # from this schedule and from the dispatcher. Its one reader was the Think
+  # Tank, which stopped the same day. The paragraphs above that describe it are
+  # history too; nothing it wrote was deleted.
   WeeklySchedule:
     Type: AWS::Scheduler::Schedule
     Properties:
@@ -449,7 +454,7 @@ Resources:
         RetryPolicy:
           MaximumRetryAttempts: 3
           MaximumEventAgeInSeconds: 3600
-        Input: '{"collection": "weekly", "workloads": ["morning-enrich", "weekly-phase-one", "alternative-phase-two", "rag-weekly-ingestion"], "require_trading_day": false, "verify_units": ["D01", "D02", "D04", "D05", "D06", "D07", "D08", "D10", "D11", "D13", "D14", "D15", "D16", "D17", "D46"]}'
+        Input: '{"collection": "weekly", "workloads": ["morning-enrich", "weekly-phase-one", "alternative-phase-two"], "require_trading_day": false, "verify_units": ["D01", "D02", "D04", "D05", "D06", "D07", "D08", "D10", "D11", "D13", "D14", "D15", "D17"]}'
 
   # Daily universe-gap heal. Replaces the orchestration stack's
   # alpha-engine-daily-heal rule (09:00 UTC = 05:00 EDT), now through a state

@@ -71,8 +71,6 @@ def schedules():
 #: the v1 stage in `trigger.successor`, which the fixture below cross-checks.
 V1_INLINE_STAGES = {
     "D15": "ne-weekly-freshness-pipeline:DataPhase2",
-    "D16": "ne-weekly-freshness-pipeline:RAGIngestion",
-    "D46": "ne-weekly-freshness-pipeline:RAGIngestion",
 }
 
 
@@ -106,8 +104,8 @@ def expected_wait_units(
     excluded: dict[str, str] | None = None,
 ) -> list[str]:
     """The schedule's verify_units, minus any unit whose v1 owner STAGE is still
-    in this definition — that stage still produces it inline (DataPhase2 and
-    RAGIngestion for D15/D16/D46, alpha-engine-config-I10753's own cutover) —
+    in this definition — that stage still produces it inline (DataPhase2
+    for D15, alpha-engine-config-I10753's own cutover) —
     and minus the schedule's DECLARED readiness exclusions
     (`data_collection_stack.READINESS_WAIT_EXCLUSIONS`: D50, which the preopen
     predictor does not read, alpha-engine-config-I12023)."""
@@ -193,11 +191,7 @@ def test_the_weekly_wait_excludes_only_units_whose_v1_stage_still_runs(schedules
     weekly = schedules["data-collection-weekly"]["input"]["verify_units"]
     units = _definition("step_function.json")["States"]["WaitForCollectionManifests"][
         "Parameters"]["Payload"]["units"]
-    assert sorted(set(weekly) - set(units)) == ["D15", "D16", "D46"]
-    assert {owners[u] for u in ("D15", "D16", "D46")} == {
-        "ne-weekly-freshness-pipeline:DataPhase2",
-        "ne-weekly-freshness-pipeline:RAGIngestion",
-    }
+    assert sorted(set(weekly) - set(units)) == ["D15"]
 
 
 @pytest.mark.parametrize("schedule", sorted(WRITER))
@@ -412,15 +406,14 @@ def test_the_weekly_budget_covers_the_est_hour_and_the_caps(schedules):
 
 
 def test_the_weekly_readers_units_are_not_behind_workloads_it_does_not_read(schedules):
-    """Every workload writing a unit the v1 weekly waits on runs before the two
-    workloads whose units it does not wait on, so they never extend its budget.
+    """Every workload writing a unit the v1 weekly waits on runs before the
+    workload whose unit it does not wait on, so that never extends its budget.
     (chronic-gap-heal used to be pinned third here; D34 is retired and the
     workload no longer runs on this schedule, alpha-engine-config-I11812.)"""
     workloads = schedules["data-collection-weekly"]["input"]["workloads"]
     assert "chronic-gap-heal" not in workloads
     for waited in ("morning-enrich", "weekly-phase-one"):
         assert workloads.index(waited) < workloads.index("alternative-phase-two")
-        assert workloads.index(waited) < workloads.index("rag-weekly-ingestion")
 
 
 def test_the_preopen_wait_never_runs_past_the_open():
