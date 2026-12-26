@@ -84,7 +84,7 @@
     ],
     "notes": [
       "The collector-dependent half of the post-close pipeline, split out of step_function_eod.json 2026-09-30 (alpha-engine-config-I11269 follow-up). Same six-field shape as step_function_eod.json and for the same reason: no InitializeInput floor, and $.run_date is read directly (including WaitForCollectionManifests' {run_date}T20:00:00Z readiness baseline), so a start without it raises States.Runtime before any Catch.",
-      "Both of this machine's starters go through _start_reconcile: the collection-terminal event trigger (alpha-engine-eod-reconcile-trigger) and the scheduled reconcile backstop (alpha-engine-eod-reconcile-backstop-daily). The heal loop's HealDispatchReplay self-start is inside the definition, not an in-repo caller file, exactly as it was in the pre-split machine; no state reads $.sns_topic_arn (every SNS target is a hardcoded ARN), so the replay omitting it is not a reachability gap."
+      "Its one in-repo starter is _start_reconcile on the collection-terminal event trigger (alpha-engine-eod-reconcile-trigger, paused with this machine for 2027-01-07, strategy#233); the scheduled backstop (alpha-engine-eod-reconcile-backstop-daily) now starts ne-data-collection-eod instead. The heal loop's HealDispatchReplay self-start is inside the definition, not an in-repo caller file, exactly as it was in the pre-split machine; no state reads $.sns_topic_arn (every SNS target is a hardcoded ARN), so the replay omitting it is not a reachability gap."
     ]
   },
   "step_function_groom.json": {

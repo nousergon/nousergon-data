@@ -50,7 +50,6 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "sf-arn-drift-check.yml"
 
 KEPT_TRIGGERS = {
     "alpha-engine-weekday",            # preopen SF
-    "alpha-engine-eod-backstop-daily",  # postclose SF backstop
     "alpha-engine-alert-transport-liveness-schedule",  # alert transport liveness probe
     "alpha-engine-codex-chain-liveness-schedule",      # codex chain liveness probe
 }
@@ -63,6 +62,9 @@ KEPT_TRIGGERS = {
 #: alpha-engine-config-I12801; it retires with v1 under alpha-engine-config-I10655.
 RULED_PAUSED_PIPELINE_TRIGGERS = {
     "alpha-engine-saturday": ("2026-10-28", "alpha-engine-config-I10655"),
+    # The old close pipeline goes off 2027-01-07 (strategy#233; ruled by Brian
+    # merging the nousergon-data change that pauses it).
+    "alpha-engine-eod-backstop-daily": ("2027-01-07", "alpha-engine-config-I16909"),
 }
 
 
@@ -488,8 +490,10 @@ def test_pause_helper_resolves_both_surfaces():
 
     assert _state(paused_rule) == "DISABLED", paused_rule
     assert _state(paused_sched) == "DISABLED", paused_sched
-    for kept in ("alpha-engine-weekday", "alpha-engine-eod-backstop-daily"):
-        assert _state(kept) == "ENABLED", f"{kept} is kept by the ruling"
+    assert _state("alpha-engine-weekday") == "ENABLED", "alpha-engine-weekday is kept by the ruling"
+    # strategy#233: the old close pipeline's backstop is paused, its 02:15 rule kept.
+    assert _state("alpha-engine-eod-backstop-daily") == "DISABLED"
+    assert _state("alpha-engine-eod-reconcile-backstop-daily") == "ENABLED"
     # Brian 2026-10-28: the v1 weekly trigger is paused (alpha-engine-config-I12801).
     assert _state("alpha-engine-saturday") == "DISABLED"
     assert _state("a-rule-nobody-has-heard-of") == "ENABLED"

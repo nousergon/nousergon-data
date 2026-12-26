@@ -15,9 +15,14 @@
 # no-op). See index.py for the full guard rationale.
 #
 # SPLIT 2026-09-30 (alpha-engine-config-I11269 follow-up): this Lambda also
-# starts ne-postclose-reconcile-pipeline — on ne-data-collection-eod's terminal
-# event, and from a 02:15 UTC reconcile backstop. Both rules are reconciled on
-# every deploy (step 2b below), so they ship with the merge. The 22:30 UTC
+# starts ne-postclose-reconcile-pipeline on ne-data-collection-eod's terminal
+# event. strategy#233 repoints its 02:15 UTC backstop to start
+# ne-data-collection-eod itself when the session's EOD partition is missing
+# (iam-policy.json grants it that machine, its schedule's input and the
+# alpha-engine-eod-precondition-probe Lambda; apply with --apply-iam before
+# the merge). Both rules are reconciled on every deploy
+# (step 2b below), so they ship with the merge; their state comes from
+# automation_pause.json, which pauses every rule here but the 02:15 one. The 22:30 UTC
 # post-close rule stays bootstrap-created, keyed since the split on the
 # CaptureSnapshot artifact rather than the eod_pnl row.
 #
@@ -47,7 +52,6 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_shared/pause.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LAMBDAS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/../_shared/apply_iam_policy.sh"
 FUNCTION_NAME="alpha-engine-eod-backstop"
 ROLE_NAME="alpha-engine-eod-backstop-role"
@@ -109,12 +113,6 @@ python3 -m pip install \
   -r "${SCRIPT_DIR}/requirements.txt"
 
 cp "${SCRIPT_DIR}/index.py" "${PKG}/index.py"
-# alpha-engine-config-I7582: the backstop's dispatch predicate is "did the EOD
-# produce its artifacts", read from the SAME module sf-telegram-notifier uses to
-# decide whether a terminal message may read clean. One definition, two
-# consumers — a backstop that stands down on a day the notifier would call
-# incomplete is the 2026-08-17 gap.
-cp "${LAMBDAS_DIR}/eod_artifact_verification.py" "${PKG}/eod_artifact_verification.py"
 ZIP="${PKG}/function.zip"
 (cd "${PKG}" && zip -qr "function.zip" . -x "function.zip")
 echo "Packaged ${ZIP} ($(wc -c < "${ZIP}") bytes)"
@@ -228,7 +226,8 @@ fi
 #     / 21:15 EST on the MON-FRI trading evening), after the collection's
 #     18:15 ET cron plus the declared caps of every workload it runs
 #     (tests/test_v1_collection_readiness_wait.py derives the bound). Starts
-#     the reconcile iff the eod_pnl row is missing and nothing is running.
+#     ne-data-collection-eod iff the session's EOD partition is missing and no
+#     collection is running (strategy#233).
 #
 # The heredoc variable names below deliberately differ from EVENT_PATTERN /
 # RULE_NAME: infrastructure/eventbridge/check-drift.py discovers the FIRST of
@@ -278,7 +277,7 @@ run aws events put-rule \
   --name "${RECONCILE_BACKSTOP_RULE}" \
   --schedule-expression 'cron(15 2 ? * TUE-SAT *)' \
   --state "$(pause_state "${RECONCILE_BACKSTOP_RULE}")" \
-  --description "Post-close RECONCILE backstop at 02:15 UTC TUE-SAT: start ne-postclose-reconcile-pipeline iff the evening's eod_pnl row is missing and no reconcile or EOD collection is running (alpha-engine-eod-backstop, mode=reconcile-backstop)." \
+  --description "EOD collection backstop at 02:15 UTC TUE-SAT: start ne-data-collection-eod iff the session's EOD partition is missing and no EOD collection is running (alpha-engine-eod-backstop, mode=reconcile-backstop; strategy#233)." \
   --region "${REGION}" \
   --query 'RuleArn' --output text
 

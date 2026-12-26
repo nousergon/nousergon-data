@@ -32,28 +32,42 @@
       ]
     },
     {
-      "Sid": "ListEodCollectionExecutions",
+      "Sid": "ListAndStartEodCollection",
       "Effect": "Allow",
       "Action": [
-        "states:ListExecutions"
+        "states:ListExecutions",
+        "states:StartExecution"
       ],
       "Resource": "arn:aws:states:us-east-1:711398986525:stateMachine:ne-data-collection-eod"
     },
     {
-      "Sid": "EodPnlRowRead",
+      "Sid": "ReadEodCollectionScheduleInput",
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:GetSchedule"
+      ],
+      "Resource": "arn:aws:scheduler:us-east-1:*:schedule/nousergon-data-collection/data-collection-eod"
+    },
+    {
+      "Sid": "ProbeEodPartition",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:InvokeFunction"
+      ],
+      "Resource": "arn:aws:lambda:us-east-1:*:function:alpha-engine-eod-precondition-probe"
+    },
+    {
+      "Sid": "SnapshotRead",
       "Effect": "Allow",
       "Action": [
         "s3:GetObject"
       ],
       "Resource": [
-        "arn:aws:s3:::alpha-engine-research/trades/eod_pnl.csv",
-        "arn:aws:s3:::alpha-engine-research/trades/snapshots/*",
-        "arn:aws:s3:::alpha-engine-research/_sf_completion/ne-postclose-trading-pipeline/*",
-        "arn:aws:s3:::alpha-engine-research/_sf_completion/ne-postclose-reconcile-pipeline/*"
+        "arn:aws:s3:::alpha-engine-research/trades/snapshots/*"
       ]
     },
     {
-      "Sid": "EodPnlRowListBucket",
+      "Sid": "SnapshotListBucket",
       "Effect": "Allow",
       "Action": [
         "s3:ListBucket"
@@ -62,9 +76,7 @@
       "Condition": {
         "StringLike": {
           "s3:prefix": [
-            "trades/*",
-            "_sf_completion/ne-postclose-trading-pipeline/*",
-            "_sf_completion/ne-postclose-reconcile-pipeline/*"
+            "trades/*"
           ]
         }
       }

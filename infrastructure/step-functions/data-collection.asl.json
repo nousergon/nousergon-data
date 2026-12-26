@@ -1,5 +1,5 @@
 {
-  "Comment": "Nous Ergon data collection (alpha-engine-config-I10739; architecture.d/146). One definition, four state machines in the nousergon-data-collection stack (eod, morning, weekly, daily-heal), each started by its own EventBridge Scheduler schedule with an Input naming the collection, its ordered data-spot-dispatcher workloads, whether it runs only on NYSE trading days, and which audit UNITS (`verify_units`) must each leave a passing `data_run_manifest.v1` for the run. Independent of every Crucible v1 pipeline. FAIL-LOUD by design: unlike the v1 trading SFs' data-spot stages (fail-open so trading continues), data collection has no downstream stage to protect, so a workload failure, a disabled dispatcher, a missing run manifest, a non-ok run, an undeclared-but-promised output or a row count under its floor each FAIL the execution and page.",
+  "Comment": "Nous Ergon data collection (alpha-engine-config-I10739; architecture.d/146). One definition, four state machines in the nousergon-data-collection stack (eod, morning, weekly, daily-heal), each started by its own EventBridge Scheduler schedule with an Input naming the collection, its ordered data-spot-dispatcher workloads, whether it runs only on NYSE trading days, and which audit UNITS (`verify_units`) must each leave a passing `data_run_manifest.v1` for the run. Independent of every Crucible v1 pipeline. FAIL-LOUD by design: unlike the v1 trading SFs' data-spot stages (fail-open so trading continues), data collection has no downstream stage to protect, so a workload failure, a disabled dispatcher, a missing run manifest, a non-ok run, an undeclared-but-promised output or a row count under its floor each FAIL the execution and page. Every exit then passes PreconditionGate (strategy#233), whose decision is the dispatcher's precondition-gate action: for the eod collection it runs alpha-engine-eod-precondition-probe and, when the session's sentinels are missing, waits and re-runs the workloads once before failing into the same page; every other collection takes its exit unchanged.",
   "StartAt": "Init",
   "TimeoutSeconds": 28800,
   "States": {
@@ -11,7 +11,8 @@
         "workloads.$": "$.workloads",
         "require_trading_day.$": "$.require_trading_day",
         "verify_units.$": "$.verify_units",
-        "started_at.$": "$$.Execution.StartTime"
+        "started_at.$": "$$.Execution.StartTime",
+        "retries": 0
       },
       "Next": "CheckRequireTradingDay"
     },
@@ -250,7 +251,7 @@
         {
           "ErrorEquals": ["States.ALL"],
           "ResultPath": "$.error",
-          "Next": "SalvageOnFailure"
+          "Next": "MarkWorkloadFailed"
         }
       ],
       "Next": "CheckVerifyUnits"
@@ -303,7 +304,7 @@
           "Next": "VerifyRunManifests"
         }
       ],
-      "Default": "CollectionSucceeded"
+      "Default": "MarkSucceeded"
     },
     "VerifyRunManifests": {
       "Type": "Task",
@@ -354,10 +355,173 @@
         {
           "Variable": "$.completion.ok",
           "BooleanEquals": true,
-          "Next": "CollectionSucceeded"
+          "Next": "MarkSucceeded"
         }
       ],
-      "Default": "NotifyCompletionFindings"
+      "Default": "MarkCompletionFailed"
+    },
+    "MarkWorkloadFailed": {
+      "Type": "Pass",
+      "Comment": "PreconditionGate entry: a workload failed. Recording the outcome lets the gate hand back exactly the exit the execution would have taken without it.",
+      "Result": {"outcome": "workload_failed"},
+      "ResultPath": "$.collection_result",
+      "Next": "PreconditionGate"
+    },
+    "MarkCompletionFailed": {
+      "Type": "Pass",
+      "Comment": "PreconditionGate entry: the completion check found a unit missing, not ok, or under its floor.",
+      "Result": {"outcome": "completion_failed"},
+      "ResultPath": "$.collection_result",
+      "Next": "PreconditionGate"
+    },
+    "MarkSucceeded": {
+      "Type": "Pass",
+      "Comment": "PreconditionGate entry: every unit passed. For eod the probe is still the last word, because it reads the sentinels the D32 append writes only after ArcticDB answers for the session.",
+      "Result": {"outcome": "succeeded"},
+      "ResultPath": "$.collection_result",
+      "Next": "PreconditionGate"
+    },
+    "PreconditionGate": {
+      "Type": "Task",
+      "Comment": "strategy#233: replaces the heal loop of ne-postclose-reconcile-pipeline, which goes off 2027-01-07. The decision is the dispatcher's precondition-gate action (data-spot-dispatcher/index.py::_precondition_gate), pure logic: a collection other than eod gets its own outcome back; eod gets 'probe' first, then, with the probe's answer, its own outcome when the precondition holds, 'retry' while the re-run budget and the probe's 09:00 UTC deadline allow, and otherwise its own failure exit, or 'unmet' for a run whose units all passed. Entered again after the probe.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${DispatcherFunctionArn}",
+        "Payload": {
+          "action": "precondition-gate",
+          "collection.$": "$.collection",
+          "result.$": "$.collection_result",
+          "retries.$": "$.retries",
+          "started_at.$": "$.started_at"
+        }
+      },
+      "ResultSelector": {
+        "outcome.$": "$.Payload.gate.outcome",
+        "run_date.$": "$.Payload.gate.run_date",
+        "summary.$": "$.Payload.gate.summary"
+      },
+      "ResultPath": "$.gate",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.gate_error",
+          "Next": "GateErrorExit"
+        }
+      ],
+      "Next": "GateDecision"
+    },
+    "GateDecision": {
+      "Type": "Choice",
+      "Comment": "Branches only on the gate's outcome. An outcome this switch does not name falls to SalvageOnFailure, which pages and fails: a new outcome can never fall through to a pass.",
+      "Choices": [
+        {"Variable": "$.gate.outcome", "StringEquals": "succeeded", "Next": "CollectionSucceeded"},
+        {"Variable": "$.gate.outcome", "StringEquals": "completion_failed", "Next": "NotifyCompletionFindings"},
+        {"Variable": "$.gate.outcome", "StringEquals": "workload_failed", "Next": "SalvageOnFailure"},
+        {"Variable": "$.gate.outcome", "StringEquals": "probe", "Next": "ProbeEodPrecondition"},
+        {"Variable": "$.gate.outcome", "StringEquals": "retry", "Next": "WaitBeforeRetry"},
+        {"Variable": "$.gate.outcome", "StringEquals": "unmet", "Next": "PreconditionUnmet"}
+      ],
+      "Default": "SalvageOnFailure"
+    },
+    "ProbeEodPrecondition": {
+      "Type": "Task",
+      "Comment": "alpha-engine-eod-precondition-probe, reused unchanged: precondition_met is true only when the macro and universe freshness sentinels both name the session (D32 writes them after reading ArcticDB back). A fresh S3 read on every call; the answer goes back to PreconditionGate.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${EodPreconditionProbeFunctionArn}",
+        "Payload": {
+          "run_date.$": "$.gate.run_date"
+        }
+      },
+      "ResultSelector": {
+        "precondition_met.$": "$.Payload.precondition_met",
+        "reason.$": "$.Payload.reason",
+        "run_date.$": "$.Payload.run_date",
+        "past_deadline.$": "$.Payload.past_deadline"
+      },
+      "ResultPath": "$.collection_result.probe",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.gate_error",
+          "Next": "GateErrorExit"
+        }
+      ],
+      "Next": "PreconditionGate"
+    },
+    "WaitBeforeRetry": {
+      "Type": "Wait",
+      "Comment": "Ten minutes for a transient vendor or capacity fault to clear. The wait is part of the budget the gate's cap is sized against (_PRECONDITION_GATE_MAX_RETRIES).",
+      "Seconds": 600,
+      "Next": "PrepareRetry"
+    },
+    "PrepareRetry": {
+      "Type": "Pass",
+      "Comment": "Re-run every workload of this execution's input, in order, with the same writer the scheduled run uses. started_at stays the execution start: the re-run's manifests finish after it, so the completion check grades them, and the gate keeps the same session date.",
+      "Parameters": {
+        "collection.$": "$.collection",
+        "workloads.$": "$.workloads",
+        "require_trading_day.$": "$.require_trading_day",
+        "verify_units.$": "$.verify_units",
+        "started_at.$": "$.started_at",
+        "retries.$": "States.MathAdd($.retries, 1)",
+        "last_gate.$": "$.gate"
+      },
+      "Next": "RunWorkloads"
+    },
+    "PreconditionUnmet": {
+      "Type": "Pass",
+      "Comment": "Every unit passed but the session's sentinels are still missing after the re-run budget: the existing page, with the gate's summary as the cause.",
+      "Parameters": {
+        "Error": "EodPreconditionUnmet",
+        "Cause.$": "$.gate.summary"
+      },
+      "ResultPath": "$.error",
+      "Next": "NotifyFailure"
+    },
+    "GateErrorExit": {
+      "Type": "Choice",
+      "Comment": "The gate or the probe errored, which is no gap signal, so no re-run. A failing run keeps its own page; a run that would otherwise succeed pages, because its last check could not be made.",
+      "Choices": [
+        {"Variable": "$.collection_result.outcome", "StringEquals": "completion_failed", "Next": "NotifyCompletionFindings"},
+        {"Variable": "$.collection_result.outcome", "StringEquals": "workload_failed", "Next": "SalvageOnFailure"}
+      ],
+      "Default": "GateErrorToFailure"
+    },
+    "GateErrorToFailure": {
+      "Type": "Pass",
+      "Parameters": {
+        "Error": "PreconditionGateFailed",
+        "Cause.$": "States.JsonToString($.gate_error)"
+      },
+      "ResultPath": "$.error",
+      "Next": "NotifyFailure"
     },
     "NotifyCompletionFindings": {
       "Type": "Task",

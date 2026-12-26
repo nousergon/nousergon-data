@@ -62,6 +62,8 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import functools
+import importlib.util
 import io
 import json
 import logging
@@ -89,6 +91,17 @@ from validators import expectations
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 ASL_PATH = REPO_ROOT / "infrastructure" / "step-functions" / "data-collection.asl.json"
+DISPATCHER_PATH = REPO_ROOT / "infrastructure" / "lambdas" / "data-spot-dispatcher" / "index.py"
+
+
+@functools.cache
+def dispatcher() -> types.ModuleType:
+    """The data-spot dispatcher, loaded by path: its precondition-gate action
+    decides the collection machine's exit, so the walker runs it for real."""
+    spec = importlib.util.spec_from_file_location("data_spot_dispatcher_for_walker", DISPATCHER_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 STACK_PATH = REPO_ROOT / "infrastructure" / "cloudformation" / "nousergon-data-collection.yaml"
 
 GUARD_CLASS = "empty_fresh"
@@ -806,6 +819,12 @@ def _rule(rule: dict, data: dict) -> bool:
     raise AssertionError(f"Choice operator not modelled by this walker: {rule}")  # fail loud
 
 
+def _put(data: dict, path: str, value) -> dict:
+    """``ResultPath`` semantics: ``value`` at ``path`` (dotted, nested), on a copy."""
+    head, _, rest = path.removeprefix("$.").partition(".")
+    return {**data, head: _put(data.get(head) or {}, rest, value) if rest else value}
+
+
 def _resolve(params: dict, data: dict, context: dict) -> dict:
     out = {}
     for k, v in params.items():
@@ -836,8 +855,8 @@ def _walk(states: dict, start: str, data: dict, tasks, path: list[str], context:
             assert name, f"Choice {path[-1]} matched nothing and has no Default"
             continue
         if kind == "Pass":
-            if "Parameters" in state:
-                data = _resolve(state["Parameters"], data, context)
+            result = _resolve(state["Parameters"], data, context) if "Parameters" in state else state.get("Result", data)
+            data = _put(data, state["ResultPath"], result) if "ResultPath" in state else result
             name = state["Next"]
             continue
         if kind == "Wait":
@@ -861,7 +880,7 @@ def _walk(states: dict, start: str, data: dict, tasks, path: list[str], context:
         if kind == "Task":
             result = tasks(name, state, data)
             if state.get("ResultPath", "$") is not None:
-                data = {**data, state["ResultPath"].removeprefix("$."): result}
+                data = _put(data, state["ResultPath"], result)
             name = state["Next"]
             continue
         raise AssertionError(f"state type {kind} not modelled by this walker")
@@ -889,6 +908,17 @@ class Execution:
             return None
         if name == "TradingDayCheck":
             return {"is_trading_day": True}
+        if name == "PreconditionGate":
+            # The dispatcher's own action, run for real (strategy#233).
+            return dispatcher()._precondition_gate({"action": "precondition-gate", **data,
+                                                    "result": data["collection_result"]})["gate"]
+        if name == "ProbeEodPrecondition":
+            # These records fault one unit's DATA, never the session sentinels
+            # the EOD precondition probe reads, so the probe answers "met" and
+            # the gate hands back the exit the unit's failure already named.
+            # The gate's re-run is graded in tests/test_eod_precondition_gate.py.
+            return {"precondition_met": True, "reason": "harness: sentinels present",
+                    "run_date": data["gate"]["run_date"], "past_deadline": False}
         if name == "LaunchWorkload":
             return {"data_spot": {"launched": True, "command_id": "cmd", "instance_id": "i-0"}}
         if name == "PollWorkload":

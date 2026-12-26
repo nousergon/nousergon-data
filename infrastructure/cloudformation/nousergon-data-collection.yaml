@@ -92,6 +92,13 @@ Parameters:
     Description: >-
       The existing data-spot dispatcher. It stays deploy.sh-managed
       (deploy-data-spot-dispatcher.yml); only its schedules move here.
+  EodPreconditionProbeFunctionName:
+    Type: String
+    Default: alpha-engine-eod-precondition-probe
+    Description: >-
+      The existing EOD precondition probe (deploy.sh-managed). The definition's
+      EodPreconditionGate calls it on the eod collection only, to decide whether
+      to re-run the collection before paging (strategy#233).
   AlertsTopicName:
     Type: String
     Default: alpha-engine-alerts
@@ -124,6 +131,7 @@ Resources:
       DefinitionSubstitutions:
         DispatcherFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${DispatcherFunctionName}
         AlertsTopicArn: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertsTopicName}
+        EodPreconditionProbeFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${EodPreconditionProbeFunctionName}
       LoggingConfiguration:
         Level: ERROR
         IncludeExecutionData: true
@@ -146,6 +154,7 @@ Resources:
       DefinitionSubstitutions:
         DispatcherFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${DispatcherFunctionName}
         AlertsTopicArn: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertsTopicName}
+        EodPreconditionProbeFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${EodPreconditionProbeFunctionName}
       LoggingConfiguration:
         Level: ERROR
         IncludeExecutionData: true
@@ -168,6 +177,7 @@ Resources:
       DefinitionSubstitutions:
         DispatcherFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${DispatcherFunctionName}
         AlertsTopicArn: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertsTopicName}
+        EodPreconditionProbeFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${EodPreconditionProbeFunctionName}
       LoggingConfiguration:
         Level: ERROR
         IncludeExecutionData: true
@@ -190,6 +200,7 @@ Resources:
       DefinitionSubstitutions:
         DispatcherFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${DispatcherFunctionName}
         AlertsTopicArn: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertsTopicName}
+        EodPreconditionProbeFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${EodPreconditionProbeFunctionName}
       LoggingConfiguration:
         Level: ERROR
         IncludeExecutionData: true
@@ -218,6 +229,7 @@ Resources:
       DefinitionSubstitutions:
         DispatcherFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${DispatcherFunctionName}
         AlertsTopicArn: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertsTopicName}
+        EodPreconditionProbeFunctionArn: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${EodPreconditionProbeFunctionName}
       LoggingConfiguration:
         Level: ERROR
         IncludeExecutionData: true
