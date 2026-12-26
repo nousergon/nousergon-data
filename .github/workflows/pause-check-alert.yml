@@ -59,25 +59,6 @@ permissions:
   id-token: write   # required for OIDC
   contents: read
 
-# WORKFLOW HEALTH SEMANTICS (alpha-engine-config-I9169).
-# Read by alpha-engine-config's scripts/check_scheduled_workflow_health.py out
-# of THIS file, so the declaration cannot outlive the steps it describes. A
-# non-zero exit at a declared finding step is graded `reporting_findings`
-# (visible, not counted unhealthy, and no "this control has never once
-# succeeded" issue filed against it); a failure ANYWHERE else - checkout, an
-# OIDC role that no longer exists, a dependency install - and a run that never
-# started at all are graded exactly as before. Renaming a step below without
-# updating this list is caught by `--validate-declarations`.
-env:
-  WORKFLOW_HEALTH_SEMANTICS: finding-surface
-  WORKFLOW_HEALTH_FINDING_STEPS: |
-    Scheduled-automation pause still holds (live) — page on drift
-  WORKFLOW_HEALTH_FINDING_ISSUE: alpha-engine-config-I6703
-  WORKFLOW_HEALTH_FINDING_REASON: >-
-    Exits 1 when a trigger listed in automation_pause.json is live
-    ENABLED again - the non-zero exit IS the pause-drift finding, and
-    paging on it is the step's declared job.
-
 jobs:
   check-and-alert:
     runs-on: ubuntu-latest
