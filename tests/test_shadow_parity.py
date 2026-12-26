@@ -377,18 +377,6 @@ def test_d03_prices_resolves_to_the_reference_price_cache_prefix():
     assert target.reason == ""
 
 
-def test_d46_insider_transactions_resolves_both_write_targets():
-    """D46 declares two outputs: the run-stamped artifact (`{run_stamp}` is
-    not derivable ahead of time — a listable prefix) and the concrete
-    `latest.json` sidecar key. Neither may resolve as `undiffable`."""
-    targets = {t.kind: t for t in parity.expand_writes(_one_unit("D46"), TRADING_DAY)}
-    assert set(targets) == {"prefix", "key"}
-    assert targets["prefix"].value == "data/insider_transactions/"
-    assert targets["prefix"].reason == ""
-    assert targets["key"].value == "data/insider_transactions/latest.json"
-    assert targets["key"].reason == ""
-
-
 def test_a_prose_target_still_grades_unmeasurable():
     """Withholding case: a descriptor that still declares a write in prose —
     D09's `research.db::score_performance`, a SQLite table pointer, not an

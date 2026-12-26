@@ -82,17 +82,6 @@ def test_runner_rebuilds_a_stale_interpreter_venv():
     assert "rm -rf" in _RUNNER
 
 
-def test_runner_fetches_rag_secrets_from_ssm_fail_loud():
-    """RAG_DATABASE_URL + VOYAGE_API_KEY come from SSM Parameter Store (the
-    SCP'd .env lacks them — spot_data_weekly.sh's Phase-2 SSM migration).
-    A missing secret is an environment error that fails EVERY run; fail loud
-    rather than re-entering the silent-degradation loop #6063 closed."""
-    assert "aws ssm get-parameter" in _RUNNER
-    assert "/alpha-engine/$name" in _RUNNER
-    for name in ("RAG_DATABASE_URL", "VOYAGE_API_KEY"):
-        assert name in _RUNNER
-
-
 def test_runner_preflight_runs_before_the_collector():
     """The preflight proves the venv can import the run's real closure
     (including the RAG chain's lazy imports) BEFORE the collector runs —

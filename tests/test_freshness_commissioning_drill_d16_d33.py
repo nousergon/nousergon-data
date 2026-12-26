@@ -58,31 +58,6 @@ D16_KEY = "rag/corpus_freshness/latest.json"
 D33_PREFIX = "data/heal/daily/"
 
 
-def test_d16_drills_its_own_corpus_freshness_row_and_reads_met(units):
-    unit = units["D16"]
-    assert unit.raw["registry_rows"] == ["rag_corpus_freshness"]
-    specs, broken = drill.build_specs(
-        _registry(
-            artifact_id="rag_corpus_freshness",
-            s3_key_template=D16_KEY,
-            cadence="saturday_sf",
-            sla_minutes_after_cron=480,
-        )
-    )
-    assert not broken
-    # Written by the Saturday ingestion two days before the drill's Monday.
-    s3 = _FakeS3({D16_KEY: dt.datetime(2026, 10, 31, 11, 0, tzinfo=dt.timezone.utc)})
-    receipt, rows, why = drill.drill_unit(
-        unit, _detector(unit), specs, s3=s3, clock=_Clock(DRILL_INSTANT), run_ref="t"
-    )
-    assert why is None and receipt is not None
-    assert receipt["outcome"] == "induced", receipt
-    assert receipt["fired"]["subject"] == "rag_corpus_freshness"
-    assert rows[0]["states"] == {"baseline": "fresh", "induced": "stale", "cleared": "fresh"}
-    assert s3.calls == [("head", D16_KEY)] * 3, "the probe must stay on the one granted key"
-    assert _read(units, "D16", receipt).met
-
-
 def test_d33_drills_its_own_daily_heal_row_and_reads_met(units):
     unit = units["D33"]
     assert unit.raw["registry_rows"] == ["daily_heal_summary"]
@@ -112,7 +87,7 @@ def test_d33_drills_its_own_daily_heal_row_and_reads_met(units):
 
 
 def test_both_detectors_are_unverified_until_the_drill_writes_the_receipt(units):
-    for unit_id in ("D16", "D33"):
+    for unit_id in ("D33",):
         detector = _detector(units[unit_id])
         assert detector["via"] == "artifact-registry-row"
         assert detector["state"] == "UNVERIFIED"

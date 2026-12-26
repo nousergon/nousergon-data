@@ -51,10 +51,10 @@ sudo -u ec2-user "${VENV_DIR}/bin/pip" install -q -r "${REPO_DIR}/requirements-d
 # enabling the timer (mirrors install-metron-intraday.sh — the 2026-07-29
 # incident class: an enable-time claim made without testing moves the failure
 # from install time, where a human is watching, to run time, where it is a
-# silent background job). The RAG chain's lazy imports sit inside
-# daily_news.py's fail-soft try/except, so a missing dependency would
-# otherwise be swallowed into rag_status=error with no page.
-if ! sudo -u ec2-user "$VENV_PY" -c 'import collectors.daily_news; from rag.pipelines._watermarks import WatermarkStore; from rag.pipelines.ingest_news import ingest_articles; from rag.pipelines.run_news_pipeline import NEWS_DOC_TYPE, NEWS_SOURCE, _load_ticker_sector_map'; then
+# silent background job). The company-list import sits inside daily_news.py's
+# fail-soft try/except, so a missing dependency would otherwise only shorten
+# the list.
+if ! sudo -u ec2-user "$VENV_PY" -c 'import collectors.daily_news; from rag.pipelines.run_news_pipeline import _load_ticker_name_map; from rag.pipelines._rag_scope import load_rag_scope_tickers'; then
     echo "FATAL: preflight import failed — the daily-news venv cannot import the run's dependency closure (alpha-engine-config#6063). See the traceback above." >&2
     exit 1
 fi

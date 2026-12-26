@@ -23,9 +23,21 @@ component_id: "data-collector-d16-rag-weekly-ingestion"
 owning_repo: "nousergon-data"
 title: RAG weekly ingestion
 component: 1
-lifecycle: "in-service"
+lifecycle: "retired"
 owner: brian
 code_path: rag/pipelines/run_weekly_ingestion.sh
+retirement:
+  ruling: >-
+    Owner, 2026-12-26: stop the Think Tank and the document search behind it.
+    The owner merges the change that records this block.
+  reason: >-
+    its reader was the Think Tank, which used the document search and stopped the
+    same day. No other product searches the documents.
+  archive_prefix: "rag/"
+  archive_note: >-
+    Retiring a producer never deletes its archive. The documents, their manifests
+    and the database they are in stay; deleting them is a separate decision.
+  no_successor_workload: true
 trigger:
   kind: "step-functions"
   # Runs in the standalone stack's weekly machine, started at Sat 05:00 ET by
@@ -36,15 +48,7 @@ trigger:
   # the one writer.
   owner: "ne-data-collection-weekly"
   started_by: "eventbridge-scheduler:nousergon-data-collection/data-collection-weekly"
-  successor: >-
-    nousergon-data-collection/data-collection-weekly, dispatcher workload
-    `rag-weekly-ingestion` (alpha-engine-config-I10753). ENABLED at the
-    decoupled cutover (alpha-engine-config-I11269); v1 was
-    ne-weekly-freshness-pipeline:RAGIngestion. SAME script (`bash
-    rag/pipelines/run_weekly_ingestion.sh`, less the earnings-transcripts step
-    retired 2026-09-24 by alpha-engine-config-I11472) the v1
-    RAGIngestion state ran. Also covers D46 (step 5, Form 4) — D46 has no
-    separate dispatcher key.
+  successor: "RETIRED (2026-12-26) — no successor workload; see retirement: above"
   schedule: "Sat 05:00 America/New_York"
   runs_on: "ec2-spot"
 writes:
@@ -54,7 +58,6 @@ writes:
   - "health/rag_ingestion_progress/{date}.json"
 consumers:
   - "crucible-dashboard:loaders/s3_loader.py"
-  - "crucible-research:agents/sector_teams/rag_retrieval_tools.py"
 contract:
   schema: "contracts/rag_manifest.schema.json"
   producer_test: tests/test_rag_manifest_contract.py
@@ -66,7 +69,7 @@ contract:
       read_site: "loaders/s3_loader.py"
   # P-07 (alpha-engine-config-I10873, I10934): disambiguates R7's split of
   # this unit's writes — `rag/watermarks/*` and `rag/corpus_freshness/latest.json`
-  # are dropped (zero external readers, see `notes` below); the SURVIVING
+  # are dropped (zero external readers); the SURVIVING
   # published key with a real consumer is `rag/manifest/{date,latest}.json`
   # (rag/pipelines/emit_manifest.py::build_manifest), read by
   # crucible-dashboard loaders/s3_loader.py::load_rag_manifest — verified
@@ -79,28 +82,9 @@ contract:
   # `tests/contracts/rag_manifest.schema.json` (copy of this file) + a
   # contract test round-tripping a schema-conformant fixture through the
   # REAL `load_rag_manifest` reader and the pin is declared above.
-registry_rows:
-  - rag_corpus_freshness
+registry_rows: []
 run_manifest_prefix: data_collection/runs/D16
-detectors:
-  # The cloudwatch-alarm detector `alpha-engine-rag-ingestion-no-heartbeat` was
-  # retired 2026-10-28 as REDUNDANT (alpha-engine-config-I11792): the
-  # freshness-monitor row below and the weekly SF failure page carry silence.
-  - kind: "freshness-monitor"
-    via: "artifact-registry-row"
-    state: UNVERIFIED
-    note: >-
-        rag_corpus_freshness (saturday_sf, rag/corpus_freshness/latest.json) is this
-        unit's own write (run_weekly_ingestion.sh step 4, assert_corpus_freshness.py;
-        dropped from `writes` above only because it has no external reader, see
-        `notes`) and a live, un-parked row on the published registry the freshness
-        monitor enforces. Declared so the monthly threshold-tightening drill
-        (data_gate/producers/freshness_commissioning.py, alpha-engine-config-I10795)
-        commissions it. The drill role's GetObject on this exact key is the
-        nous-ergon-ops-PR1732 grant (Brian approved 2026-10-18); until it applies the drill
-        reads probe_failed and records D16 inconclusive. UNVERIFIED until that drill
-        writes the receipt. If step 4's publish is ever trimmed, this detector and
-        the registry row go with it.
+detectors: []
 freshness:
   family: weekly
   deadline: "Sat 13:00 America/New_York"
@@ -188,23 +172,3 @@ clause_phase:
   detector: 3
   console_entity: 3
   survives_phase4: 1
-notes: >-
-    alpha-engine-config-I10753: standalone workload `rag-weekly-ingestion` added
-    (nousergon-data-PR1714, MERGED 2026-09-15 — corrected 2026-09-17 from
-    "pending merge", which had outlived the merge and read as outstanding
-    work). Measured span across two full v1
-    executions (2026-08-04, 2026-08-07): ~20-23 min, well inside the
-    dispatcher's 7200s per-workload ceiling. R7: `rag/watermarks` and
-    `rag/corpus_freshness` have zero external readers and are DROPPED from this
-    unit's declared `writes` above — but the underlying script is left
-    UNCHANGED (out of this unit's owned files; run_weekly_ingestion.sh is
-    nousergon-data RAG-pipeline code, not the dispatcher/CFN/descriptor
-    surface I10753 scopes). `rag/watermarks/v1/{source}.json` is NOT a
-    zero-consumer output artifact in the audit's sense — it is operational
-    state the SEC/8-K/theses ingest steps read to fetch only the gap
-    since the last confirmed ingest (rag/pipelines/_watermarks.py); dropping
-    the write would force a full-window refetch every Saturday. Only
-    `rag/corpus_freshness/latest.json` (assert_corpus_freshness.py, step 4,
-    an assertion output with no operational read-back) is a true dead write;
-    it continues as an accepted residual (write-but-unmonitored) until a
-    follow-up trims step 4's publish, tracked separately.
