@@ -452,7 +452,7 @@ def read_inputs(
     gate, phase_row = _current_gate(ladder)
 
     history_absent: dict[str, str] = {}
-    for row in ladder.get("phases") or []:
+    for row in cast("list[object]", ladder.get("phases") or []):
         if not isinstance(row, dict):
             continue
         row_gate = row.get("gate")
@@ -522,7 +522,7 @@ def read_inputs(
         moved_absent=moved_absent,
         history_absent=history_absent,
         staleness_line=staleness(
-            generated_at=ladder.get("generated_utc"),
+            generated_at=cast("str | None", ladder.get("generated_utc")),
             now=moment,
             stale_after=STALE_AFTER,
             label="gates/ladder.json",
