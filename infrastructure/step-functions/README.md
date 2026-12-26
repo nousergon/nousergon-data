@@ -21,7 +21,6 @@ duplicated table to keep in sync):
 | `ne-weekly-freshness-pipeline` | `infrastructure/cloudformation/alpha-engine-orchestration.yaml` (`SaturdayPipeline`) | `level=ERROR`, `includeExecutionData=true` |
 | `ne-preopen-trading-pipeline` | same file (`WeekdayPipeline`) | `level=ERROR`, `includeExecutionData=true` |
 | `ne-postclose-trading-pipeline` | `infrastructure/deploy-infrastructure.sh` (`EOD_LOGGING_CONFIG`) | `level=ERROR`, `includeExecutionData=true` |
-| `alpha-engine-groom-dispatch` | same file (`update_or_create` call omits the logging arg, deliberately) | no logging (`level=OFF`) |
 
 The CFN template isn't parsed with a real YAML library — `!Ref`/`!GetAtt`/
 `!Sub` intrinsics aren't valid plain YAML, and this repo's existing test
@@ -68,9 +67,9 @@ surfaced two hops downstream as a hard `EODReconcile` failure.
 
 ## Scope + source of truth
 
-Same four codified definition files as `check-definition-drift.py`'s
+Same codified definition files as `check-definition-drift.py`'s
 `SF_DEFINITIONS` map — `step_function.json`, `step_function_daily.json`,
-`step_function_eod.json`, `step_function_groom.json`. Every `Task` state
+`step_function_eod.json`. Every `Task` state
 whose `Resource` targets `arn:aws:states:::lambda:invoke` (including
 `.waitForTaskToken`/`.sync` variants), at any nesting depth (`Map`
 `Iterator`/`ItemProcessor`, `Parallel` `Branches`), is discovered

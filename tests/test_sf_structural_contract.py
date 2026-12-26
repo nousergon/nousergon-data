@@ -193,7 +193,6 @@ _TIMEOUT_EXEMPT: dict[str, dict[str, str]] = {
     "step_function_daily.json": {},
     "step_function_eod.json": {},
     "step_function_eod_reconcile.json": {},
-    "step_function_groom.json": {},
 }
 
 _CATCH_EXEMPT: dict[str, dict[str, str]] = {
@@ -220,7 +219,6 @@ _CATCH_EXEMPT: dict[str, dict[str, str]] = {
         "WriteCompletionMarkerDegraded": "config#2857/config#1724: deliberately UNCAUGHT — a marker write failure must propagate, not be masked",
         "ForceStopInstance": "fail-safe teardown reached FROM the failure path (own Comment: 'always stop... even on failure') — a Catch here risks looping back into the failure path it is cleaning up after",
     },
-    "step_function_groom.json": {},
 }
 
 assert set(_TIMEOUT_EXEMPT) == set(_CATCH_EXEMPT), (
@@ -246,17 +244,10 @@ _SF_FILE_NAMES = sorted(_TIMEOUT_EXEMPT)
 # test_degraded_flag_jsonpaths_match_the_actual_terminal_choice.
 # ---------------------------------------------------------------------------
 
-# sf-pipeline-policy.md §1.1 scopes to exactly the three SCHEDULED
-# pipelines (weekly freshness, weekday preopen, weekday postclose/EOD).
-# step_function_groom.json is a maintenance/backlog-groom dispatcher with
-# no degraded-flag concept at all (no WriteCompletionMarker, no
-# CheckGateDegradedNotify/CheckDegradedOutcome equivalent — see
-# test_degraded_flag_scope_is_the_three_scheduled_pipelines below) and is
-# deliberately OUT of this test family's scope, unlike the shared
-# _SF_FILE_NAMES parametrization above.
-_DEGRADED_FLAG_SF_FILES = [
-    name for name in _SF_FILE_NAMES if name != "step_function_groom.json"
-]
+# sf-pipeline-policy.md §1.1 scopes to exactly the SCHEDULED pipelines
+# (weekly freshness, weekday preopen, weekday postclose/EOD), which since the
+# groom-dispatch definition was deleted are every codified definition.
+_DEGRADED_FLAG_SF_FILES = list(_SF_FILE_NAMES)
 
 # The Choice state that is the SOLE router into the degraded-vs-clean
 # terminal for each file — the thing this whole test exists to protect.
@@ -910,8 +901,8 @@ _DEGRADED_FLAG_EXEMPT: dict[str, dict[str, str]] = {
 }
 
 assert set(_DEGRADED_FLAG_EXEMPT) == set(_DEGRADED_FLAG_SF_FILES), (
-    "degraded-flag exemption registry must enumerate exactly the three "
-    "scheduled-pipeline files (not step_function_groom.json)"
+    "degraded-flag exemption registry must enumerate exactly the "
+    "scheduled-pipeline files"
 )
 
 
@@ -1480,13 +1471,11 @@ def test_sf_file_set_matches_exemption_registry():
 #                  still an hour inside the 22:00 PT (01:00 ET)
 #                  alpha-engine-stop-trading cost guard. A second heal attempt
 #                  is truncated by this ceiling, as heals were under 14400.
-#   groom   15000  unchanged; not a pipeline sf-pipeline-policy.md governs.
 _TOP_LEVEL_TIMEOUT_CEILING = {
     "step_function.json": 43200,
     "step_function_daily.json": 7200,
     "step_function_eod.json": 5400,
     "step_function_eod_reconcile.json": 14400,
-    "step_function_groom.json": 15000,
 }
 
 
@@ -1601,13 +1590,9 @@ def test_data_repo_launcher_scripts_exist(sf_file: str):
 
 
 def test_degraded_flag_scope_is_the_three_scheduled_pipelines():
-    """Guards the _DEGRADED_FLAG_SF_FILES carve-out from this module's
-    broader _SF_FILE_NAMES: sf-pipeline-policy.md §1.1 governs exactly
-    weekly/daily/eod, not step_function_groom.json, which has no
-    WriteCompletionMarker/degraded-selector concept at all today. Fails
-    loud if groom.json ever gains a WriteCompletionMarker state (scope
-    should widen to include it) or if the scheduled-pipeline set silently
-    shrinks."""
+    """Guards _DEGRADED_FLAG_SF_FILES: sf-pipeline-policy.md §1.1 governs
+    exactly weekly/daily/eod. Fails loud if the scheduled-pipeline set
+    silently shrinks."""
     assert _DEGRADED_FLAG_SF_FILES == [
         "step_function.json",
         "step_function_daily.json",
@@ -1618,12 +1603,6 @@ def test_degraded_flag_scope_is_the_three_scheduled_pipelines():
         # stays in scope.
         "step_function_eod_reconcile.json",
     ]
-    groom = _load("step_function_groom.json")
-    assert "WriteCompletionMarker" not in groom["States"], (
-        "step_function_groom.json now has a WriteCompletionMarker state — "
-        "re-evaluate whether it needs _DEGRADED_FLAG_SF_FILES coverage "
-        "(alpha-engine-config#6715)"
-    )
 
 
 @pytest.mark.parametrize("sf_file", _DEGRADED_FLAG_SF_FILES)

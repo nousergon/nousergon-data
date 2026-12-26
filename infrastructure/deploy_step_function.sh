@@ -26,7 +26,6 @@
 #
 # Usage:
 #   ./infrastructure/deploy_step_function.sh
-#   ./infrastructure/deploy_step_function.sh --disable-old-crons
 #
 # After deployment:
 #   1. Run a test execution from the Step Functions console
@@ -36,7 +35,6 @@
 #      WeeklyRunDayGate self-selection (config#1824); the cron is
 #      deliberately NOT copied here, it has gone stale in this file before
 #      (config#2281)
-#   3. After 2 successful weeks, run with --disable-old-crons
 
 set -euo pipefail
 
@@ -304,31 +302,6 @@ fi
 
 echo "  EventBridge rule + targets: managed by CFN orchestration template"
 echo "  EventBridge IAM role: $EB_ROLE_NAME verified (trusts events.amazonaws.com + scheduler.amazonaws.com)"
-
-# ── 5. Disable old crons (optional) ────────────────────────────────────────
-
-if [ "${1:-}" = "--disable-old-crons" ]; then
-  echo ""
-  echo "Disabling old scheduling rules (keeping as fallback)..."
-
-  # Research weekly EventBridge
-  aws events disable-rule --name "alpha-research-weekly" --region "$REGION" 2>/dev/null && \
-    echo "  Disabled: alpha-research-weekly" || echo "  Not found: alpha-research-weekly"
-
-  # Backtester weekly EventBridge
-  aws events disable-rule --name "alpha-engine-backtester-weekly" --region "$REGION" 2>/dev/null && \
-    echo "  Disabled: alpha-engine-backtester-weekly" || echo "  Not found: alpha-engine-backtester-weekly"
-
-  echo ""
-  echo "  Old rules DISABLED (not deleted). Delete after 2 successful weeks:"
-  echo "    aws events delete-rule --name alpha-research-weekly --region $REGION"
-  echo "    aws events delete-rule --name alpha-engine-backtester-weekly --region $REGION"
-  echo ""
-  echo "  EC2 crons (predictor training, backtester, data collection) must be"
-  echo "  disabled manually on the EC2 instance:"
-  echo "    ae-trading 'crontab -l'   # review"
-  echo "    ae-trading 'crontab -e'   # comment out old entries"
-fi
 
 # ── Done ────────────────────────────────────────────────────────────────────
 

@@ -19,16 +19,14 @@
     ],
     "callers": [
       "infrastructure/cloudformation/alpha-engine-orchestration.yaml :: SaturdayTrigger Input",
-      "infrastructure/lambdas/eod-success-friday-shell-trigger/index.py :: _build_shell_run_input",
-      "infrastructure/run_weekly_offcycle.sh :: shell + full inputs",
-      "infrastructure/lambdas/saturday-sf-watch-dispatcher/index.py :: fast-path rerun (PASS-THROUGH: replays describe_resp['input'] verbatim, so it can never weaken the contract)"
+      "infrastructure/run_weekly_offcycle.sh :: shell + full inputs"
     ],
     "notes": [
       "ec2_instance_id is DELIBERATELY absent (alpha-engine-config#2248): the cadence",
       "trigger omits it so CheckSpotDispatchNeeded always engages the fresh-spot",
       "dispatch path instead of pinning the always-on dashboard box. It is produced",
       "inside the graph by MergeWeeklyFreshnessSpotInstanceId, not supplied at entry.",
-      "shell_run is passed only by the Friday trigger, so it is NOT in the contract.",
+      "shell_run is passed only by the off-cycle runner's shell verb, so it is NOT in the contract.",
       "Measured 2026-08-28: the weekly graph also analyses clean with an EMPTY entry contract, because InitializeInput's JsonMerge floor supplies every field it reads. These three are still declared because they are what the callers actually guarantee, and a future reference to one of them must not silently become the first thing an operator start can break."
     ]
   },
@@ -85,18 +83,6 @@
     "notes": [
       "The collector-dependent half of the post-close pipeline, split out of step_function_eod.json 2026-09-30 (alpha-engine-config-I11269 follow-up). Same six-field shape as step_function_eod.json and for the same reason: no InitializeInput floor, and $.run_date is read directly (including WaitForCollectionManifests' {run_date}T20:00:00Z readiness baseline), so a start without it raises States.Runtime before any Catch.",
       "Both of this machine's starters go through _start_reconcile: the collection-terminal event trigger (alpha-engine-eod-reconcile-trigger) and the scheduled reconcile backstop (alpha-engine-eod-reconcile-backstop-daily). The heal loop's HealDispatchReplay self-start is inside the definition, not an in-repo caller file, exactly as it was in the pre-split machine; no state reads $.sns_topic_arn (every SNS target is a hardcoded ARN), so the replay omitting it is not a reachability gap."
-    ]
-  },
-  "step_function_groom.json": {
-    "fields": [],
-    "callers": [
-      "infrastructure/cloudformation/alpha-engine-orchestration.yaml :: groom schedule Input"
-    ],
-    "notes": [
-      "EMPTY BY MEASUREMENT, not by omission: the groom graph analyses clean with no",
-      "entry contract at all, because every field it reads is produced inside it. The",
-      "earlier seed of schedInput/decideMarker was an artefact of the analysis before",
-      "it modelled OutputPath and JsonMerge - neither name appears in any caller."
     ]
   }
 }
