@@ -570,7 +570,7 @@ def test_the_live_manifest_retires_the_v1_backtester_with_every_field(stages, ma
         "EvaluatorOptimize",
         "PredictorBacktest",
         "PortfolioOptimizerBacktest",
-        # The v1 data stages, whose launchers were deleted (I10655).
+        # The v1 data stages the live collection already runs (I10655).
         "ResearchPredictorParallel.DataPhase2",
         "ResearchPredictorParallel.RAGIngestion",
     }
