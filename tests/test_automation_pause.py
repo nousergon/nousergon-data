@@ -1527,6 +1527,8 @@ def test_live_triggers_pagination_is_followed(module, monkeypatch):
     seen: list[tuple[str, str | None]] = []
 
     def fake_aws(args):
+        if "get-schedule" in args:
+            return 0, '{"Description": "hand-made"}', ""
         surface = "events" if "list-rules" in args else "scheduler"
         token = args[args.index("--next-token") + 1] if "--next-token" in args else None
         seen.append((surface, token))
@@ -1541,6 +1543,34 @@ def test_live_triggers_pagination_is_followed(module, monkeypatch):
         ("scheduler", "s1", "ENABLED"),
     }
     assert ("events", "tok1") in seen, "the second page of events:list-rules was never requested"
+
+
+@pytest.mark.real_trigger_scan
+def test_an_opentofu_schedule_is_recognised_although_list_schedules_omits_descriptions(module, monkeypatch):
+    """`list-schedules` returns no Description, so the OpenTofu mark has to be
+    read with `get-schedule`; without it every OpenTofu schedule is a
+    `trigger-undeclared` finding (nousergon-trading-box-start, 2026-12-26)."""
+    listing = (
+        '{"Schedules": [{"Name": "tofu-start", "GroupName": "default", "State": "ENABLED"},'
+        ' {"Name": "off", "GroupName": "default", "State": "DISABLED"}], "NextToken": null}'
+    )
+    asked: list[str] = []
+
+    def fake_aws(args):
+        if "list-rules" in args:
+            return 0, '{"Rules": [], "NextToken": null}', ""
+        if "get-schedule" in args:
+            asked.append(args[args.index("--name") + 1])
+            return 0, json.dumps({"Description": "Starts a box. " + module.OPENTOFU_MARK}), ""
+        return 0, listing, ""
+
+    monkeypatch.setattr(module, "_aws", fake_aws)
+    by_name = {t["name"]: t for t in module._live_triggers()}
+    assert by_name["tofu-start"]["opentofu"] is True
+    assert asked == ["tofu-start"], "only ENABLED schedules need their description read"
+    assert module.trigger_coverage_findings(
+        manifest=module.load_manifest(), triggers=[by_name["tofu-start"]]
+    ) == []
 
 
 @pytest.mark.real_trigger_scan
