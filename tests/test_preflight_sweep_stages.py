@@ -570,7 +570,7 @@ def test_the_live_manifest_retires_the_v1_backtester_with_every_field(stages, ma
         "EvaluatorOptimize",
         "PredictorBacktest",
         "PortfolioOptimizerBacktest",
-        # The v1 data stages the live collection already runs (I10655).
+        # The v1 data stages the live collection already runs.
         "ResearchPredictorParallel.DataPhase2",
         "ResearchPredictorParallel.RAGIngestion",
     }
@@ -584,11 +584,11 @@ def test_the_live_manifest_retires_the_v1_backtester_with_every_field(stages, ma
     for stage, entry in declared.items():
         for f in _RETIRED_FIELDS:
             assert entry.get(f), f"retired_stages.{stage}.{f} is required"
-        tracker = (
-            "alpha-engine-config-I10655" if stage in v1_data_stages
-            else "alpha-engine-config-I13374"
-        )
-        assert entry["tracker"] == tracker
+        if stage in v1_data_stages:
+            assert entry["tracker"] == "nousergon-data#2667"
+            assert stage in names, f"{stage} must still be in the definition (retired, not removed)"
+            continue
+        assert entry["tracker"] == "alpha-engine-config-I13374"
         assert stage in names, f"{stage} must still be in the definition (retired, not removed)"
     assert retired_stages(manifest).keys() == expected
 
