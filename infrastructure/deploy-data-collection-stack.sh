@@ -17,8 +17,11 @@
 # definition bucket, region, account, parameter overrides) comes from
 # data_collection_stack.py `get`, which resolves a non-prod environment through
 # infrastructure/data_collection_env_params.py and REFUSES (exit 3) while that
-# module lists an open runtime gap (staging S-18, alpha-engine-config-I12506).
-# prod reads only the template, exactly as before; the tests prove the two agree.
+# module lists an open runtime gap (staging S-18, alpha-engine-config-I12506),
+# or when $NE_ENV_REGISTRY (the operator's private registry file, system-ops
+# environments.yaml) is unset. prod reads only the template, exactly as before,
+# and needs no registry. This workflow checks out no registry, so a non-prod
+# deploy from it refuses (exit 3) until one is provided.
 #
 # The stack contains no IAM. Its two runtime roles are codified in
 # nous-ergon-ops infrastructure/iam/ and must exist before the first apply; the

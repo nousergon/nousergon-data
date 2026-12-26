@@ -93,7 +93,7 @@ from krepis.spot_bootstrap import (
 )
 from nousergon_lib import spot_dispatch
 from nousergon_lib.spot_dispatch import (
-    SpotLaunchError,
+    SpotLaunchError,  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
     SpotProbeError,
 )
 
