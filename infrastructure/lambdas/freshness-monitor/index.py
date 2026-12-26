@@ -85,7 +85,7 @@ import urllib.request
 from collections import defaultdict
 from dataclasses import replace as dc_replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
 import boto3
 import yaml
@@ -166,6 +166,31 @@ INTRADAY_ARTIFACT_IDS = frozenset({
     "claude_plan_usage_latest",
     "codex_deliver_ring_stamp",
 })
+
+
+def is_session_windowed(spec: ArtifactSpec) -> bool:
+    """A continuous row whose producer writes only inside the NYSE session.
+
+    The daily sweep runs at 12:00Z, before every session opens, so such a row's
+    idle gate answers "fresh" there every day without reading the object
+    (nousergon/strategy#255: ``metron_intraday_quotes`` wrote nothing for 29
+    hours across the 12-24 session and every sweep reported it fresh, with
+    ``last_modified: null``). Only a pass that runs inside the window can
+    measure it. Same resolution order as the substrate's run-calendar rule: an
+    explicit ``run_calendar`` wins, else a declared window means market hours.
+    """
+    if spec.cadence != "continuous":
+        return False
+    if spec.run_calendar is not None:
+        return spec.run_calendar == "market_hours"
+    return spec.active_hours_utc is not None
+
+
+def intraday_pass_ids(specs: list[ArtifactSpec]) -> frozenset[str]:
+    """The rows the 30-minute pass probes: the named ones, and every row that only
+    a pass inside the session can measure, so a new session-windowed row is
+    covered without anyone remembering to add it here."""
+    return INTRADAY_ARTIFACT_IDS | {s.artifact_id for s in specs if is_session_windowed(s)}
 
 # config#1240 — auto-remediation dispatch. The confirmed-miss path reads the
 # per-artifact `recovery:` spec from the registry and DISPATCHES the named
@@ -2092,6 +2117,49 @@ def _new_list_cache() -> dict:
     return {}
 
 
+def _is_not_found(exc: Exception) -> bool:
+    # botocore's ClientError.response; absent on any other exception.
+    response = cast("dict[str, dict[str, object]]", getattr(exc, "response", None) or {})
+    return str(response.get("Error", {}).get("Code", "")) in {"404", "NoSuchKey", "NotFound"}
+
+
+def observe_idle_row(
+    s3_client: Any,  # pyright: ignore[reportExplicitAny] -- boto3 has no typed client protocol.
+    spec: ArtifactSpec,
+    result: CheckResult,
+) -> CheckResult:
+    """Never report ``fresh`` for an object nobody looked at.
+
+    The substrate's idle gate answers ``fresh`` for a continuous row outside its
+    producer's window without reading the object, so ``last_modified`` is null
+    and a dead producer looks the same as a resting one (nousergon/strategy#255).
+    For a fixed key, one HEAD settles it: the row keeps ``fresh`` with the real
+    time of the last write; an absent object is ``missing``; an unreadable one is
+    ``probe_failed``. ``missing`` here carries no SLA breach, so it neither pages
+    nor dispatches a recovery while the producer is idle; it only stops the row
+    reading as healthy. A date-templated key has no single object to read, so it
+    is left as the substrate returned it.
+    """
+    if result.state != "fresh" or result.last_modified is not None or spec.cadence != "continuous":
+        return result
+    if "{" in spec.s3_key_template:
+        return result
+    key = result.canonical_key or spec.s3_key_template
+    try:
+        head = s3_client.head_object(Bucket=spec.s3_bucket, Key=key)
+    except Exception as exc:  # noqa: BLE001 — classified below
+        if _is_not_found(exc):
+            return dc_replace(
+                result, state="missing",
+                reason=f"{result.reason}; but {key} does not exist, so the producer's health is unknown",
+            )
+        return dc_replace(
+            result, state="probe_failed",
+            reason=f"{result.reason}; HEAD {key} failed: {type(exc).__name__}: {exc}",
+        )
+    return dc_replace(result, last_modified=_as_utc(head["LastModified"]))
+
+
 def _check_one(
     s3_client: Any,
     spec: ArtifactSpec,
@@ -2111,8 +2179,10 @@ def _check_one(
     """
     try:
         if _CHECK_FRESHNESS_ACCEPTS_LIST_CACHE:
-            return check_freshness(s3_client, spec, now, list_cache=list_cache), None
-        return check_freshness(s3_client, spec, now), None
+            result = check_freshness(s3_client, spec, now, list_cache=list_cache)
+        else:
+            result = check_freshness(s3_client, spec, now)
+        return observe_idle_row(s3_client, spec, result), None
     except Exception as exc:  # noqa: BLE001 — per-spec resilience
         result = CheckResult(
             state="probe_failed",
@@ -4648,8 +4718,7 @@ def _handle_historical(
 
 
 def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
-    """30-min weekday-market-hours mini-rule, scoped to
-    :data:`INTRADAY_ARTIFACT_IDS` only.
+    """30-min mini-rule, scoped to :func:`intraday_pass_ids` only.
 
     Alerts/dispatches exactly like the daily full sweep (same
     :func:`_run_probe_pass`) but writes NO check_results/heartbeat/
@@ -4669,7 +4738,8 @@ def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
         load_registry_with_recovery(s3_client, REGISTRY_BUCKET, REGISTRY_KEY)
     )
     specs, _coerced = apply_dynamic_severity(s3_client, specs, critical_arms_by_id)
-    intraday_specs = [s for s in specs if s.artifact_id in INTRADAY_ARTIFACT_IDS]
+    pass_ids = intraday_pass_ids(specs)
+    intraday_specs = [s for s in specs if s.artifact_id in pass_ids]
     missing_ids = INTRADAY_ARTIFACT_IDS - {s.artifact_id for s in intraday_specs}
     if missing_ids:
         logger.warning(
@@ -4681,7 +4751,7 @@ def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
     # makes at most two extra describe calls per 30min.
     intraday_triggers = {
         aid: t for aid, t in producer_trigger_by_id.items()
-        if aid in INTRADAY_ARTIFACT_IDS
+        if aid in pass_ids
     }
     suppression_by_id = apply_producer_suppression(
         s3_client, intraday_triggers, now
@@ -4697,7 +4767,7 @@ def _handle_intraday(s3_client: Any, now: datetime, started_at: float) -> dict:
                 declared_off_input.get("resolution"),
                 now,
             ).items()
-            if aid in INTRADAY_ARTIFACT_IDS
+            if aid in pass_ids
         },
         intraday_triggers,
         suppression_by_id,
@@ -5165,7 +5235,7 @@ def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 
     historical-probe path instead (separate EB cron at ~04:00 UTC).
 
     ``event["mode"] == "intraday"`` (config#1297) dispatches to a lighter
-    pass scoped to :data:`INTRADAY_ARTIFACT_IDS` only, on a separate 30-min
+    pass scoped to :func:`intraday_pass_ids` only, on a separate 30-min
     weekday-market-hours EB cron. It alerts/dispatches exactly like the full
     sweep but does NOT write check_results/heartbeat/cycle_verdict — those
     are the full-registry dashboard surfaces and only the daily sweep (which
