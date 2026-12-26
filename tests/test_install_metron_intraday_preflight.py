@@ -26,30 +26,32 @@ path that cannot work.
 
 Source-text assertions: the script runs as root on an EC2 box via SSM, so
 executing it in CI is not meaningful. What these pin is that the preflight
-exists, covers the deps whose absence is silent, and runs before the enable.
+exists and runs before the enable. The preflight itself is
+infrastructure/sync-box-venv.sh, shared with the unit's ExecStartPre; its
+behaviour is tested in test_metron_intraday_deps_follow_the_checkout.py.
 """
 
 import re
 from pathlib import Path
 
-SCRIPT = (
-    Path(__file__).parent.parent / "infrastructure" / "install-metron-intraday.sh"
-).read_text()
+INFRA = Path(__file__).parent.parent / "infrastructure"
+SCRIPT = (INFRA / "install-metron-intraday.sh").read_text()
+SYNC = (INFRA / "sync-box-venv.sh").read_text()
 
 
-def test_preflight_checks_the_silently_degrading_deps():
-    """boto3 crashes loudly if missing; pandas and yfinance do not."""
-    for module in ("pandas", "yfinance"):
-        assert module in SCRIPT, (
-            f"the preflight does not check {module}. Its absence does not raise -- "
-            "the collector returns empty results and reports success."
-        )
+def test_preflight_imports_the_collectors_whole_closure():
+    """boto3 crashes loudly if missing; pandas and yfinance do not. The check
+    follows every import the collector makes, late ones included."""
+    assert "sync-box-venv.sh" in SCRIPT and "collectors.metron_market_data" in SCRIPT
+    assert "import_everything" in SYNC, (
+        "the preflight must import the job's closure, not a hand-kept module list"
+    )
 
 
 def test_preflight_runs_before_the_timer_is_enabled():
     """Order is the whole point: a passing check after `enable --now` proves nothing."""
     enable = SCRIPT.index("systemctl enable --now metron-intraday.timer")
-    check = SCRIPT.index("find_spec")
+    check = SCRIPT.index("sync-box-venv.sh")
     assert check < enable, (
         "the dependency check runs AFTER the timer is enabled, so a broken venv "
         "still gets a live timer"
@@ -58,13 +60,13 @@ def test_preflight_runs_before_the_timer_is_enabled():
 
 def test_preflight_failure_aborts_rather_than_warning():
     """A warning here is the same defect one layer up: a claim without a test."""
-    m = re.search(r"cannot import the collector's required modules.*?exit 1", SCRIPT, re.S)
+    m = re.search(r"cannot import the collector's required modules.*?exit 1", SCRIPT, re.DOTALL)
     assert m, "a failed preflight must exit non-zero, not print and continue"
 
 
 def test_the_message_names_the_interpreter_constraint():
     """Otherwise the next reader tries to pip-install into the 3.9 venv and fails."""
-    assert "numpy>=2.4.6" in SCRIPT and "3.11+" in SCRIPT, (
+    assert "numpy>=2.4.6" in SYNC and "3.11+" in SYNC, (
         "the remedy text must say the venv needs rebuilding on a newer Python, "
         "not that packages need installing"
     )
@@ -86,27 +88,11 @@ def test_interpreter_is_derived_from_the_unit_not_hardcoded():
     )
 
 
-def test_the_venv_is_provisioned_before_the_preflight_runs():
-    """The install is what makes the claim true; the preflight proves it.
-
-    A preflight with no provisioning step turns every fresh box into a manual
-    remediation. A provisioning step with no preflight is the original defect.
-    Both, in that order.
-    """
-    install = SCRIPT.index("pip\" install -q -r")
-    check = SCRIPT.index("find_spec")
-    enable = SCRIPT.index("systemctl enable --now metron-intraday.timer")
-    assert install < check < enable, (
-        "order must be provision -> verify -> enable; "
-        f"got install={install} check={check} enable={enable}"
-    )
-
-
 def test_provisioning_requires_a_new_enough_interpreter():
     """python3.12 explicitly: `python3 -m venv` on this box is 3.9 and cannot
-    satisfy requirements.txt, which is the whole defect."""
-    assert "python3.12 -m venv" in SCRIPT
-    assert re.search(r"command -v python3\.12", SCRIPT), (
+    satisfy the box extra, which is the whole defect."""
+    assert "python3.12 -m venv" in SYNC
+    assert re.search(r"command -v python3\.12", SYNC), (
         "a missing python3.12 must be its own named failure, not a confusing "
         "pip resolution error"
     )
