@@ -951,18 +951,6 @@ def test_d16_default_date_is_the_dates_chokepoint(d16, monkeypatch):
     assert seen == ["2026-09-18"]
 
 
-def test_d16_dispatcher_workload_calls_the_recorded_entrypoint():
-    """The dispatcher no longer runs the bare bash script directly."""
-    dispatcher = _load_script(
-        REPO_ROOT / "infrastructure" / "lambdas" / "data-spot-dispatcher" / "index.py",
-        "_test_data_spot_dispatcher_index",
-    )
-
-    command = dispatcher._WORKLOADS["rag-weekly-ingestion"]
-    assert "rag.pipelines.run_weekly_ingestion_recorded" in command
-    assert "bash rag/pipelines/run_weekly_ingestion.sh" not in command
-
-
 # ─────────────────── D14 — prune_delisted_tickers (I11001) ───────────────────
 #
 # Unlike D36/D37/D38/D39/D42 this unit is not its own process: it is the second

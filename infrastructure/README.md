@@ -17,10 +17,8 @@ Fire the weekly Saturday pipeline **off-schedule** (holiday weeks, schedule
 shifts, ad-hoc rehearsals) without hand-building the `start-execution` JSON.
 The two production triggers are:
 
-- **Friday shell run** — event-driven via the
-  `eod-success-friday-shell-trigger` Lambda (fires on Friday EOD success).
-  On a **holiday Friday there is no EOD success → no shell run**, so the
-  manual `shell` verb is the only way to get the rehearsal that week.
+- **Friday shell run** — retired as an automatic trigger; the manual `shell`
+  verb below is now the only way to get the rehearsal.
 - **Saturday full run** — the `alpha-engine-saturday` EventBridge cron
   (`cron(0 9 ? * SAT *)`).
 

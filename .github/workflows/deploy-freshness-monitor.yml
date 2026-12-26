@@ -9,10 +9,9 @@ name: Deploy freshness-monitor
 # — so a registry/lib fix sat inert. This closes that gap: any change under
 # infrastructure/lambdas/freshness-monitor/** redeploys the Lambda code.
 #
-# Separation of concerns: this deploys CODE only (deploy.sh --code-only). The
-# artifact REGISTRY is owned by alpha-engine-config and pushed to S3 by its own
-# sync-artifact-registry.yml on registry merges — so this job needs no
-# ae-config clone and never touches the registry.
+# Separation of concerns: this deploys CODE only (deploy.sh). The artifact
+# REGISTRY the Lambda reads is published to S3 by system-ops, its one writer,
+# so this job never touches the registry.
 #
 # IAM: the github-actions-lambda-deploy role's LambdaUpdate grant was collapsed
 # from an enumerated function list to arn:...:function:alpha-engine-* (which now
@@ -40,7 +39,7 @@ permissions:
 
 jobs:
   deploy:
-    name: Deploy freshness-monitor Lambda (code-only)
+    name: Deploy freshness-monitor Lambda (code)
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -65,9 +64,9 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Deploy freshness-monitor (code-only)
+      - name: Deploy freshness-monitor (code)
         working-directory: alpha-engine-data
-        run: bash infrastructure/lambdas/freshness-monitor/deploy.sh --code-only
+        run: bash infrastructure/lambdas/freshness-monitor/deploy.sh
 
       # alpha-engine-config-I9045. The linkage between a playbook and the AWS
       # resources that wake it existed only as prose in playbooks.yaml. These

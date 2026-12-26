@@ -220,10 +220,6 @@ def _drop(objects: dict[str, dict], unit: str, *, only_ok: bool = False) -> dict
             id="alternative-phase-two-never-wrote-D15",
         ),
         pytest.param(
-            lambda o: _drop(o, "D16"), {"D16": "manifest_missing", "D46": "manifest_missing"},
-            id="rag-weekly-ingestion-never-wrote-D16-or-D46",
-        ),
-        pytest.param(
             lambda o: _drop(o, "D06", only_ok=True), {"D06": "run_not_ok"},
             id="D06-only-no-ops-with-no-published-run-behind-them",
         ),

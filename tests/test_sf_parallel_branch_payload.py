@@ -51,7 +51,6 @@ _SF_FILES = {
     "saturday": _INFRA / "step_function.json",
     "weekday": _INFRA / "step_function_daily.json",
     "eod": _INFRA / "step_function_eod.json",
-    "groom": _INFRA / "step_function_groom.json",
 }
 
 # The Step Functions per-transition payload quota, in bytes.

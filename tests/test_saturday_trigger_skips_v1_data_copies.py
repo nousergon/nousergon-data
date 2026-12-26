@@ -1,9 +1,10 @@
 """The Saturday cadence run leaves D15/D16/D46 to their v2 writer (alpha-engine-config-I11832).
 
 The v2 weekly schedule (`nousergon-data-collection.yaml :: WeeklySchedule`)
-runs `alternative-phase-two` (D15) and `rag-weekly-ingestion` (D16 + D46): the
-same commands the v1 weekly SF's `DataPhase2` and `RAGIngestion` states run,
-against the same S3 keys and RAG tables. With both left on, the two writers
+runs `alternative-phase-two` (D15): the same command the v1 weekly SF's
+`DataPhase2` state runs, against the same S3 keys. `RAGIngestion` (D16 + D46)
+has had no v2 workload since those units were retired on 2026-12-26, and v1
+must not bring them back. With D15's two writers left on, they
 overlap on a Saturday: phase 2's same-date auto-skip only fires on a COMPLETED
 prior run's ok marker, so a v1 DataPhase2 that starts while v2's
 alternative-phase-two is mid-crawl runs in full, both crawl Finnhub at once
@@ -18,10 +19,9 @@ Four properties keep that honest:
    means the stage cannot run.
 3. **Nothing later in the v1 run reads the stage's result**, so skipping it
    cannot change what this execution computes.
-4. **The skip is not a silent removal.** The v2 schedule still names both
-   workloads, and both units in its verify_units. If either leaves the v2
-   schedule, this test fails, because the v1 skip would then leave the unit
-   with no writer at all.
+4. **The skip is not a silent removal.** The v2 schedule still names the
+   workload and verifies its unit, or the unit is recorded as retired. A unit
+   that leaves the v2 schedule without a retirement fails this test.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ import re
 from pathlib import Path
 
 import pytest
+from data_gate.descriptors import load_units
 from tests.sf_rehearsal_checkpoint import past_rehearsal_checkpoint
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -39,7 +40,8 @@ _COLLECTION = _REPO_ROOT / "infrastructure" / "cloudformation" / "nousergon-data
 _SF = _REPO_ROOT / "infrastructure" / "step_function.json"
 
 # flag -> (gate Choice, the stage it skips, the gate's skip target,
-#          the v2 workload that writes the same unit, the units it covers)
+#          the v2 workload that writes the same unit (None: the units are
+#          retired, and v1 must not bring them back), the units it covers)
 _SKIPS = {
     "skip_data_phase2": (
         "CheckSkipDataPhase2", "DataPhase2", "CheckSkipEvalJudge",
@@ -47,7 +49,7 @@ _SKIPS = {
     ),
     "skip_rag_ingestion": (
         "CheckSkipRAGIngestion", "RAGIngestion", "CheckSkipRegimeRetrospectiveEval",
-        "rag-weekly-ingestion", ("D16", "D46"),
+        None, ("D16", "D46"),
     ),
 }
 
@@ -174,6 +176,10 @@ def test_nothing_after_the_stage_reads_its_result(flag: str) -> None:
 def test_the_v2_schedule_still_writes_the_unit(flag: str) -> None:
     _, _, _, workload, units = _SKIPS[flag]
     weekly = _weekly_schedule_input()
+    if workload is None:
+        retired = {u.unit_id for u in load_units() if u.raw.get("retirement")}
+        assert set(units) <= retired, f"{units} have no v2 writer and are not retired"
+        return
     assert workload in weekly["workloads"], (
         f"the v2 weekly schedule no longer runs {workload}; with {flag} on the "
         "cadence trigger the unit would have NO writer. Drop the flag first."

@@ -495,8 +495,8 @@ def test_weekly_phase1_clean_run_exits_zero(monkeypatch, tmp_path):
 
 def test_chronic_gap_heal_is_in_the_allowlist_and_needs_no_trading_day(monkeypatch):
     """D34's heal operates on the current chronic-gap state, not a historical
-    trading day — same 'today' semantics weekly-phase-one and
-    rag-weekly-ingestion already use, so it is deliberately absent from
+    trading day — same 'today' semantics weekly-phase-one already uses, so it
+    is deliberately absent from
     `_WORKLOADS_REQUIRING_TRADING_DAY`."""
     index, _ssm, _ec2 = _load(monkeypatch, launch_impl=lambda t, s, **kw: "i-x")
     assert "chronic-gap-heal" in index._WORKLOADS

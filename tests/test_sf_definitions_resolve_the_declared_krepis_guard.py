@@ -64,7 +64,6 @@ KNOWN_SF_DEFINITIONS = {
     "step_function.json",
     "step_function_daily.json",
     "step_function_eod.json",
-    "step_function_groom.json",
 }
 
 #: Sites deliberately NOT resolving the guard, each with a tracking issue.

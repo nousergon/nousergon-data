@@ -3,17 +3,9 @@
 # (alpha-engine-config#2246, Saturday-replay canary).
 #
 # --bootstrap creates: (1) this Lambda's OWN execution role + inline policy,
-# (2) the Lambda function itself, (3) the Thursday EventBridge cron rule
-# (classic `events put-rule`, NOT EventBridge Scheduler — this Lambda takes no
-# per-invocation identity the way ci-watch-dispatcher's weekly drill needs,
-# a plain rule->Lambda target is the simpler, correct fit, mirroring
-# eod-backstop/deploy.sh's shape).
-#
-# SAFE ROLLOUT (mirrors eod-backstop): the EventBridge rule is created
-# DISABLED. Enable it deliberately AFTER canary-replay-liveness-probe is
-# deployed and verified live (it is the ONLY thing watching the scheduled
-# path — nothing else notices a silent Thursday failure):
-#   aws events enable-rule --name alpha-engine-canary-replay-thursday --region us-east-1
+# (2) the Lambda function itself. It has no schedule: the canary runs per PR,
+# invoked by .github/workflows/canary-replay.yml. The Thursday cron rule and
+# its liveness probe were retired (both had been disabled since 2026-08-07).
 #
 # IAM (iam-policy.json): the Lambda needs ec2:RunInstances + iam:PassRole
 # (scoped to alpha-engine-canary-replay-executor-role — a NEW, dedicated role
@@ -29,24 +21,18 @@
 #
 # Usage:
 #   bash .../canary-replay-dispatcher/deploy.sh             # update code only (also the CI auto-deploy path)
-#   bash .../canary-replay-dispatcher/deploy.sh --bootstrap # operator-only: create/update the IAM role + Lambda function + Thursday rule (DISABLED)
+#   bash .../canary-replay-dispatcher/deploy.sh --bootstrap # operator-only: create/update the IAM role + Lambda function
 #   bash .../canary-replay-dispatcher/deploy.sh --apply-iam # re-apply iam-policy.json only (no bootstrap side effects, config#2825)
 #   bash .../canary-replay-dispatcher/deploy.sh --dry-run   # show actions, do not apply
 #   bash .../canary-replay-dispatcher/deploy.sh --smoke     # invoke once with a synthetic scheduled event (fires a REAL spot box)
 
 set -euo pipefail
 
-# alpha-engine-config-I6619: --state must come from the automation-pause
-# manifest, not from the API default (ENABLED). See infrastructure/lambdas/_shared/pause.sh.
-# shellcheck source=infrastructure/lambdas/_shared/pause.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_shared/pause.sh"
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../_shared/apply_iam_policy.sh"
 FUNCTION_NAME="alpha-engine-canary-replay-dispatcher"
 ROLE_NAME="alpha-engine-canary-replay-dispatcher-role"
 POLICY_NAME="alpha-engine-canary-replay-dispatcher-policy"
-RULE_NAME="alpha-engine-canary-replay-thursday"
 REGION="${AWS_REGION:-us-east-1}"
 ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
 # Bootstrap default (first-time deployment only) — safe default. The update
@@ -105,7 +91,11 @@ print('index.py syntax OK')
 # wall and patched its own copy in place rather than the shared helper,
 # which is what left the other three exposed.
 source "${SCRIPT_DIR}/../_shared/run_handler_tests.sh"
-run_handler_tests "${SCRIPT_DIR}"
+# index.py imports krepis.spot_bootstrap at module scope, and the tests stub
+# boto3 and nousergon_lib but not krepis, so the preflight installs krepis
+# from this Lambda's own pin (as alert-drain-dispatcher does).
+KREPIS_REQ=$(requirement_pin "${SCRIPT_DIR}/requirements.txt" krepis)
+run_handler_tests "${SCRIPT_DIR}" "${KREPIS_REQ}"
 
 # ----- 1. Package: pip install deps + zip handler ---------------------------
 
@@ -174,40 +164,6 @@ if $BOOTSTRAP; then
   else
     echo "  Lambda exists, code will be updated in step 3"
   fi
-
-  # --- 2c. Thursday EventBridge cron rule (DISABLED at first deploy — see
-  # header. 09:00 UTC Thursday, ahead of Saturday's weekly run with a full
-  # business day of slack to investigate a failure before Saturday.) ---
-  echo "  Creating EventBridge rule: ${RULE_NAME} (DISABLED)"
-  run aws events put-rule \
-    --name "${RULE_NAME}" \
-    --schedule-expression 'cron(0 9 ? * THU *)' \
-    --state "$(pause_state "${RULE_NAME}")" \
-    --description "Saturday-replay canary (config#2246) weekly trigger, 09:00 UTC Thursday. State is derived from infrastructure/automation_pause.json, not pinned here (I6619)." \
-    --region "${REGION}" \
-    --query 'RuleArn' --output text
-
-  FN_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
-  # JSON array form, not shorthand — shorthand's `Input={...}` cannot embed
-  # nested JSON (the CLI's shorthand parser chokes on the unescaped `"`,
-  # live-caught on first bootstrap: config#2246).
-  run aws events put-targets \
-    --rule "${RULE_NAME}" \
-    --targets "[{\"Id\":\"1\",\"Arn\":\"${FN_ARN}\",\"Input\":\"{\\\"mode\\\":\\\"scheduled\\\"}\"}]" \
-    --region "${REGION}"
-
-  RULE_ARN="arn:aws:events:${REGION}:${ACCOUNT_ID}:rule/${RULE_NAME}"
-  run_tolerating "ResourceConflictException" \
-    aws lambda add-permission \
-    --function-name "${FUNCTION_NAME}" \
-    --statement-id "eventbridge-${RULE_NAME}" \
-    --action lambda:InvokeFunction \
-    --principal events.amazonaws.com \
-    --source-arn "${RULE_ARN}" \
-    --region "${REGION}"
-
-  echo "  NOTE: rule is DISABLED. Enable AFTER canary-replay-liveness-probe is verified live:"
-  echo "        aws events enable-rule --name ${RULE_NAME} --region ${REGION}"
 fi
 
 # ----- 3. Update function code (always after bootstrap, idempotent) ---------
