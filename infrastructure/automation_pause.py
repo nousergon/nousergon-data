@@ -185,7 +185,7 @@ AWS_MANAGED_TRIGGER_PREFIX = "DO-NOT-DELETE-"
 #: ends the pause, in the fleet's own reference grammar. A free-text owner is
 #: one nothing can resolve, which is the defect this field exists to remove
 #: (alpha-engine-config-I8047 / -I8090).
-DECLARATION_ISSUE_RE = re.compile(r"^alpha-engine-config-I\d+$")
+DECLARATION_ISSUE_RE = re.compile(r"^[a-z][a-z-]*-I\d+$")
 
 #: And the date past which the suppression is no longer justified by anything.
 DECLARATION_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -995,7 +995,7 @@ def release_findings(manifest: dict | None = None,
                 "kind": "trigger-release-undeclared",
                 "detail": (
                     f"paused, but {RELEASES.name} has no {key!r} entry. Add one with "
-                    f"`issue` (the OPEN alpha-engine-config issue that owns switching "
+                    f"`issue` (the OPEN issue that owns switching "
                     f"it back on), `re_exam` (YYYY-MM-DD) and `release_when` (the "
                     f"condition that ends the pause). A pause with no owner is a latch."
                 ),

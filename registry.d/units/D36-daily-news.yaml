@@ -59,7 +59,6 @@ writes:
 consumers:
   - "morning-signal:src/morning_signal/news_context.py"
   - "crucible-dashboard:views/Daily_News.py"
-  - "crucible-research:thinktank/context.py"
 contract:
   schema:
     - "contracts/news_digest_daily.schema.json"

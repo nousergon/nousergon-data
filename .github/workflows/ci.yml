@@ -169,21 +169,16 @@ jobs:
             git checkout -- .basedpyright/baseline.json
           fi
           if [ -n "${BASE_REF}" ]; then
-            fetched=0
-            for attempt in 1 2 3; do
-              if git fetch --quiet origin "${BASE_REF}"; then fetched=1; break; fi
-              sleep 5
-            done
-            if [ "${fetched}" -ne 1 ]; then
-              echo "::error::could not fetch the PR base ${BASE_REF} after 3 tries; the shrink-only baseline check cannot run, so this step fails."
-              exit 1
-            fi
-            mapfile -t changed < <(git diff --name-only --diff-filter=AMR FETCH_HEAD HEAD -- '*.py' ':!**/test_*.py' ':!tests/**')
+            # Compare against the base this merge ref was built on (its first
+            # parent), never a fresh fetch of the base branch: main moving during
+            # the run made files other PRs changed look like this PR's.
+            base=$(git rev-parse HEAD^1)
+            mapfile -t changed < <(git diff --name-only --diff-filter=AMR "${base}" HEAD -- '*.py' ':!**/test_*.py' ':!tests/**')
             if [ "${#changed[@]}" -gt 0 ]; then
               ruff check --select ANN --ignore ANN401 "${changed[@]}"
             fi
-            if git cat-file -e "FETCH_HEAD:.basedpyright/baseline.json" 2>/dev/null; then
-              git show "FETCH_HEAD:.basedpyright/baseline.json" > /tmp/baseline-base.json
+            if git cat-file -e "${base}:.basedpyright/baseline.json" 2>/dev/null; then
+              git show "${base}:.basedpyright/baseline.json" > /tmp/baseline-base.json
               git show "HEAD:.basedpyright/baseline.json" > /tmp/baseline-head.json 2>/dev/null \
                 || echo '{"files": {}}' > /tmp/baseline-head.json
               python3 - <<'PY'
