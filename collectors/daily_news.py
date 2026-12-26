@@ -205,6 +205,7 @@ def collect(
     dry_run: bool = False,
     require_digest: bool = False,
     s3_client: Any = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny] -- as _body returns it
     """Pull daily news for the held + tracked universe and write the daily
     aggregates parquet (``data/news_aggregates_daily/``).
@@ -424,8 +425,9 @@ def collect(
             prefix=DIGEST_PREFIX,
         )
         logger.info(
-            "[daily_news] wrote digest to s3://%s/%s (portfolio=%d macro=%d tech=%d)",
-            bucket, digest_key,
+            "[daily_news] event=digest_write outcome=ok key=s3://%s/%s run_id=%s "
+            "portfolio=%d macro=%d tech=%d",
+            bucket, digest_key, run_id,
             len(_sections.get("portfolio", [])),
             len(_sections.get("macro", [])),
             len(_sections.get("tech", [])),
@@ -433,9 +435,9 @@ def collect(
     except Exception as e:  # noqa: BLE001 — fail-soft secondary artifact (see above)
         digest_status = "error"
         logger.warning(
-            "[daily_news] digest build/write FAILED (%s: %s) — "
+            "[daily_news] event=digest_write outcome=error run_id=%s (%s: %s) — "
             "aggregate + article artifacts already landed, continuing",
-            type(e).__name__, e,
+            run_id, type(e).__name__, e,
         )
 
     # By default the digest is secondary/fail-soft → overall status stays
@@ -582,6 +584,7 @@ def main() -> int:
             hours=args.hours,
             dry_run=args.dry_run,
             require_digest=args.require_digest,
+            run_id=run_ctx.run_id,
         )
         _record_run(run_ctx, args.bucket, result)
         # A collector returning a non-ok status has FAILED — the manifest says
