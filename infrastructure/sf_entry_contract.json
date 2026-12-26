@@ -18,7 +18,8 @@
       "skip_parity"
     ],
     "callers": [
-      "infrastructure/cloudformation/alpha-engine-orchestration.yaml :: SaturdayTrigger Input"
+      "infrastructure/cloudformation/alpha-engine-orchestration.yaml :: SaturdayTrigger Input",
+      "infrastructure/run_weekly_offcycle.sh :: shell + full inputs"
     ],
     "notes": [
       "ec2_instance_id is DELIBERATELY absent (alpha-engine-config#2248): the cadence",

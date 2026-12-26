@@ -81,6 +81,7 @@ jobs:
             weekly_critical:
               - 'infrastructure/step_function*.json'
               - 'infrastructure/spot_*.sh'
+              - 'infrastructure/run_weekly_offcycle.sh'
               - 'scripts/weekly_sf_rerun.py'
               - 'infrastructure/lambdas/weekly-freshness-spot-dispatcher/**'
               - 'infrastructure/lambdas/weekly-preflight/**'

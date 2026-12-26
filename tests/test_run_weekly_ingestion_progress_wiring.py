@@ -12,7 +12,8 @@ finished N-1" — the operator wants to know what's happening RIGHT NOW).
 
 These are static-text assertions (no subprocess execution — the script
 does live SEC/Finnhub/Voyage/Postgres work with no dry-run path for most
-steps), pinning shell-script contracts by parsing the script body.
+steps) mirroring the ``test_run_weekly_offcycle.py`` precedent of pinning
+shell-script contracts by parsing the script body.
 """
 
 from __future__ import annotations

@@ -7,7 +7,8 @@ change whose validation "needs a live Saturday" must, in the SAME PR, take
 one of four routes instead of waiting for one:
 
   1. Nominate a rehearsal path (§7.1) — a `Rehearsal-path:` trailer naming
-     the existing mechanism (the Replay canary,
+     one of the two existing mechanisms (the Friday shell-run,
+     `infrastructure/run_weekly_offcycle.sh`; or the Replay canary,
      `.github/workflows/canary-replay.yml` / the `canary:replay` label /
      `alpha-engine-canary-replay-dispatcher`), OR a CI-validatable
      alternative — a repo-relative test path that actually exists in the
@@ -57,6 +58,7 @@ from pathlib import Path
 WEEKLY_CRITICAL_GLOBS: tuple[str, ...] = (
     "infrastructure/step_function*.json",
     "infrastructure/spot_*.sh",
+    "infrastructure/run_weekly_offcycle.sh",
     "scripts/weekly_sf_rerun.py",
     # alpha-engine-config-I11435: the in-repo Lambdas the weekly SF
     # (infrastructure/step_function.json) invokes whose failure fails or
@@ -102,6 +104,7 @@ WEEKLY_SF_LAMBDAS_NOT_CRITICAL: dict[str, str] = {
 # from the policy table are accepted (e.g. "canary-replay" or
 # "canary:replay" or "alpha-engine-canary-replay-dispatcher").
 _MECHANISM_KEYWORDS = (
+    "run_weekly_offcycle.sh",
     "canary-replay",
     "canary:replay",
     "canary_replay",
@@ -131,7 +134,8 @@ _MIN_RISK_ACCEPTANCE_CHARS = 20
 
 _ACCEPTED_FORMS = """Accepted forms (weekly-sf-policy.md §7), any ONE of:
   1. `Rehearsal-path: <mechanism or test path>` naming one of the §7.1
-     mechanism (a value containing "canary-replay"/"canary:replay"), OR a repo-relative path to a test
+     mechanisms (a value containing "run_weekly_offcycle.sh" or
+     "canary-replay"/"canary:replay"), OR a repo-relative path to a test
      that exists in the checked-out tree (§7.2 route 1).
   2. `Rehearsal-exempt: structural` or `Rehearsal-exempt: complexity:ultra`
      (§7.3, exhaustive — exactly these two values).
