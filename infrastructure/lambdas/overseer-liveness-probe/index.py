@@ -61,7 +61,7 @@ Conventions preserved from both source probes:
   * per-problem dedup: each problem gets its own signature; only NEW problems
     trigger an alert, continuing ones are summarized as a count, and resolved
     ones age out so a genuine recurrence later pages again (alpha-engine-config-I5207).
-    The flow-doctor dedup key still covers the full new+continuing set so
+    The alert dedup key still covers the full new+continuing set so
     an entire run with zero new problems is fully suppressed.
   * fail-loud (CLAUDE.md no-silent-fails): every AWS describe/list is a PRIMARY
     input — an UNEXPECTED API error RAISES so a broken probe surfaces via the
@@ -85,23 +85,43 @@ from typing import Any
 import boto3
 import yaml
 
-from flow_doctor_telegram import notify_via_flow_doctor
-from nousergon_lib.flow_doctor_fleet import FleetTelegramTopic
+from krepis import alerts
+from krepis.logging import monitor_handler, setup_logging
 
 # Registry YAML, boto3 responses and S3 JSON bodies are untyped JSON (boto3 ships no stubs).
 JsonDict = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # raw registry YAML / boto3 response / S3 JSON body
 
+_FLOW_NAME = "overseer-liveness-probe"
+# ERROR lines and an uncaught handler exception become alerts under this source.
+setup_logging(_FLOW_NAME, alert_source=_FLOW_NAME)
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
-_FLOW_NAME = "overseer-liveness-probe"
-_DB_BASENAME = "flow_doctor_overseer_liveness_probe"
-_OPS_TOPICS = (
-    FleetTelegramTopic.CRITICAL,
-    FleetTelegramTopic.OPS_HEALTH,
-)
+ACCOUNT_ID = ""
+
+
+def _bind_account(account: str) -> None:
+    """Build every account-bearing ARN above on ``account``.
+
+    Called at import with the ``ACCOUNT_ID`` variable (empty when the deploy sets none),
+    and again by the handler with the account in this function's own ARN
+    (``_context_account``): this public repository commits no account id
+    (nousergon/strategy#221). The ``*_ARN`` overrides from the environment
+    still win where a statement reads one. Rebinding these names is the
+    point, hence the reportConstantRedefinition ignores.
+    """
+    global ACCOUNT_ID
+    ACCOUNT_ID = account  # pyright: ignore[reportConstantRedefinition]
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account(os.environ.get("ACCOUNT_ID", ""))
 
 WATCH_BUCKET = os.environ.get("WATCH_BUCKET", "alpha-engine-research")
 STATE_KEY = os.environ.get(
@@ -1696,7 +1716,8 @@ def _run_checks(now: datetime) -> tuple[list[JsonDict], dict[str, str], int, int
             p, ks = checker(spec, now)
         except Exception as exc:  # noqa: BLE001 — isolated per I4473; recorded as a finding below, never swallowed
             checks_failed += 1
-            logger.error(
+            # WARNING, not ERROR: the finding below rides this run's one alert.
+            logger.warning(
                 "liveness check FAILED to run: %s type=%s: %s: %s",
                 label, ctype, type(exc).__name__, exc,
             )
@@ -1871,7 +1892,6 @@ def _alert(
     continuing_count: int,
     resolved_count: int,
     total_findings: int,
-    kill_switches: dict[str, str] | None = None,
     checks_run: int = 0,
     checks_failed: int = 0,
     now: datetime | None = None,
@@ -1930,10 +1950,9 @@ def _alert(
         lines.extend(f"— {f['detail']}" for f in new_findings)
     text = "\n".join(lines)
 
-    # Flow-doctor dedup key: hash the new-problem keys + continuing count so
-    # a run that only adds new problems gets through, but a run whose
-    # continuing set is unchanged does not re-page if flow-doctor called us
-    # with the same set twice (belt-and-braces — the handler never calls
+    # Dedup key: hash the new-problem keys + continuing count so a run that
+    # only adds new problems gets through, but a run whose continuing set is
+    # unchanged does not re-page (belt-and-braces — the handler never calls
     # _alert when new_problems is empty).
     dedup_fingerprint = hashlib.sha256(
         "\n".join(sorted(_stable_problem_key(f["detail"]) for f in new_findings)
@@ -1941,33 +1960,16 @@ def _alert(
     ).hexdigest()[:16]
 
     try:
-        return notify_via_flow_doctor(
+        return alerts.publish(
             text,
-            silent=False,
             severity="error",
-            dedup_key=f"{_FLOW_NAME}:wiring:{dedup_fingerprint}",
-            flow_name=_FLOW_NAME,
-            topics=_OPS_TOPICS,
-            db_basename=_DB_BASENAME,
-            context={
-                "problems": total_findings,
-                "new": len(new_findings),
-                "continuing": continuing_count,
-                "resolved": resolved_count,
-                "detail_report": report_uri,
-                "kill_switches": kill_switches or {},
-                "checks_run": checks_run,
-                "checks_failed": checks_failed,
-            },
-            # No playbooks.yaml alert_classes row exists yet for this Lambda's
-            # own identity (config-I3513 audit finding) — note this is
-            # DISTINCT from the registered `overseer_dispatch_escalation`
-            # class (source "overseer-dispatcher"), which belongs to the
-            # separate overseer-dispatcher Lambda. Using _FLOW_NAME is still
-            # strictly correct (this Lambda's own naming convention);
-            # follow-up filed to add a row.
             source=_FLOW_NAME,
-        )
+            sns=False,
+            dedup_key=f"{_FLOW_NAME}:wiring:{dedup_fingerprint}",
+            dedup_window_min=1440,
+            chat_cooldown="key",
+            raise_on_total_failure=False,  # the findings are still returned and logged
+        ).any_ok
     except Exception as exc:  # noqa: BLE001 — delivery surface; finding still returned
         logger.warning("overseer liveness alert Telegram send failed (non-fatal): %s", exc)
         return False
@@ -2011,7 +2013,8 @@ def _compute_reconciliation(registry: JsonDict) -> JsonDict:
     }
 
 
-def handler(event: JsonDict, context: object) -> JsonDict:  # noqa: ARG001 — Lambda contract
+@monitor_handler
+def handler(event: JsonDict, context: object) -> JsonDict:
     """Scheduled (EventBridge) entrypoint. Iterates the playbook registry,
     runs every declared liveness check read-only, dedups PER PROBLEM
     (alpha-engine-config-I5207), and LOUD-alerts only when NEW problems appear.
@@ -2029,6 +2032,8 @@ def handler(event: JsonDict, context: object) -> JsonDict:  # noqa: ARG001 — L
     so the rest of the plane is still observed (alpha-engine-config-I4473);
     the per-problem dedup means a single new check failure does not re-page
     every other standing check's problem."""
+    if account := _context_account(context):
+        _bind_account(account)
     now = datetime.now(timezone.utc)
     # main renamed `problems` -> structured `findings`; this branch added the
     # 5th return value. The branch's `_problem_fingerprint(problems)` line is
@@ -2067,7 +2072,7 @@ def handler(event: JsonDict, context: object) -> JsonDict:  # noqa: ARG001 — L
             )
             alerted = _alert(
                 new_findings, continuing_count, resolved_count,
-                len(findings), kill_switches, checks_run, checks_failed, now,
+                len(findings), checks_run, checks_failed, now,
             )
             if alerted:
                 # Persist the FULL current set so the next run can diff against it.

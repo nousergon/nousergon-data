@@ -100,6 +100,7 @@ class AwsClient(Protocol):
     def list_executions(self, **kwargs: object) -> object: ...
     def describe_execution(self, **kwargs: object) -> object: ...
     def publish(self, **kwargs: object) -> object: ...
+    def get_caller_identity(self, **kwargs: object) -> object: ...
 
 
 class Boto3Module(Protocol):
@@ -128,8 +129,17 @@ MANIFEST_PATH = REPO_ROOT / "infrastructure" / "weekly_cadence.json"
 SSM_PARAM_NAME = "/alpha-engine/weekly-sf/exercise-cadence"
 STATE_MACHINE_NAME = "ne-weekly-freshness-pipeline"
 REGION = "us-east-1"
-ACCOUNT_ID = "711398986525"
-SNS_TOPIC_ARN = f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-alerts"
+SNS_TOPIC_NAME = "alpha-engine-alerts"
+
+
+def state_machine_arn(account_id: str) -> str:
+    """The weekly SF's ARN in ``account_id``.
+
+    The account comes from the caller at run time (the CLI's own sts identity,
+    the pipeline-watchdog Lambda's own ARN): this public repository commits
+    none (nousergon/strategy#221).
+    """
+    return f"arn:aws:states:{REGION}:{account_id}:stateMachine:{STATE_MACHINE_NAME}"
 
 ALLOWED_CADENCE = {"daily", "weekly-only", "off"}
 DEFAULT_WINDOW_DAYS = 5
@@ -559,7 +569,7 @@ def _list_all_executions(sf_client: AwsClient, sm_arn: str, cap: int = 500) -> l
 
 
 def fetch_execution_records(
-    sf_client: AwsClient, window_days: int, today: date | None = None
+    sf_client: AwsClient, window_days: int, today: date | None = None, *, sm_arn: str
 ) -> list[ExecutionRecord]:
     """Live AWS fetch: list recent executions, then describe each one for its
     pipeline_role (never present on the list-executions summary itself —
@@ -572,8 +582,10 @@ def fetch_execution_records(
     #6738) so the fetch window and the slot window are anchored to the SAME
     instant: a handler that pins ``now`` while this function read the wall
     clock would silently evaluate slots the fetch never covered.
+
+    ``sm_arn`` — the weekly SF's ARN, from ``state_machine_arn`` on the
+    caller's own account.
     """
-    sm_arn = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:{STATE_MACHINE_NAME}"
     # +2 day pad: a weekly slot's run_day can land one calendar day after the
     # window's nominal start when the window boundary splits a week. Derived
     # from the anchor (not a fresh datetime.now() call) so a test that pins
@@ -672,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     boto = cast(Boto3Module, boto3)
 
     sf = boto.client("stepfunctions", region_name=REGION)
+    account_id = str(_object_dict(boto.client("sts", region_name=REGION).get_caller_identity())["Account"])
 
     if args.live:
         ssm = boto.client("ssm", region_name=REGION)
@@ -691,7 +704,9 @@ def main(argv: list[str] | None = None) -> int:
 
     today = _today()
     through = today if args.through == "today" else last_due_day(today)
-    executions = fetch_execution_records(sf, args.window_days, today=today)
+    executions = fetch_execution_records(
+        sf, args.window_days, today=today, sm_arn=state_machine_arn(account_id)
+    )
     slots = compute_expected_slots(
         through, cadence, args.window_days, is_trading_day, next_trading_day,
         cadence_history=cadence_history,
@@ -731,7 +746,7 @@ def main(argv: list[str] | None = None) -> int:
             sns = boto.client("sns", region_name=REGION)
             detail = "\n".join(f"- {r.slot.day.isoformat()} {r.slot.role}: {r.detail}" for r in critical)
             sns.publish(
-                TopicArn=SNS_TOPIC_ARN,
+                TopicArn=f"arn:aws:sns:{REGION}:{account_id}:{SNS_TOPIC_NAME}",
                 Subject="Alpha Engine — weekly-SF silence deadman: CRITICAL",
                 Message=(
                     "weekly_sf_silence_deadman.py found expected run-slot(s) with no matching "

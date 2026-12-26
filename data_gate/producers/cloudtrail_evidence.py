@@ -230,7 +230,7 @@ def collect(s3: Any, cloudtrail: Any, *, archive_bucket: str, archive_prefix: st
 def main(argv: list[str] | None = None) -> int:
     import boto3
     from botocore.config import Config
-    from data_gate.producers.executor_profile import DEFAULT_ARCHIVE_BUCKET, DEFAULT_ARCHIVE_PREFIX, DEFAULT_BUCKET
+    from data_gate.producers.executor_profile import DEFAULT_ARCHIVE_BUCKET, DEFAULT_BUCKET, default_archive_prefix
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--since", required=True)
     parser.add_argument("--trail", required=True)
@@ -240,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     config = Config(retries={"total_max_attempts": 1}, connect_timeout=5, read_timeout=10)
     s3 = boto3.client("s3", region_name="us-east-1", config=config)
     evidence = collect(s3, boto3.client("cloudtrail", region_name="us-east-1", config=config),
-                       archive_bucket=DEFAULT_ARCHIVE_BUCKET, archive_prefix=DEFAULT_ARCHIVE_PREFIX,
+                       archive_bucket=DEFAULT_ARCHIVE_BUCKET, archive_prefix=default_archive_prefix(),
                        research_bucket=DEFAULT_BUCKET, trail=args.trail, since=timestamp(args.since),
                        now=dt.datetime.now(UTC), source_sha=sha)
     if not args.no_write:

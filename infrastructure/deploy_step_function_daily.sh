@@ -13,7 +13,6 @@
 #
 # Usage:
 #   ./infrastructure/deploy_step_function_daily.sh
-#   ./infrastructure/deploy_step_function_daily.sh --disable-old-rules
 
 set -euo pipefail
 
@@ -72,7 +71,12 @@ aws logs create-log-group \
 echo "Creating/updating state machine: $STATE_MACHINE_NAME..."
 
 ASL_FILE="$SCRIPT_DIR/step_function_daily.json"
-DEFINITION=$(cat "$ASL_FILE")
+# The codified file carries a ${ACCOUNT_ID} placeholder (nousergon/strategy#221);
+# sf_definitions.py render fills it and changes nothing else.
+RENDERED_ASL="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
+trap 'rm -f "$RENDERED_ASL"' EXIT
+python3 "$SCRIPT_DIR/sf_definitions.py" render "$ASL_FILE" "$RENDERED_ASL" --account-id "$ACCOUNT_ID"
+DEFINITION=$(cat "$RENDERED_ASL")
 
 SM_ARN="arn:aws:states:${REGION}:${ACCOUNT_ID}:stateMachine:${STATE_MACHINE_NAME}"
 if aws stepfunctions describe-state-machine --state-machine-arn "$SM_ARN" --region "$REGION" &>/dev/null; then
@@ -126,16 +130,6 @@ echo "  State machine ARN: $SM_ARN"
 #     --parameter-overrides ...
 
 echo "  EventBridge rule: managed by CFN orchestration template (see comment above)"
-
-# ── Disable old rules (optional) ───────────────────────────────────────────
-
-if [ "${1:-}" = "--disable-old-rules" ]; then
-  echo ""
-  echo "Disabling old weekday rules..."
-  aws events disable-rule --name "ae-predictor-run" --region "$REGION" 2>/dev/null && \
-    echo "  Disabled: ae-predictor-run" || echo "  Not found: ae-predictor-run"
-  echo "  Old rules disabled. Delete after 2 successful weeks."
-fi
 
 # ── Done ────────────────────────────────────────────────────────────────────
 

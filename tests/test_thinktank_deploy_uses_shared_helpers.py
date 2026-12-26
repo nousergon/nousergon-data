@@ -52,9 +52,9 @@ ROLE = "alpha-engine-thinktank-spot-dispatcher-role"
 # a change in how probe_role_presence greps is caught here and not in CI.
 _DENIED = (
     "An error occurred (AccessDenied) when calling the GetRole operation: "
-    "User: arn:aws:sts::711398986525:assumed-role/github-actions-lambda-deploy/"
+    "User: arn:aws:sts::123456789012:assumed-role/github-actions-lambda-deploy/"
     "GitHubActions is not authorized to perform: iam:GetRole on resource: "
-    f"arn:aws:iam::711398986525:role/{ROLE}"
+    f"arn:aws:iam::123456789012:role/{ROLE}"
 )
 _NO_SUCH_ENTITY = (
     "An error occurred (NoSuchEntity) when calling the GetRole operation: "
@@ -85,7 +85,7 @@ def _fake_bin(tmp_path: Path, *, get_role: tuple[int, str]) -> Path:
             #!/usr/bin/env bash
             echo "$*" >> {aws_log}
             case "$1 $2" in
-              "sts get-caller-identity") echo 711398986525 ;;
+              "sts get-caller-identity") echo 123456789012 ;;
               "iam get-role") echo {err!r} >&2; exit {rc} ;;
               "iam get-role-policy") exit 1 ;;
               "lambda get-function") echo "{_SHA}" ;;

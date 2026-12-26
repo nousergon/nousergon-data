@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 _INFRA = Path(__file__).resolve().parent.parent / "infrastructure"
-_WEEKLY_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline"
+_WEEKLY_ARN = "arn:aws:states:us-east-1:${ACCOUNT_ID}:stateMachine:ne-weekly-freshness-pipeline"
 
 
 @pytest.fixture(scope="module")

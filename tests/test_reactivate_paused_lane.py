@@ -42,15 +42,15 @@ def _client_error(op: str, code: str = "SomeError", msg: str = "boom") -> Client
 
 def _make_sqs(dlq_count=0):
     sqs = MagicMock()
-    queue_url = "https://sqs.us-east-1.amazonaws.com/711398986525/nousergon-overseer-intake"
-    dlq_url = "https://sqs.us-east-1.amazonaws.com/711398986525/nousergon-overseer-intake-dlq"
+    queue_url = "https://sqs.us-east-1.amazonaws.com/123456789012/nousergon-overseer-intake"
+    dlq_url = "https://sqs.us-east-1.amazonaws.com/123456789012/nousergon-overseer-intake-dlq"
 
     def get_queue_url(QueueName):  # noqa: N803
         return {"QueueUrl": dlq_url if "dlq" in QueueName else queue_url}
 
     def get_queue_attributes(QueueUrl, AttributeNames):  # noqa: N803
         if "QueueArn" in AttributeNames:
-            arn = "arn:aws:sqs:us-east-1:711398986525:" + (
+            arn = "arn:aws:sqs:us-east-1:123456789012:" + (
                 "nousergon-overseer-intake-dlq" if QueueUrl == dlq_url else "nousergon-overseer-intake"
             )
             return {"Attributes": {"QueueArn": arn}}
@@ -81,8 +81,8 @@ DEFAULT_SPEC = {
     "ScheduleExpression": "cron(0 4 * * ? *)",
     "State": "DISABLED",
     "FlexibleTimeWindow": {"Mode": "OFF"},
-    "Target": {"Arn": "arn:aws:lambda:us-east-1:711398986525:function:x", "RoleArn": "arn:role"},
-    "Arn": "arn:aws:scheduler:us-east-1:711398986525:schedule/default/x",
+    "Target": {"Arn": "arn:aws:lambda:us-east-1:123456789012:function:x", "RoleArn": "arn:role"},
+    "Arn": "arn:aws:scheduler:us-east-1:123456789012:schedule/default/x",
     "CreationDate": "2026-01-01T00:00:00Z",
     "LastModificationDate": "2026-01-01T00:00:00Z",
 }

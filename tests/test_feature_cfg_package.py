@@ -40,3 +40,17 @@ def test_valid_override_merges(tmp_path, monkeypatch):
     monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
     overrides = fe._load_feature_cfg_overrides()
     assert overrides == {"rsi_period": 9}
+
+
+def test_a_declared_config_root_with_no_config_fails_loud(tmp_path, monkeypatch):
+    """The data-spot box sets NOUSERGON_CONFIG_ROOT; a miss there must not run on the baseline."""
+    monkeypatch.setenv("NOUSERGON_CONFIG_ROOT", str(tmp_path))
+    with pytest.raises(FileNotFoundError, match="NOUSERGON_CONFIG_ROOT"):
+        fe._load_feature_cfg_overrides()
+
+
+def test_a_declared_config_root_is_read(tmp_path, monkeypatch):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "config.yaml").write_text("feature_cfg:\n  rsi_period: 9\n")
+    monkeypatch.setenv("NOUSERGON_CONFIG_ROOT", str(tmp_path))
+    assert fe._load_feature_cfg_overrides() == {"rsi_period": 9}

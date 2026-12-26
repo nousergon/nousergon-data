@@ -81,6 +81,7 @@ import logging
 import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError
@@ -91,12 +92,36 @@ logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
+ACCOUNT_ID = ""
 BUCKET = os.environ.get("SNAPSHOT_CHECK_BUCKET", "alpha-engine-research")
-SNS_TOPIC_ARN = os.environ.get(
-    "WATCHDOG_SNS_TOPIC_ARN",
-    f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-watchdog-alerts",
-)
+SNS_TOPIC_ARN = ""
+
+
+def _bind_account(account: str) -> None:
+    """Build every account-bearing ARN above on ``account``.
+
+    Called at import with the ``ACCOUNT_ID`` variable (empty when the deploy sets none),
+    and again by the handler with the account in this function's own ARN
+    (``_context_account``): this public repository commits no account id
+    (nousergon/strategy#221). The ``*_ARN`` overrides from the environment
+    still win where a statement reads one. Rebinding these names is the
+    point, hence the reportConstantRedefinition ignores.
+    """
+    global ACCOUNT_ID, SNS_TOPIC_ARN
+    ACCOUNT_ID = account  # pyright: ignore[reportConstantRedefinition]
+    SNS_TOPIC_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "WATCHDOG_SNS_TOPIC_ARN",
+        f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-watchdog-alerts",
+    )
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account(os.environ.get("ACCOUNT_ID", ""))
 
 # NYSE-local calendar date is what `is_trading_day` + the snapshot's
 # `run_date` key are both keyed on — never UTC, which can disagree with
@@ -111,7 +136,11 @@ def _snapshot_key(trading_day: str) -> str:
     return f"trades/snapshots/{trading_day}.json"
 
 
-def _snapshot_exists(s3client, bucket: str, key: str) -> bool:
+def _snapshot_exists(
+    s3client: Any,  # pyright: ignore[reportExplicitAny]  # untyped boto3 client
+    bucket: str,
+    key: str,
+) -> bool:
     """True iff `key` exists in `bucket`. False only on a genuine
     NoSuchKey/404 — the legitimate "not captured yet" state. ANY OTHER S3
     failure RAISES (fail-loud) — see module docstring point 4."""
@@ -132,7 +161,11 @@ def _snapshot_exists(s3client, bucket: str, key: str) -> bool:
 _EOD_PNL_KEY = "trades/eod_pnl.csv"
 
 
-def _eod_pnl_row_state(s3client, bucket: str, trading_day: str) -> str:
+def _eod_pnl_row_state(
+    s3client: Any,  # pyright: ignore[reportExplicitAny]  # untyped boto3 client
+    bucket: str,
+    trading_day: str,
+) -> str:
     """``"PRESENT"`` | ``"ROW_ABSENT"`` | ``"CSV_ABSENT"`` for
     ``trading_day``'s row in the eod_pnl export. Only a genuine
     NoSuchKey/404 maps to CSV_ABSENT; any other S3 failure RAISES, and a
@@ -232,7 +265,9 @@ def _page_absent_snapshot(trading_day: str, key: str) -> None:
     )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict[str, object], context: object) -> dict[str, object]:
+    if account := _context_account(context):
+        _bind_account(account)
     now_et = datetime.now(_ET)
     today = now_et.date()
 

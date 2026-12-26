@@ -95,19 +95,19 @@ def _set_original_input(events: list, inp: dict) -> None:
 
 class TestPipelineDetection:
     def test_daily_arn_detected(self, mod):
-        arn = "arn:aws:states:us-east-1:711398986525:execution:ne-preopen-trading-pipeline:abc"
+        arn = "arn:aws:states:us-east-1:123456789012:execution:ne-preopen-trading-pipeline:abc"
         assert mod.pipeline_for_execution_arn(arn) is mod.DAILY
 
     def test_eod_arn_detected(self, mod):
-        arn = "arn:aws:states:us-east-1:711398986525:execution:ne-postclose-trading-pipeline:abc"
+        arn = "arn:aws:states:us-east-1:123456789012:execution:ne-postclose-trading-pipeline:abc"
         assert mod.pipeline_for_execution_arn(arn) is mod.EOD
 
     def test_eod_reconcile_arn_detected(self, mod):
-        arn = "arn:aws:states:us-east-1:711398986525:execution:ne-postclose-reconcile-pipeline:abc"
+        arn = "arn:aws:states:us-east-1:123456789012:execution:ne-postclose-reconcile-pipeline:abc"
         assert mod.pipeline_for_execution_arn(arn) is mod.EOD_RECONCILE
 
     def test_weekly_arn_rejected(self, mod):
-        arn = "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:abc"
+        arn = "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:abc"
         with pytest.raises(SystemExit, match="weekly_sf_rerun"):
             mod.pipeline_for_execution_arn(arn)
 
@@ -191,7 +191,7 @@ class TestDerivePlan:
         and hard-failed. The rerun skips the refresh and re-captures."""
         events = _synthetic_events(
             {"run_date": "2026-09-29", "pipeline_role": "eod",
-             "sns_topic_arn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+             "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts",
              "trading_instance_id": ["i-0123456789abcdef0"],
              "ec2_instance_id": ["i-0123456789abcdef0"]},
             ["CheckMutexRole", "AcquireMutex", "DeployDriftCheck", "StartTradingInstance",

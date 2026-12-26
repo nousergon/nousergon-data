@@ -27,7 +27,7 @@ Usage:
   ./infrastructure/weekly_cadence_drift.py --check --json
 
 ``--check`` needs ``ssm:GetParameter`` on
-``arn:aws:ssm:us-east-1:711398986525:parameter/alpha-engine/weekly-sf/exercise-cadence``;
+``arn:aws:ssm:us-east-1:<account-id>:parameter/alpha-engine/weekly-sf/exercise-cadence``;
 ``--enforce`` additionally needs ``ssm:PutParameter`` on the same resource.
 NEITHER grant exists yet on any of the three identities that touch this
 parameter (the GitHub Actions deploy role, the SF execution role, and the IAM

@@ -143,12 +143,9 @@ logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "711398986525")
+ACCOUNT_ID = ""
 
-EOD_SF_ARN = os.environ.get(
-    "EOD_SF_ARN",
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-trading-pipeline",
-)
+EOD_SF_ARN = ""
 # The trading box (CaptureSnapshot / EODReconcile / StopTradingInstance target)
 # and the dashboard box. ec2_instance_id (dashboard box) no longer targets an
 # SSM InstanceIds param directly since DailySubstrateHealthCheck was spun out
@@ -159,15 +156,9 @@ EOD_SF_ARN = os.environ.get(
 # daemon's _trigger_eod_pipeline input shape so the SF runs identically to a
 # normal EOD.
 # The collector-dependent half of the post-close pipeline (split 2026-09-30).
-RECONCILE_SF_ARN = os.environ.get(
-    "RECONCILE_SF_ARN",
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-reconcile-pipeline",
-)
+RECONCILE_SF_ARN = ""
 # The standalone EOD collection whose terminal event starts the reconcile.
-COLLECTION_SF_ARN = os.environ.get(
-    "COLLECTION_SF_ARN",
-    f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-data-collection-eod",
-)
+COLLECTION_SF_ARN = ""
 #: The reconcile pipeline's own heal loop starts the collection under this
 #: prefix (step_function_eod_reconcile.json::HealStartCollection). Its terminal
 #: must never start a second reconcile underneath the one that launched it.
@@ -192,9 +183,45 @@ MARKET_CLOSE_ET = dtime(16, 0)
 
 TRADING_INSTANCE_ID = os.environ.get("TRADING_INSTANCE_ID", "i-018eb3307a21329bf")
 DASHBOARD_INSTANCE_ID = os.environ.get("DASHBOARD_INSTANCE_ID", "i-09b539c844515d549")
-SNS_TOPIC_ARN = os.environ.get(
-    "SNS_TOPIC_ARN", f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-alerts"
-)
+SNS_TOPIC_ARN = ""
+
+
+def _bind_account(account: str) -> None:
+    """Build every account-bearing ARN above on ``account``.
+
+    Called at import with the ``ACCOUNT_ID`` variable (empty when the deploy sets none),
+    and again by the handler with the account in this function's own ARN
+    (``_context_account``): this public repository commits no account id
+    (nousergon/strategy#221). The ``*_ARN`` overrides from the environment
+    still win where a statement reads one. Rebinding these names is the
+    point, hence the reportConstantRedefinition ignores.
+    """
+    global ACCOUNT_ID, EOD_SF_ARN, RECONCILE_SF_ARN, COLLECTION_SF_ARN, SNS_TOPIC_ARN
+    ACCOUNT_ID = account  # pyright: ignore[reportConstantRedefinition]
+    EOD_SF_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "EOD_SF_ARN",
+        f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-trading-pipeline",
+    )
+    RECONCILE_SF_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "RECONCILE_SF_ARN",
+        f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-reconcile-pipeline",
+    )
+    COLLECTION_SF_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "COLLECTION_SF_ARN",
+        f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-data-collection-eod",
+    )
+    SNS_TOPIC_ARN = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "SNS_TOPIC_ARN", f"arn:aws:sns:{REGION}:{ACCOUNT_ID}:alpha-engine-alerts"
+    )
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account(os.environ.get("ACCOUNT_ID", ""))
 
 # Count an EOD as "already fired today" regardless of terminal status — a
 # started-then-failed EOD still ran HandleFailure → ForceStopInstance (box
@@ -634,7 +661,9 @@ def _is_collection_status_event(event: dict) -> bool:
     )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict[str, object], context: object) -> dict[str, object]:
+    if account := _context_account(context):
+        _bind_account(account)
     event = event if isinstance(event, dict) else {}
     if _is_collection_status_event(event):
         return _handle_collection_terminal(event)

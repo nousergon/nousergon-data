@@ -77,6 +77,7 @@ import logging
 import os
 import urllib.error
 import urllib.request
+from typing import Any
 
 import boto3
 
@@ -101,10 +102,32 @@ DATA_BRANCH = os.environ.get("PREFLIGHT_SWEEP_DATA_BRANCH", "main")
 SWEEP_SCRIPT = "infrastructure/preflight_sweep.py"
 SWEEP_ENTRYPOINT = "infrastructure/preflight_sweep.sh"
 
-SNS_TOPIC = os.environ.get(
-    "PREFLIGHT_SWEEP_SNS_TOPIC",
-    "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
-)
+SNS_TOPIC = ""
+
+
+def _bind_account(account: str) -> None:
+    """Build the alerts topic ARN on ``account``.
+
+    Called at import with no account, and again by the handler with the
+    account in this function's own ARN (``_context_account``): this public
+    repository commits no account id (nousergon/strategy#221).
+    ``PREFLIGHT_SWEEP_SNS_TOPIC`` still wins when set. Rebinding the name is
+    the point, hence the reportConstantRedefinition ignore.
+    """
+    global SNS_TOPIC
+    SNS_TOPIC = os.environ.get(  # pyright: ignore[reportConstantRedefinition]
+        "PREFLIGHT_SWEEP_SNS_TOPIC",
+        f"arn:aws:sns:us-east-1:{account}:alpha-engine-alerts",
+    )
+
+
+def _context_account(context: object) -> str:
+    """Field 5 of ``context.invoked_function_arn``; empty without a Lambda context."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 else ""
+
+
+_bind_account("")
 BUCKET = os.environ.get("PREFLIGHT_SWEEP_BUCKET", "alpha-engine-research")
 REPORT_PREFIX = "_preflight_sweep"
 CW_LOG_GROUP = os.environ.get(
@@ -276,7 +299,9 @@ def write_unmeasured_report(run_id: str, reason: str, dispatched: bool = False) 
 
 
 def read_declared_cadence(
-    repo: str = DATA_REPO, branch: str = DATA_BRANCH, opener=urllib.request.urlopen
+    repo: str = DATA_REPO,
+    branch: str = DATA_BRANCH,
+    opener: Any = urllib.request.urlopen,  # pyright: ignore[reportExplicitAny]  # urlopen or a test stand-in
 ) -> tuple[str, str]:
     """The declared cadence, read from the single manifest that owns it.
 
@@ -304,7 +329,9 @@ def read_declared_cadence(
 
 
 def sweep_code_is_deployed(
-    repo: str = DATA_REPO, branch: str = DATA_BRANCH, opener=urllib.request.urlopen
+    repo: str = DATA_REPO,
+    branch: str = DATA_BRANCH,
+    opener: Any = urllib.request.urlopen,  # pyright: ignore[reportExplicitAny]  # urlopen or a test stand-in
 ) -> tuple[bool, str]:
     """Is the sweep's own code on the data repo's default branch yet?
 
@@ -443,15 +470,17 @@ def _terminate(instance_id: str, why: str) -> None:
         )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict[str, object], context: object) -> dict[str, object]:
     """EventBridge handler — dispatch today's all-stage preflight sweep.
 
     Returns ``{"dispatched": bool, "reason": str, ...}``. Raises
     ``SweepDispatchError`` on any failure past the pre-spend guards, after
     writing the console's ``unmeasured`` row.
     """
+    if account := _context_account(context):
+        _bind_account(account)
     event = event or {}
-    run_id = event.get("run_id") or _now().strftime("preflight-sweep-%Y%m%dT%H%M%SZ")
+    run_id = str(event.get("run_id") or _now().strftime("preflight-sweep-%Y%m%dT%H%M%SZ"))
 
     if not DISPATCH_ENABLED:
         reason = "PREFLIGHT_SWEEP_DISPATCH_ENABLED=false (operator kill-switch)"

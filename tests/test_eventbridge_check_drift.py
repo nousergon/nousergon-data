@@ -35,31 +35,14 @@ def cd():
 
 def test_discovers_historically_bitten_rules(cd):
     """Rules named in config#1464 as historically orphaned by the 2026-06-29
-    ne-* rename must be discovered from their deploy.sh. (The third such rule,
-    alpha-engine-saturday-succeeded-groom, was retired with its
-    saturday-sf-success-groom-dispatcher Lambda — config#2201: the end-of-SF
-    sweep + gate_sf_run_sweep made the event-driven post-SF groom redundant.)"""
+    ne-* rename must be discovered from their deploy.sh. (The other two,
+    alpha-engine-saturday-succeeded-groom and alpha-engine-friday-shell-run-
+    report, were retired with their Lambdas.)"""
     rules = cd._discover_codified_rules()
     rule_names = {r["rule_name"] for r in rules}
     assert "alpha-engine-sf-status-change" in rule_names  # sf-telegram-notifier
-    assert "alpha-engine-friday-shell-run-report" in rule_names
+    assert "alpha-engine-friday-shell-run-report" not in rule_names  # retired with its Lambda
     assert "alpha-engine-saturday-succeeded-groom" not in rule_names  # retired config#2201
-
-
-def test_discovers_sweep_artifact_monitor_rule(cd):
-    """config#2392: the post-SF sweep-artifact validation Lambda's rule must
-    be discovered like every other SF-status-keyed EventBridge rule — no
-    registry to maintain here, so this pins the deploy.sh shape (EVENT_
-    PATTERN heredoc + RULE_NAME literal) staying scannable."""
-    rules = {r["rule_name"]: r for r in cd._discover_codified_rules()}
-    assert "alpha-engine-sweep-artifact-monitor" in rules
-    monitor = rules["alpha-engine-sweep-artifact-monitor"]
-    assert "error" not in monitor
-    arns = cd._extract_state_machine_arns(monitor["expected_pattern"])
-    assert any("alpha-engine-groom-dispatch" in arn for arn in arns)
-    # SUCCEEDED-only — acceptance criterion 3 (never alert on FAILED) is
-    # enforced at the EventBridge rule level, not just in the handler.
-    assert monitor["expected_pattern"]["detail"]["status"] == ["SUCCEEDED"]
 
 
 def test_discovered_rules_have_no_parse_errors(cd):
@@ -119,7 +102,7 @@ def test_check_rule_no_drift_when_live_matches_codified(cd):
             "detail-type": ["Step Functions Execution Status Change"],
             "detail": {
                 "stateMachineArn": [
-                    "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+                    "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
                 ],
                 "status": ["SUCCEEDED"],
             },
@@ -145,7 +128,7 @@ def test_check_rule_detects_stale_state_machine_arn(cd):
             "detail-type": ["Step Functions Execution Status Change"],
             "detail": {
                 "stateMachineArn": [
-                    "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+                    "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
                 ],
                 "status": ["SUCCEEDED"],
             },
@@ -157,7 +140,7 @@ def test_check_rule_detects_stale_state_machine_arn(cd):
         "detail": {
             "stateMachineArn": [
                 # Pre-rename ARN — the exact 2026-06-29 orphaning scenario.
-                "arn:aws:states:us-east-1:711398986525:stateMachine:alpha-engine-saturday",
+                "arn:aws:states:us-east-1:123456789012:stateMachine:alpha-engine-saturday",
             ],
             "status": ["SUCCEEDED"],
         },

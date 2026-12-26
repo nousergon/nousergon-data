@@ -23,7 +23,7 @@ name: Deploy eod-backstop
 #
 # IAM: no change needed. github-actions-lambda-deploy's LambdaUpdate statement
 # already grants GetFunction / GetFunctionConfiguration / UpdateFunctionCode /
-# UpdateFunctionConfiguration on arn:aws:lambda:us-east-1:711398986525:
+# UpdateFunctionConfiguration on arn:aws:lambda:us-east-1:<account-id>:
 # function:alpha-engine-*, which covers alpha-engine-eod-backstop. Those four
 # are every AWS call the no-flag deploy.sh path makes (same statement
 # deploy-pipeline-watchdog.yml relies on).

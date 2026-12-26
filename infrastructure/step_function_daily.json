@@ -7,14 +7,14 @@
       "Type": "Pass",
       "Comment": "Layer defaults under the execution input so manual invocations don't have to pass every field. Scheduled EventBridge runs pass sns_topic_arn + trading_instance_id explicitly; manual reruns often omit sns_topic_arn. Mirrors the Saturday SF InitializeInput pattern — States.JsonMerge with user-input as the second arg lets explicit values win. | alpha-engine-config-I6494: also stamps run_date = date($$.Execution.StartTime) so the weekday Scanner state (same alpha-engine-research-scanner:live entrypoint as the Saturday SF) keys universe_membership/{date} + factor profiles off ONE date. User-passed run_date still wins. Preopen always starts after UTC midnight for its trading day (America/Los_Angeles cron(15 5) MON-FRI), so the StartTime date IS the trading day; Scanner additionally normalizes via trading_calendar.",
       "Parameters": {
-        "merged.$": "States.JsonMerge(States.JsonMerge(States.StringToJson('{\"sns_topic_arn\":\"arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts\"}'),States.StringToJson(States.Format('\\{\"run_date\":\"{}\"\\}',States.ArrayGetItem(States.StringSplit($$.Execution.StartTime,'T'),0))),false),$$.Execution.Input,false)"
+        "merged.$": "States.JsonMerge(States.JsonMerge(States.StringToJson('{\"sns_topic_arn\":\"arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts\"}'),States.StringToJson(States.Format('\\{\"run_date\":\"{}\"\\}',States.ArrayGetItem(States.StringSplit($$.Execution.StartTime,'T'),0))),false),$$.Execution.Input,false)"
       },
       "OutputPath": "$.merged",
       "Next": "MarketHoursGate"
     },
     "MarketHoursGate": {
       "Type": "Task",
-      "Comment": "alpha-engine-config-I7111 (Brian ruling 2026-08-13, option c) — the \"no trading-pipeline start during NYSE market hours\" boundary, sited on the PIPELINE rather than on one caller's IAM role. alpha-engine-config#2932 ruled it onto alpha-engine-sf-watch-executor-role, enforced by a Lambda flipping that role's inline policy every 5 minutes between two codified variants. The Lambda never existed in account 711398986525 (measured 2026-08-12: no function, no EventBridge rule), so the boundary was never once in force — and being caller-scoped it could not have covered the in-session operator starts at 09:32 PT on 2026-08-07 or 08:32 PT on 2026-07-27 either. IAM has NO time-of-day condition key; that absence is why the ruled mechanism needed a Lambda to simulate one, and why the simulation could silently not exist for three weeks. A guard state binds every principal: the scheduler, the Overseer's overseer-sf-watch lane, and the operator. Neither existing guard covers this — AcquireMutex keys on the same UTC MINUTE and TradingDayGate on the calendar DAY; neither is a time-of-day boundary. Same zero-infra posture as TradingDayGate: pure calendar math on alpha-engine-predictor-inference, returning BEFORE PredictorPreflight is constructed, so no S3/ArcticDB/model problem can take out the boundary. `now` is $$.Execution.StartTime rather than the Lambda's own clock, so the verdict is a property of the execution: deterministic, replayable, and immune to a slow cold start pushing a refused run past the close. `execution_input` is passed whole because an ASL \"override.$\": \"$.market_hours_override\" parameter throws States.Runtime on every run that does not carry one.",
+      "Comment": "alpha-engine-config-I7111 (Brian ruling 2026-08-13, option c) — the \"no trading-pipeline start during NYSE market hours\" boundary, sited on the PIPELINE rather than on one caller's IAM role. alpha-engine-config#2932 ruled it onto alpha-engine-sf-watch-executor-role, enforced by a Lambda flipping that role's inline policy every 5 minutes between two codified variants. The Lambda never existed in account ${ACCOUNT_ID} (measured 2026-08-12: no function, no EventBridge rule), so the boundary was never once in force — and being caller-scoped it could not have covered the in-session operator starts at 09:32 PT on 2026-08-07 or 08:32 PT on 2026-07-27 either. IAM has NO time-of-day condition key; that absence is why the ruled mechanism needed a Lambda to simulate one, and why the simulation could silently not exist for three weeks. A guard state binds every principal: the scheduler, the Overseer's overseer-sf-watch lane, and the operator. Neither existing guard covers this — AcquireMutex keys on the same UTC MINUTE and TradingDayGate on the calendar DAY; neither is a time-of-day boundary. Same zero-infra posture as TradingDayGate: pure calendar math on alpha-engine-predictor-inference, returning BEFORE PredictorPreflight is constructed, so no S3/ArcticDB/model problem can take out the boundary. `now` is $$.Execution.StartTime rather than the Lambda's own clock, so the verdict is a property of the execution: deterministic, replayable, and immune to a slow cold start pushing a refused run past the close. `execution_input` is passed whole because an ASL \"override.$\": \"$.market_hours_override\" parameter throws States.Runtime on every run that does not carry one.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "alpha-engine-predictor-inference:live",
@@ -727,7 +727,7 @@
       "Comment": "Liveness-aware poll iteration (config#1811) — see WaitForMorningEnrich. max_attempts 36 × ~10s ≈ 6 min, past the 300s executionTimeout.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
-        "FunctionName": "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-ssm-liveness-poller",
+        "FunctionName": "arn:aws:lambda:us-east-1:${ACCOUNT_ID}:function:alpha-engine-ssm-liveness-poller",
         "Payload": {
           "instance_id.$": "$.trading_instance_id[0]",
           "command_id.$": "$.code_freshness_result.Command.CommandId",
@@ -888,7 +888,7 @@
       "Comment": "Liveness-aware poll iteration — see WaitForCodeFreshness. max_attempts 18 × ~10s ≈ 3 min, past the 120s executionTimeout. ResponseCode is threaded through so CheckCorrectnessVerdictStatus can tell FAIL (3) from UNKNOWN (4) from STALE_BINDING (5) rather than collapsing all three into COMMAND_FAILED.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
-        "FunctionName": "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-ssm-liveness-poller",
+        "FunctionName": "arn:aws:lambda:us-east-1:${ACCOUNT_ID}:function:alpha-engine-ssm-liveness-poller",
         "Payload": {
           "instance_id.$": "$.trading_instance_id[0]",
           "command_id.$": "$.correctness_verdict_result.Command.CommandId",
@@ -1328,7 +1328,7 @@
       "Comment": "Liveness-aware poll iteration (config#1811) — see WaitForMorningEnrich. max_attempts 30 × ~15s ≈ 7.5 min, past the 600s executionTimeout.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
-        "FunctionName": "arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-ssm-liveness-poller",
+        "FunctionName": "arn:aws:lambda:us-east-1:${ACCOUNT_ID}:function:alpha-engine-ssm-liveness-poller",
         "Payload": {
           "instance_id.$": "$.trading_instance_id[0]",
           "command_id.$": "$.planner_result.Command.CommandId",

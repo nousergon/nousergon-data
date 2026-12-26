@@ -16,7 +16,7 @@ name: Deploy sf-telegram-notifier
 # IAM: no change needed. github-actions-lambda-deploy's LambdaUpdate
 # statement already grants GetFunction / GetFunctionConfiguration /
 # UpdateFunctionCode / UpdateFunctionConfiguration on
-# arn:aws:lambda:us-east-1:711398986525:function:alpha-engine-*, which covers
+# arn:aws:lambda:us-east-1:<account-id>:function:alpha-engine-*, which covers
 # alpha-engine-sf-telegram-notifier (verified against
 # nous-ergon-ops/infrastructure/iam/github-actions-lambda-deploy/
 # github-actions-lambda-deploy-policy.json, 2026-08-09). This PR's new

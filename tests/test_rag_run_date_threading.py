@@ -8,13 +8,12 @@ crossed midnight UTC (the 2026-09-23 rehearsal wrote ``2026-09-24.json`` at
 00:55Z) left the cycle's dated key missing, so the stage-output sweep reported
 it on every weekly run.
 
-These tests pin every link of the date's path, from the SF to the key:
+These tests pin every link of the date's path, from the live caller to the key
+(the v1 SF state and its launcher, spot_rag_ingestion.sh, were retired):
 
-  step_function.json RAGIngestion  exports EXECUTION_RUN_DATE from $.run_date
-  spot_rag_ingestion.sh            passes --run-date "$EXECUTION_RUN_DATE"
+  run_weekly_ingestion_recorded    passes its manifest trading_day as --run-date
   run_weekly_ingestion.sh          parses --run-date, threads it to every dated writer
   emit_manifest / filing_change_detection  key the dated object by it
-  run_weekly_ingestion_recorded    passes its manifest trading_day as --run-date
 """
 
 from __future__ import annotations
@@ -33,8 +32,6 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUN_WEEKLY = REPO_ROOT / "rag" / "pipelines" / "run_weekly_ingestion.sh"
-SPOT_RAG = REPO_ROOT / "infrastructure" / "spot_rag_ingestion.sh"
-STEP_FUNCTION = REPO_ROOT / "infrastructure" / "step_function.json"
 
 CYCLE_DATE = "2026-09-18"
 
@@ -219,47 +216,6 @@ def test_script_passes_run_date_to_every_dated_writer(module):
     assert calls, f"no invocation of {module}"
     for call in calls:
         assert '--run-date "$RUN_DATE"' in call, call
-
-
-# ─────────────────────────── the SF → launcher carrier ───────────────────────
-
-
-def _rag_ingestion_state() -> dict:
-    sf = json.loads(STEP_FUNCTION.read_text())
-
-    def walk(states):
-        for name, state in states.items():
-            if name == "RAGIngestion":
-                return state
-            for branch in state.get("Branches", []):
-                found = walk(branch["States"])
-                if found:
-                    return found
-        return None
-
-    state = walk(sf["States"])
-    assert state is not None, "RAGIngestion state not found"
-    return state
-
-
-def test_sf_rag_ingestion_exports_the_cycle_date_to_the_launcher():
-    commands = _rag_ingestion_state()["Parameters"]["Parameters"]["commands.$"]
-    assert "export EXECUTION_RUN_DATE" in commands and "$.run_date" in commands
-    assert commands.index("EXECUTION_RUN_DATE") < commands.index("spot_rag_ingestion.sh")
-
-
-def test_launcher_passes_execution_run_date_to_the_ingestion_script():
-    text = SPOT_RAG.read_text()
-    assert '_RAG_RUN_DATE_ARGS="--run-date ${EXECUTION_RUN_DATE}"' in text
-    run_lines = [
-        line
-        for line in text.splitlines()
-        if "bash rag/pipelines/run_weekly_ingestion.sh" in line
-        and "--dry-run" not in line
-        and "--preflight-only" not in line
-    ]
-    assert run_lines, "full-run invocation not found"
-    assert all("${_RAG_RUN_DATE_ARGS}" in line for line in run_lines), run_lines
 
 
 # ─────────────────────────── the D16 recorded wrapper ────────────────────────

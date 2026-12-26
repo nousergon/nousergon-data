@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -529,24 +530,28 @@ class TestFetchExecutionRecordsGateOut:
     call, no clock."""
 
     def test_gate_out_output_sets_is_gate_out(self, mod):
-        arn = "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:g1"
+        arn = "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:g1"
         start = _utc(date(2026, 8, 21), 9)
         ex = {"executionArn": arn, "name": "g1", "status": "SUCCEEDED",
               "startDate": start, "stopDate": start + timedelta(seconds=5.7),
               "_role": "weekly"}
         sf = _FakeSFWithOutput([ex], {arn: {"weekly_run_day_gate": {"Payload": {
             "is_weekly_run_day": False, "marker": "NOT_WEEKLY_RUN_DAY"}}}})
-        records = mod.fetch_execution_records(sf, window_days=5, today=date(2026, 8, 23))
+        records = mod.fetch_execution_records(
+            sf, window_days=5, today=date(2026, 8, 23), sm_arn=mod.state_machine_arn("123456789012")
+        )
         assert records[0].is_gate_out is True
 
     def test_real_run_output_leaves_is_gate_out_false(self, mod):
-        arn = "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:r1"
+        arn = "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:r1"
         start = _utc(date(2026, 8, 3), 9)
         ex = {"executionArn": arn, "name": "r1", "status": "SUCCEEDED",
               "startDate": start, "stopDate": start + timedelta(seconds=12.6),
               "_role": "weekly"}
         sf = _FakeSFWithOutput([ex], {arn: {"some_other_stage": {"ok": True}}})
-        records = mod.fetch_execution_records(sf, window_days=5, today=date(2026, 8, 5))
+        records = mod.fetch_execution_records(
+            sf, window_days=5, today=date(2026, 8, 5), sm_arn=mod.state_machine_arn("123456789012")
+        )
         assert records[0].is_gate_out is False
 
 
@@ -568,6 +573,11 @@ class _FakeSF:
         raise KeyError(executionArn)
 
 
+class _FakeSTS:
+    def get_caller_identity(self, **kwargs):
+        return {"Account": "123456789012"}
+
+
 class _FakeSNS:
     def __init__(self):
         self.published = []
@@ -581,7 +591,7 @@ def _fake_execution(name, role, status, day, hours=1):
     start = _utc(day, 21)
     stop = start + timedelta(hours=hours)
     return {
-        "executionArn": f"arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:{name}",
+        "executionArn": f"arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:{name}",
         "name": name,
         "status": status,
         "startDate": start,
@@ -600,6 +610,8 @@ class TestMainCLI:
                 return fake_sf
             if service == "sns":
                 return sns
+            if service == "sts":
+                return _FakeSTS()
             if service == "ssm":
                 raise AssertionError("ssm should not be called without --live")
             raise AssertionError(f"unexpected client: {service}")
@@ -674,7 +686,7 @@ class TestMainCLI:
         rc = mod.main(["--window-days", "10"])
         assert rc == 1
         assert len(sns.published) == 1
-        assert sns.published[0]["TopicArn"] == mod.SNS_TOPIC_ARN
+        assert sns.published[0]["TopicArn"] == "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts"
 
     def test_no_notify_suppresses_the_publish_but_exit_code_is_unchanged(self, mod, monkeypatch):
         sns = _FakeSNS()
@@ -734,19 +746,22 @@ class TestScheduledSubstrateWiring:
         policy = json.loads(
             (self.WATCHDOG_DIR / "iam-policy.json").read_text(encoding="utf-8")
         )
-        wanted = (
-            "arn:aws:ssm:us-east-1:711398986525:parameter"
-            "/alpha-engine/weekly-sf/exercise-cadence"
+        # Any account: the policy is applied in the deploying account.
+        wanted = re.compile(
+            r"^arn:aws:ssm:us-east-1:\d{12}:parameter/alpha-engine/weekly-sf/exercise-cadence$"
         )
         granted = [
             stmt
             for stmt in policy["Statement"]
             if stmt.get("Effect") == "Allow"
             and "ssm:GetParameter" in stmt.get("Action", [])
-            and wanted in (
-                stmt["Resource"]
-                if isinstance(stmt["Resource"], list)
-                else [stmt["Resource"]]
+            and any(
+                wanted.match(resource)
+                for resource in (
+                    stmt["Resource"]
+                    if isinstance(stmt["Resource"], list)
+                    else [stmt["Resource"]]
+                )
             )
         ]
         assert granted, "watchdog exec role cannot read the cadence declaration"

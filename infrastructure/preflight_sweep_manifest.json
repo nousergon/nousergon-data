@@ -114,6 +114,20 @@
       "tracker": "alpha-engine-config-I13374",
       "re_exam": "2027-01-04",
       "re_exam_reason": "Brian 2026-12-09 (card cmsg_01N3B1WSaV2QaHy37cD37vyxXy7fz75Jg79xy3x6Erd2cW, 'Keep it, move the date once'): re_exam moved 2026-12-07 -> 2027-01-04 because the daily pre-open trading pipeline still reads backtest/latest/attestation.json and config/executor_params.json, written only by the v1 Backtester; needs a v2 producer (alpha-engine-config-I15768)"
+    },
+    "ResearchPredictorParallel.DataPhase2": {
+      "ruling": "v1 data stage retired by the merge of the pull request that added this entry: ne-data-collection-weekly runs the same command (weekly_collector.py --phase 2) as data-spot-dispatcher workload alternative-phase-two, and the v1 weekly trigger is disabled. Its launcher, infrastructure/spot_data_weekly.sh, was deleted in the same change.",
+      "since": "2026-12-24",
+      "tracker": "alpha-engine-config-I10655",
+      "re_exam": "2027-03-31",
+      "re_exam_reason": "Remove the state from step_function.json with the v1 weekly decommission, then drop this entry."
+    },
+    "ResearchPredictorParallel.RAGIngestion": {
+      "ruling": "v1 data stage retired by the merge of the pull request that added this entry: ne-data-collection-weekly runs the same script (rag/pipelines/run_weekly_ingestion.sh) as data-spot-dispatcher workload rag-weekly-ingestion, and the v1 weekly trigger is disabled. Its launcher, infrastructure/spot_rag_ingestion.sh, was deleted in the same change.",
+      "since": "2026-12-24",
+      "tracker": "alpha-engine-config-I10655",
+      "re_exam": "2027-03-31",
+      "re_exam_reason": "Remove the state from step_function.json with the v1 weekly decommission, then drop this entry."
     }
   },
 

@@ -59,7 +59,9 @@ RECONCILE_DESCRIPTION_TRIGGERS=(
   "scheduler:alpha-engine-alert-drain-2200utc"
 )
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 ROUTER_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${ROUTER_FUNCTION}"
 LAMBDA_ENV_BOOTSTRAP='Variables={LOG_LEVEL=INFO,ALERT_DRAIN_DISPATCH_ENABLED=true}'
 

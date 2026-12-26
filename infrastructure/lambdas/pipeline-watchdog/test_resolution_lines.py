@@ -1,7 +1,7 @@
 """alpha-engine-config-I13257: watchdog alerts name the issue that resolves them.
 
-flow-doctor >= 0.19.7 moves a sender's own ``Resolution:`` line into the
-Telegram footer in place of "none tracked yet".
+krepis.alerts.publish keeps a sender's own ``Resolution:`` line in place of
+its default "none tracked yet".
 """
 
 from __future__ import annotations
@@ -25,10 +25,9 @@ def test_unknown_alert_and_declared_resolution_are_left_alone():
     assert index._with_resolution(own) == own
 
 
-def test_publish_sends_the_resolution_to_both_channels():
+def test_publish_sends_the_resolution():
     index._publish_watchdog_alert(
         "Saturday SF has not executed in the last 168h", severity="error",
         dedup_key="k", context={},
     )
     assert "Resolution: aec#13255" in index.alerts.publish.call_args.kwargs["message"]
-    assert "Resolution: aec#13255" in index.notify_via_flow_doctor.call_args.args[0]

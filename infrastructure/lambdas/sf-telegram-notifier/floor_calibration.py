@@ -105,7 +105,6 @@ from execution_digest import STATE_DURATION_FLOORS_SEC, parse_task_state_duratio
 logger = logging.getLogger(__name__)
 
 REGION = "us-east-1"
-ACCOUNT_ID = "711398986525"
 
 #: Which Step Functions state machine carries each floored state. Declared,
 #: not inferred: DIGEST_STATE_ORDER interleaves weekly and weekday state
@@ -622,20 +621,22 @@ def _default_fetch_history(sf_client: Any, execution_arn: str) -> Tuple[List[Dic
 
 
 def run_check(
-    sf_client: Any, cache: Optional[Dict[str, Any]] = None
+    sf_client: Any, cache: Optional[Dict[str, Any]] = None, *, account_id: str
 ) -> List[FloorRecommendation]:
     """Pull live samples for every state machine referenced in
     STATE_TO_STATE_MACHINE and return the full recommendation set.
 
     ``cache`` is passed through to ``collect_state_duration_samples``; see
-    "Per-execution sample cache" above."""
+    "Per-execution sample cache" above. ``account_id`` is the caller's own
+    (``main`` asks sts): this public repository commits none
+    (nousergon/strategy#221)."""
     states_by_machine: Dict[str, List[str]] = {}
     for state_name, machine in STATE_TO_STATE_MACHINE.items():
         states_by_machine.setdefault(machine, []).append(state_name)
 
     samples_by_state: Dict[str, List[Dict[str, Any]]] = {}
     for machine, state_names in states_by_machine.items():
-        arn = f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:{machine}"
+        arn = f"arn:aws:states:{REGION}:{account_id}:stateMachine:{machine}"
         collected = collect_state_duration_samples(
             sf_client,
             arn,
@@ -679,7 +680,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         cache = load_sample_cache(args.cache)
         cached_before = set(cache)
         print(f"floor-calibration cache: {len(cached_before)} execution(s) loaded", file=sys.stderr)
-    recommendations = run_check(sf_client, cache=cache)
+    sts = boto3.client("sts", region_name=REGION)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # untyped boto3 client
+    account_id = str(sts.get_caller_identity()["Account"])  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  # untyped boto3 client
+    recommendations = run_check(sf_client, cache=cache, account_id=account_id)
     if args.cache and cache is not None:
         save_sample_cache(args.cache, cache)
         print(

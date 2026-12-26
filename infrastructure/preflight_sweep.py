@@ -87,6 +87,7 @@ from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from infrastructure.aws_account import account_id  # noqa: E402
 from infrastructure.preflight_sweep_stages import (  # noqa: E402
     NO_DRY_PATH,
     SWEEPABLE,
@@ -173,10 +174,10 @@ DEFAULT_BUCKET = os.environ.get("PREFLIGHT_SWEEP_BUCKET", "alpha-engine-research
 REPORT_PREFIX = "_preflight_sweep"
 CW_NAMESPACE = "AlphaEngine"
 DEFAULT_REGION = os.environ.get("AWS_REGION", "us-east-1")
-DEFAULT_SNS_TOPIC = os.environ.get(
-    "PREFLIGHT_SWEEP_SNS_TOPIC",
-    "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
-)
+# preflight_sweep.sh always passes --sns-topic. Without it (a manual run) the
+# topic is built from the caller's own account at run time, because this
+# repository is public (nousergon/strategy#221).
+DEFAULT_SNS_TOPIC = os.environ.get("PREFLIGHT_SWEEP_SNS_TOPIC")
 # Bounded fan-out: each stage's --preflight-only launches its OWN nested spot,
 # so concurrency is a spot-API and capacity-pool decision, not a CPU one. Six
 # keeps RunInstances well inside throttle limits and spreads across the six
@@ -1674,6 +1675,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1 if findings else 0
 
+    sns_topic: str = args.sns_topic or f"arn:aws:sns:us-east-1:{account_id()}:alpha-engine-alerts"
     aws = AwsSurface(region=args.region, bucket=args.bucket)
     report = sweep(
         definition_path=Path(args.definition),
@@ -1685,7 +1687,7 @@ def main(argv: list[str] | None = None) -> int:
         aws=aws,
     )
     try:
-        emit(report, aws, args.sns_topic)
+        emit(report, aws, sns_topic)
     except Exception as exc:  # noqa: BLE001
         # Telemetry emission must not crash the observed work, and must not be
         # silently swallowed (observability-policy §4). The greppable marker

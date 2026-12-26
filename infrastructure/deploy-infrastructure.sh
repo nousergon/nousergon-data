@@ -103,59 +103,17 @@ SAT_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 DAILY_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 EOD_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
 EOD_RECONCILE_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
-GROOM_STAMPED="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
-trap "rm -f '$SAT_STAMPED' '$DAILY_STAMPED' '$EOD_STAMPED' '$EOD_RECONCILE_STAMPED' '$GROOM_STAMPED'" EXIT
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-# Strip any existing [git:…] prefix so re-stamping is idempotent
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function.json" "$SAT_STAMPED" "$GIT_SHA"
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function_daily.json" "$DAILY_STAMPED" "$GIT_SHA"
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function_eod.json" "$EOD_STAMPED" "$GIT_SHA"
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function_eod_reconcile.json" "$EOD_RECONCILE_STAMPED" "$GIT_SHA"
-python3 -c "
-import json, sys
-path_in, path_out, sha = sys.argv[1], sys.argv[2], sys.argv[3]
-d = json.load(open(path_in))
-orig = d.get('Comment', '')
-if orig.startswith('[git:'):
-    orig = orig.split(' ', 1)[1] if ' ' in orig else ''
-d['Comment'] = f'[git:{sha}] {orig}'.rstrip()
-json.dump(d, open(path_out, 'w'), indent=2)
-" "$SCRIPT_DIR/step_function_groom.json" "$GROOM_STAMPED" "$GIT_SHA"
+trap "rm -f '$SAT_STAMPED' '$DAILY_STAMPED' '$EOD_STAMPED' '$EOD_RECONCILE_STAMPED'" EXIT
+# sf_definitions.py render fills the ${ACCOUNT_ID} placeholder the codified
+# definitions carry (this repo is public, nousergon/strategy#221) and stamps
+# the Comment. It is the one writer every deploy path shares.
+render_sf() {
+    python3 "$SCRIPT_DIR/sf_definitions.py" render "$1" "$2" --account-id "$ACCOUNT_ID" --git-sha "$GIT_SHA"
+}
+render_sf "$SCRIPT_DIR/step_function.json" "$SAT_STAMPED"
+render_sf "$SCRIPT_DIR/step_function_daily.json" "$DAILY_STAMPED"
+render_sf "$SCRIPT_DIR/step_function_eod.json" "$EOD_STAMPED"
+render_sf "$SCRIPT_DIR/step_function_eod_reconcile.json" "$EOD_RECONCILE_STAMPED"
 
 # ── 2b. Validate-ALL preflight BEFORE any S3 upload or update (config#1897) ──
 # All-or-nothing gate. `aws stepfunctions validate-state-machine-definition` is
@@ -211,7 +169,6 @@ validate_sf_definition "$SAT_STAMPED"      "Weekly-freshness pipeline"      || V
 validate_sf_definition "$DAILY_STAMPED"    "Pre-open trading pipeline"       || VALIDATION_FAILED=true
 validate_sf_definition "$EOD_STAMPED"      "Post-close trading pipeline"     || VALIDATION_FAILED=true
 validate_sf_definition "$EOD_RECONCILE_STAMPED" "Post-close reconcile pipeline" || VALIDATION_FAILED=true
-validate_sf_definition "$GROOM_STAMPED"    "Backlog groom pipeline"          || VALIDATION_FAILED=true
 if $VALIDATION_FAILED; then
     echo ""
     echo "  ERROR: one or more Step Function definitions failed validation (see above)."
@@ -235,7 +192,6 @@ aws s3 cp "$SAT_STAMPED" "s3://$BUCKET/infrastructure/step_function.json" --quie
 aws s3 cp "$DAILY_STAMPED" "s3://$BUCKET/infrastructure/step_function_daily.json" --quiet
 aws s3 cp "$EOD_STAMPED" "s3://$BUCKET/infrastructure/step_function_eod.json" --quiet
 aws s3 cp "$EOD_RECONCILE_STAMPED" "s3://$BUCKET/infrastructure/step_function_eod_reconcile.json" --quiet
-aws s3 cp "$GROOM_STAMPED" "s3://$BUCKET/infrastructure/step_function_groom.json" --quiet
 echo "  Uploaded to s3://$BUCKET/infrastructure/"
 
 # ── 3. Update Step Function definitions (existence-aware) ────────────────────
@@ -260,11 +216,10 @@ EOD_ARN="arn:aws:states:$REGION:${ACCOUNT_ID}:stateMachine:ne-postclose-trading-
 # managed like EOD — NOT in CloudFormation — so it is CREATED here on the first
 # deploy after the split merges, under the same shared SF execution role.
 EOD_RECONCILE_ARN="arn:aws:states:$REGION:${ACCOUNT_ID}:stateMachine:ne-postclose-reconcile-pipeline"
-GROOM_ARN="arn:aws:states:$REGION:${ACCOUNT_ID}:stateMachine:alpha-engine-groom-dispatch"
 # alpha-engine-config-I2544/I2545: CFN-managed pair, same update-if-present/
 # defer-to-CFN-if-absent pattern as SAT_ARN/DAILY_ARN (both are
 # AWS::StepFunctions::StateMachine resources in the CFN template now).
-# Shared SF execution role (the CFN StepFunctionsRoleArn default; all three
+# Shared SF execution role (the role the CFN template names for the SFs; all three
 # orchestration SFs run under it). Used only for the EOD create-if-absent path.
 SF_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/alpha-engine-step-functions-role"
 
@@ -304,10 +259,8 @@ update_or_defer_to_cfn() {
     fi
 }
 
-# Standalone SF (not in CFN — EOD, groom): update if present, else create.
-# An optional 5th arg is a JSON LoggingConfiguration string — only EOD passes
-# one (config#1416); groom's call omits it, preserving its current
-# no-logging behavior exactly.
+# Standalone SF (not in CFN — the two post-close pipelines): update if present,
+# else create. An optional 5th arg is a JSON LoggingConfiguration string.
 update_or_create() {
     local arn="$1" stamped="$2" name="$3" label="$4" logging="${5:-}"
     local logging_args=()
@@ -354,31 +307,11 @@ EOD_RECONCILE_LOGGING_CONFIG='{"level":"ERROR","includeExecutionData":true,"dest
 SAT_LOGGING_CONFIG='{"level":"ERROR","includeExecutionData":true,"destinations":[{"cloudWatchLogsLogGroup":{"logGroupArn":"arn:aws:logs:'"$REGION"':'"$ACCOUNT_ID"':log-group:/aws/stepfunctions/ne-weekly-freshness-pipeline:*"}}]}'
 DAILY_LOGGING_CONFIG='{"level":"ERROR","includeExecutionData":true,"destinations":[{"cloudWatchLogsLogGroup":{"logGroupArn":"arn:aws:logs:'"$REGION"':'"$ACCOUNT_ID"':log-group:/aws/stepfunctions/ne-preopen-trading-pipeline:*"}}]}'
 
-# config#2748-adjacent: groom-dispatch ERROR-level logging was enabled live
-# 2026-07-16 (ad hoc, outside this script) to aid debugging active groom-driver
-# incidents; codifying it here so deploys stop drifting from live and future
-# incident debugging has execution data by default. Log group name matches
-# what AWS auto-created under the vendedlogs convention when logging was first
-# enabled via update-state-machine without an explicit destination — reusing
-# it (not inventing a second /aws/stepfunctions/... group) avoids an orphaned
-# duplicate.
-GROOM_LOG_GROUP_NAME="/aws/vendedlogs/states/alpha-engine-groom-dispatch"
-GROOM_LOG_GROUP_ARN="arn:aws:logs:${REGION}:${ACCOUNT_ID}:log-group:${GROOM_LOG_GROUP_NAME}:*"
-echo "  Ensuring groom-dispatch log group exists (idempotent)..."
-aws logs create-log-group --log-group-name "$GROOM_LOG_GROUP_NAME" --region "$REGION" 2>/dev/null || true
-aws logs put-retention-policy --log-group-name "$GROOM_LOG_GROUP_NAME" --retention-in-days 30 --region "$REGION"
-GROOM_LOGGING_CONFIG='{"level":"ERROR","includeExecutionData":false,"destinations":[{"cloudWatchLogsLogGroup":{"logGroupArn":"'"$GROOM_LOG_GROUP_ARN"'"}}]}'
 
 update_or_defer_to_cfn "$SAT_ARN"  "$SAT_STAMPED"  "Weekly-freshness pipeline" "$SAT_LOGGING_CONFIG"
 update_or_defer_to_cfn "$DAILY_ARN" "$DAILY_STAMPED" "Pre-open trading pipeline" "$DAILY_LOGGING_CONFIG"
 update_or_create "$EOD_ARN" "$EOD_STAMPED" "ne-postclose-trading-pipeline" "Post-close trading pipeline" "$EOD_LOGGING_CONFIG"
 update_or_create "$EOD_RECONCILE_ARN" "$EOD_RECONCILE_STAMPED" "ne-postclose-reconcile-pipeline" "Post-close reconcile pipeline" "$EOD_RECONCILE_LOGGING_CONFIG"
-# CORRECTED 2026-07-12: was alpha-engine-groom-pipeline (the OLD name) — the EventBridge
-# Scheduler targets alpha-engine-groom-dispatch (created by the scheduled-groom-dispatcher
-# deploy.sh --bootstrap). Every deploy between config#2129 (2026-07-01) and this fix was
-# updating the orphaned groom-pipeline name instead of the live groom-dispatch, which is
-# why PRs #761 and #763's SF definition fixes had zero live effect on actual groom runs.
-update_or_create "$GROOM_ARN" "$GROOM_STAMPED" "alpha-engine-groom-dispatch" "Backlog groom dispatch" "$GROOM_LOGGING_CONFIG"
 
 # ── 3a. Sync the declared weekly exercise-cadence to SSM (config#6689) ───────
 # infrastructure/weekly_cadence.json is the single declared source for whether
@@ -408,7 +341,7 @@ python3 "$SCRIPT_DIR/weekly_cadence_drift.py" --enforce
 # The CFN template's WeekdayPipelineSchedule (AWS::Scheduler::Schedule, migrated
 # from AWS::Events::Rule in #816) is fired by EventBridge Scheduler, which — at
 # CreateSchedule/UpdateSchedule time — validates that its RoleArn
-# (EventBridgeSfnRoleArn → alpha-engine-eventbridge-sfn-role) is assumable by
+# (alpha-engine-eventbridge-sfn-role) is assumable by
 # scheduler.amazonaws.com. Before #816 this role backed only AWS::Events::Rule
 # targets, so its trust policy listed only events.amazonaws.com. The
 # scheduler.amazonaws.com grant was added ONLY to the manual deploy_step_function.sh

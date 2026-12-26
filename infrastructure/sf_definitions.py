@@ -52,8 +52,10 @@ lives, so no caller has to re-derive it.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
@@ -68,7 +70,6 @@ SF_DEFINITIONS: tuple[dict[str, str], ...] = (
     {"sf_name": "ne-preopen-trading-pipeline", "definition_file": "step_function_daily.json"},
     {"sf_name": "ne-postclose-trading-pipeline", "definition_file": "step_function_eod.json"},
     {"sf_name": "ne-postclose-reconcile-pipeline", "definition_file": "step_function_eod_reconcile.json"},
-    {"sf_name": "alpha-engine-groom-dispatch", "definition_file": "step_function_groom.json"},
 )
 
 DEFINITION_FILES: tuple[str, ...] = tuple(d["definition_file"] for d in SF_DEFINITIONS)
@@ -77,8 +78,22 @@ LAMBDA_INVOKE_RESOURCE_RE = re.compile(
     r"^arn:aws:states:::lambda:invoke(\.(waitForTaskToken|sync|sync:2))?$"
 )
 
-# A full Lambda ARN, with an optional :version-or-alias qualifier.
-_FULL_ARN_RE = re.compile(r"^arn:aws:lambda:[\w-]+:\d+:function:([^:]+)(:.+)?$")
+# Where a codified definition needs the account id (an SNS topic, a Lambda or
+# state machine ARN) it writes this placeholder instead, because this repo is
+# public (nousergon/strategy#221). Every deploy path writes the definition
+# through `render` below, which puts the caller's account back, so the bytes
+# AWS receives are unchanged; check-definition-drift.py renders the same way
+# before it compares. The name matches the `${ACCOUNT_ID}` the deploy.sh
+# EVENT_PATTERN heredocs already use. Readers that only walk the structure
+# (this module's checkers, the wiring tests) read the placeholder as is.
+ACCOUNT_PLACEHOLDER = "${ACCOUNT_ID}"
+_ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
+
+# A full Lambda ARN, with an optional :version-or-alias qualifier. The account
+# field is the placeholder in a codified definition, digits in a rendered one.
+_FULL_ARN_RE = re.compile(
+    r"^arn:aws:lambda:[\w-]+:(?:\d+|" + re.escape(ACCOUNT_PLACEHOLDER) + r"):function:([^:]+)(:.+)?$"
+)
 
 # Lambda's hard service maximum. A function AT this value cannot be raised, so
 # the SF-vs-function ordering rule inverts for it — see the timeout-ordering
@@ -137,6 +152,51 @@ def load_definition(definition_file: str) -> dict:
     reports green on the one condition it most needs to report.
     """
     return json.loads((_INFRA / definition_file).read_text(encoding="utf-8"))
+
+
+def render_text(text: str, account_id: str) -> str:
+    """A codified definition's text with the account placeholder filled in.
+
+    Touches nothing else, so a definition with no placeholder comes back
+    byte for byte. Refuses an account id that is not twelve digits: an ARN
+    built on an empty or wrong account names a resource that does not exist.
+    """
+    if not _ACCOUNT_ID_RE.match(account_id):
+        raise ValueError(f"account id {account_id!r} is not twelve digits")
+    return text.replace(ACCOUNT_PLACEHOLDER, account_id)
+
+
+_GIT_STAMP_PREFIX = "[git:"
+
+
+def stamp(definition: dict[str, object], git_sha: str) -> dict[str, object]:
+    """Prefix the top-level Comment with ``[git:<sha>] `` (idempotent).
+
+    The deploy-drift preflight reads this stamp to compare the live
+    definition with origin/main, whichever deploy path wrote it last.
+    """
+    orig = str(definition.get("Comment", ""))
+    if orig.startswith(_GIT_STAMP_PREFIX):
+        orig = orig.split(" ", 1)[1] if " " in orig else ""
+    definition["Comment"] = f"[git:{git_sha}] {orig}".rstrip()
+    return definition
+
+
+def render_file(path_in: Path, path_out: Path, account_id: str, git_sha: str | None = None) -> None:
+    """Write the definition AWS receives: placeholder filled, optionally stamped.
+
+    Without ``git_sha`` the output is the input text with only the placeholder
+    replaced (the unstamped update paths send the file as is). With it, the
+    output is the stamped JSON, indented by 2, which is what every stamped
+    deploy path has always uploaded.
+    """
+    text = render_text(path_in.read_text(encoding="utf-8"), account_id)
+    if git_sha is None:
+        json.loads(text)  # refuse to write a definition AWS would reject as JSON
+        path_out.write_text(text, encoding="utf-8")
+        return
+    with path_out.open("w", encoding="utf-8") as fh:
+        json.dump(stamp(json.loads(text), git_sha), fh, indent=2)
 
 
 def lambda_invoke_states(
@@ -294,3 +354,25 @@ CODIFIED_FUNCTION_TIMEOUTS_SEC: dict[str, int] = {
     "alpha-engine-substrate-health-gate": 90,
     "alpha-engine-scheduled-groom-dispatcher": 300,
 }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``render IN OUT --account-id ID [--git-sha SHA]``: the one way deploy scripts write a definition."""
+    parser = argparse.ArgumentParser(prog="sf_definitions.py", description=main.__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    render = sub.add_parser("render", help="fill the account placeholder, optionally stamp the Comment")
+    render.add_argument("path_in", type=Path)
+    render.add_argument("path_out", type=Path)
+    render.add_argument("--account-id", required=True)
+    render.add_argument("--git-sha", default=None)
+    args = parser.parse_args(argv)
+    try:
+        render_file(args.path_in, args.path_out, args.account_id, args.git_sha)
+    except (OSError, ValueError) as exc:
+        print(f"sf_definitions.py render: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

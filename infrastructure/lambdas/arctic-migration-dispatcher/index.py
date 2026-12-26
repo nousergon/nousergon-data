@@ -84,8 +84,8 @@ from datetime import datetime, timedelta, timezone
 from krepis.spot_bootstrap import SpotBootstrapSpec, render_bootstrap
 from nousergon_lib import spot_dispatch
 from nousergon_lib.spot_dispatch import (
-    SpotCapacityExhausted,
-    SpotLaunchError,
+    SpotCapacityExhausted,  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
+    SpotLaunchError,  # pyright: ignore[reportPrivateImportUsage]  # krepis.ec2_spot name, re-exported by the lib
     SpotProbeError,
 )
 

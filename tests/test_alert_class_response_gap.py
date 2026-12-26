@@ -59,13 +59,13 @@ def test_metron_deploy_drift_carries_migration_issue():
     assert "operator_reason" not in row  # exactly one of the two fields
 
 
-def test_all_43_swept_classes_are_grandfathered_and_only_those():
+def test_all_42_swept_classes_are_grandfathered_and_only_those():
     """Pins the exact I8991 sweep set so a future edit to GRANDFATHERED_CLASSES
     is a visible diff against a known baseline, not silent growth or shrink."""
     swept = {
         "alpha_engine_preopen_deploy_readiness_probe", "backtester_champion_promotion",
         "backtester_cost_anomaly", "backtester_live_key_reconciliation",
-        "backtester_stance_drift", "boot_pull", "box_health", "canary_replay_liveness",
+        "backtester_stance_drift", "boot_pull", "box_health",
         "check_systemd_unit_drift", "data_constituents_drift", "data_phase_marker_sweep",
         "data_sf_definition_drift", "data_stage_output_sweep",
         "deploy_notification_backtester_concordance",
@@ -84,7 +84,7 @@ def test_all_43_swept_classes_are_grandfathered_and_only_those():
         "router_canary", "weekly_sf_recovery_metric",
     }
     assert g.GRANDFATHERED_CLASSES == swept
-    assert len(swept) == 43
+    assert len(swept) == 42  # 43 swept; canary_replay_liveness left with its probe
 
 
 # ── synthetic: proves the detector actually detects ──

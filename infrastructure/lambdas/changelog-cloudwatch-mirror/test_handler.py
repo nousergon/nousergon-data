@@ -68,7 +68,7 @@ def _sample_payload(
         ]
     return {
         "messageType": message_type,
-        "owner": "711398986525",
+        "owner": "123456789012",
         "logGroup": log_group,
         "logStream": "2026/05/08/[$LATEST]abcd1234",
         "subscriptionFilters": ["alpha-engine-error-mirror"],

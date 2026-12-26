@@ -71,11 +71,8 @@ alpha-engine-research-runner
 # Operational / infra Lambdas (capture completeness — config#1273 Phase B;
 # subsystem defaults to "infrastructure")
 alpha-engine-eod-backstop
-alpha-engine-eod-success-friday-shell-trigger
 alpha-engine-freshness-monitor
-alpha-engine-friday-shell-run-report
 alpha-engine-pipeline-watchdog
-alpha-engine-saturday-integrity-sentinel
 alpha-engine-saturday-sf-watch-dispatcher
 alpha-engine-sf-telegram-notifier
 alpha-engine-spot-orphan-reaper

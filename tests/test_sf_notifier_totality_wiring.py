@@ -303,7 +303,7 @@ class TestNormalizeFailureContextDefaultsCoverFormatRefs:
         assert "error" in blob
         assert "sns_topic_arn" in blob
         assert blob["sns_topic_arn"] == (
-            "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts"
+            "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts"
         )
         assert normalize["OutputPath"] == "$.merged"
         assert normalize["Next"] == "NormalizeFailureContextRepin"
@@ -490,7 +490,7 @@ class TestDailyAndEodAudited:
         hf = eod["HandleFailure"]
         assert hf["Resource"] == "arn:aws:states:::sns:publish"
         assert hf["Parameters"]["TopicArn"] == (
-            "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts"
+            "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts"
         ), "EOD HandleFailure's TopicArn must stay hardcoded (cost-guard: a malformed sns_topic_arn must never block instance stop)"
         subject = hf["Parameters"]["Subject"]
         assert 0 < len(subject) <= 100

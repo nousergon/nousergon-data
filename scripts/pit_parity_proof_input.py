@@ -108,12 +108,13 @@ import shlex
 import sys
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 _HERE = Path(__file__).resolve().parent
 
 
-def _load_rerun_module():
+def _load_rerun_module() -> ModuleType:
     """``weekly_sf_rerun`` loaded by path, the same way its tests load it, so
     the stage table is shared and is not copied here."""
     if "weekly_sf_rerun" in sys.modules:
@@ -157,9 +158,10 @@ LEFT_AT_DEFAULT = frozenset({"skip_lib_pin_drift_check", "skip_weekly_run_day_ga
 #: applies (the convention ``weekly_sf_rerun.py`` documents for operator runs).
 PIPELINE_ROLE = _rerun.EMITTED_ROLE
 
-_ACCOUNT_REGION = _rerun.DEFAULT_STATE_MACHINE_ARN.split(":")[3:5]
-#: Alerts go to the muted topic; the operator watches this run directly.
-MUTED_TOPIC_ARN = "arn:aws:sns:{}:{}:alpha-engine-alerts-muted".format(*_ACCOUNT_REGION)
+_REGION = "us-east-1"
+#: Alerts go to the muted topic; the operator watches this run directly. The
+#: account is the caller's own, resolved at run time (nousergon/strategy#221).
+MUTED_TOPIC_NAME = "alpha-engine-alerts-muted"
 
 NAME_PREFIX = "pit-parity-proof-"
 
@@ -241,13 +243,13 @@ def _default_s3_client() -> Any:
         import boto3  # deferred: build_proof_input stays import-light for tests
     except ImportError as exc:
         raise ProofInputError(f"boto3 is needed for the verdict pre-check ({exc})") from exc
-    return boto3.client("s3", region_name=_ACCOUNT_REGION[0])
+    return boto3.client("s3", region_name=_REGION)  # pyright: ignore[reportUnknownVariableType]  # untyped boto3 client
 
 
 def build_proof_input(run_date: str) -> dict:
     check_run_date(run_date)
     return {
-        "sns_topic_arn": MUTED_TOPIC_ARN,
+        "sns_topic_arn": f"arn:aws:sns:{_REGION}:{_rerun.account_id()}:{MUTED_TOPIC_NAME}",
         "pipeline_role": PIPELINE_ROLE,
         "run_date": run_date,
         "calendar_date": run_date,
@@ -296,7 +298,7 @@ def main(argv: list | None = None, s3: Any = None) -> int:
         "  --state-machine-arn {} \\\n"
         "  --name {} \\\n"
         "  --input {}".format(
-            _ACCOUNT_REGION[0], _rerun.DEFAULT_STATE_MACHINE_ARN, name, shlex.quote(body)
+            _REGION, _rerun.weekly_state_machine_arn(_REGION), name, shlex.quote(body)
         )
     )
     return 0

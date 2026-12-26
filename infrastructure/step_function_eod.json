@@ -5,7 +5,7 @@
   "States": {
     "MarketHoursGate": {
       "Type": "Task",
-      "Comment": "alpha-engine-config-I7111 (Brian ruling 2026-08-13, option c) \u2014 the \"no trading-pipeline start during NYSE market hours\" boundary, sited on the PIPELINE rather than on one caller's IAM role. alpha-engine-config#2932 ruled it onto alpha-engine-sf-watch-executor-role, enforced by a Lambda flipping that role's inline policy every 5 minutes between two codified variants. The Lambda never existed in account 711398986525 (measured 2026-08-12: no function, no EventBridge rule), so the boundary was never once in force \u2014 and being caller-scoped it could not have covered the in-session operator starts at 09:32 PT on 2026-08-07 or 08:32 PT on 2026-07-27 either. IAM has NO time-of-day condition key; that absence is why the ruled mechanism needed a Lambda to simulate one, and why the simulation could silently not exist for three weeks. A guard state binds every principal: the scheduler, the Overseer's overseer-sf-watch lane, and the operator. Neither existing guard covers this \u2014 AcquireMutex keys on the same UTC MINUTE and TradingDayGate on the calendar DAY; neither is a time-of-day boundary. Same zero-infra posture as TradingDayGate: pure calendar math on alpha-engine-predictor-inference, returning BEFORE PredictorPreflight is constructed, so no S3/ArcticDB/model problem can take out the boundary. `now` is $$.Execution.StartTime rather than the Lambda's own clock, so the verdict is a property of the execution: deterministic, replayable, and immune to a slow cold start pushing a refused run past the close. `execution_input` is passed whole because an ASL \"override.$\": \"$.market_hours_override\" parameter throws States.Runtime on every run that does not carry one.",
+      "Comment": "alpha-engine-config-I7111 (Brian ruling 2026-08-13, option c) \u2014 the \"no trading-pipeline start during NYSE market hours\" boundary, sited on the PIPELINE rather than on one caller's IAM role. alpha-engine-config#2932 ruled it onto alpha-engine-sf-watch-executor-role, enforced by a Lambda flipping that role's inline policy every 5 minutes between two codified variants. The Lambda never existed in account ${ACCOUNT_ID} (measured 2026-08-12: no function, no EventBridge rule), so the boundary was never once in force \u2014 and being caller-scoped it could not have covered the in-session operator starts at 09:32 PT on 2026-08-07 or 08:32 PT on 2026-07-27 either. IAM has NO time-of-day condition key; that absence is why the ruled mechanism needed a Lambda to simulate one, and why the simulation could silently not exist for three weeks. A guard state binds every principal: the scheduler, the Overseer's overseer-sf-watch lane, and the operator. Neither existing guard covers this \u2014 AcquireMutex keys on the same UTC MINUTE and TradingDayGate on the calendar DAY; neither is a time-of-day boundary. Same zero-infra posture as TradingDayGate: pure calendar math on alpha-engine-predictor-inference, returning BEFORE PredictorPreflight is constructed, so no S3/ArcticDB/model problem can take out the boundary. `now` is $$.Execution.StartTime rather than the Lambda's own clock, so the verdict is a property of the execution: deterministic, replayable, and immune to a slow cold start pushing a refused run past the close. `execution_input` is passed whole because an ASL \"override.$\": \"$.market_hours_override\" parameter throws States.Runtime on every run that does not carry one.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "alpha-engine-predictor-inference:live",
@@ -96,7 +96,7 @@
       "Comment": "alpha-engine-config-I7111 \u2014 the override's audit surface. A crossed boundary is announced on the alert topic AND left in execution history with who authorised it, why, and until when. Catch continues to the pipeline: the authorisation was already validated and recorded, so a notify-side failure must not silently convert an approved recovery into a refusal.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD Pipeline \u2014 market-hours boundary OVERRIDDEN (authorised in-session start)",
         "Message.$": "States.Format('An execution started INSIDE the NYSE regular session under an explicit market-hours override (alpha-engine-config-I7111). Execution: {}. Gate verdict: {}. This is a deliberate, time-boxed authorisation, not a bypass \u2014 the same record is in $.market_hours_gate in execution history.', $$.Execution.Id, States.JsonToString($.market_hours_gate.Payload))"
       },
@@ -119,7 +119,7 @@
       "Comment": "alpha-engine-config-I7111 \u2014 a refusal is loud. sf-pipeline-policy \u00a72.3: a run that did not do its work must not read as a clean success to a status-keyed watcher, so this notifies and then ends in a Fail rather than a Succeed-skip. The message carries the exact override shape so the operator does not have to find it.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD Pipeline \u2014 REFUSED (start inside NYSE market hours)",
         "Message.$": "States.Format('Refused to start a trading pipeline inside the NYSE regular session (alpha-engine-config-I7111). Execution: {}. Gate: {}. To authorise one in-session start, add a market_hours_override object to the execution input carrying reason, authorized_by and expires_at. All three are required and non-blank; expires_at must be an ISO-8601 instant AFTER the execution start and no more than 24h after it, so a line pasted into a runbook stops working instead of standing forever.', $$.Execution.Id, States.JsonToString($.market_hours_gate.Payload))"
       },
@@ -147,7 +147,7 @@
       "Comment": "alpha-engine-config-I7111 \u2014 a rejected override is its own terminal, distinct from MarketHoursBlocked, because it calls for a different operator action: fix the override, not wait for the close. Kept separate rather than folded in so a status-keyed watcher can tell the two apart from the Error alone.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD Pipeline \u2014 REFUSED (market-hours override is not usable)",
         "Message.$": "States.Format('A market-hours override was offered and rejected (alpha-engine-config-I7111). Execution: {}. Gate: {}. To authorise one in-session start, add a market_hours_override object to the execution input carrying reason, authorized_by and expires_at. All three are required and non-blank; expires_at must be an ISO-8601 instant AFTER the execution start and no more than 24h after it, so a line pasted into a runbook stops working instead of standing forever.', $$.Execution.Id, States.JsonToString($.market_hours_gate.Payload))"
       },
@@ -175,7 +175,7 @@
       "Comment": "alpha-engine-config-I7111 \u2014 the postclose gate fails OPEN, DEGRADED, where the preopen gate fails closed. Three measured reasons, not a preference: (1) sf-pipeline-policy \u00a71.3 makes NAV continuity non-negotiable \u2014 every trading day terminates with a postclose completion marker and an eod_pnl.csv row, including days the morning failed; (2) unlike preopen, nothing else in this pipeline touches alpha-engine-predictor-inference, so refusing here would newly break settlement on an outage that is otherwise irrelevant to it; (3) the only automated caller \u2014 the daemon at executor/daemon.py, `market_opened and not is_market_hours()` \u2014 applies the IDENTICAL predicate before calling StartExecution, and applies it strictly earlier, which is why every observed eod-* execution starts at 16:00:0x ET. The residual is real and stated: while this Lambda is down, an OPERATOR could start postclose in-session and the gate would not stop them \u2014 it would say so, loudly, and the run would terminate DEGRADED.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD Pipeline \u2014 DEGRADED (market-hours gate could not be evaluated; settlement proceeds)",
         "Message.$": "States.Format('The market-hours gate Lambda failed after retries (alpha-engine-config-I7111). This execution proceeds DEGRADED rather than refusing. Execution: {}. Error: {}.', $$.Execution.Id, States.JsonToString($.market_hours_gate_error))"
       },
@@ -243,7 +243,7 @@
       "Comment": "A refusal is loud (sf-pipeline-policy \u00a72.3), then ends in MarketHoursBlocked, the same Fail the in-session refusal uses, so status watchers keyed on MarketHoursBoundary see it.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD Pipeline \u2014 REFUSED (start in the pre-session window)",
         "Message.$": "States.Format('Refused to start a box-stopping trading pipeline in the pre-session window [08:00, 09:30) ET, when the preopen pipeline has the trading box up for the session. Execution: {}. Start (UTC): {}. This window has no override; an authorised start waits for 09:30 ET and carries a market_hours_override. The market-hours gate verdict is in $.market_hours_gate in execution history.', $$.Execution.Id, $.start_clock_utc.start_time)"
       },
@@ -638,7 +638,7 @@
       "Comment": "config#5569 deliverable #2 (immediate half): page SAME-DAY on the FIRST CaptureSnapshot failure, before the bounded retry below even runs \u2014 so an operator has the whole retry window to react instead of learning about it only if the retry also fails. Own Catch (mirrors PublishDataSpotFailureImmediate's SNS-with-own-Catch shape) so an SNS-side failure cannot block the retry path.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD CaptureSnapshot failed \u2014 same-day retry in flight",
         "Message.$": "States.Format('CaptureSnapshot failed for run_date={}. This stage has NO next-day recovery path: eod_reconcile requires the S3 snapshot to exist and it cannot be reconstructed after midnight (alpha-engine-config-I5325 lost 2026-07-27 this way). One bounded same-day retry is launching now \u2014 if it ALSO fails this pages again as an IRREVERSIBLE-DEADLINE failure requiring action before midnight. Detail: {}', $.run_date, States.JsonToString($.error))"
       },
@@ -681,7 +681,7 @@
       "Comment": "config#5569 deliverable #2 (terminal half): a DISTINCT same-day page from the ordinary EOD-stage HandleFailure notify \u2014 marked IRREVERSIBLE-DEADLINE because the required operator response differs (act before midnight UTC or the day's correction path is permanently gone; there is no tomorrow for this one). Own Catch (mirrors PublishDataSpotFailureImmediate's SNS-with-own-Catch shape) so an SNS-side failure cannot block the hard-fail path into HandleFailure. HandleFailure remains the terminal sink \u2014 this stage still hard-fails with NO silent fallback to live IB, that constraint is deliberate (Phase 2 cutover) and unchanged by this retry.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD CaptureSnapshot IRREVERSIBLE FAILURE \u2014 act before midnight",
         "Message.$": "States.Format('CaptureSnapshot failed twice for run_date={} (same-day retry budget exhausted). trades/snapshots/{}.json will NOT exist and eod_reconcile CANNOT run for this date after midnight UTC \u2014 the correction path is permanently gone (alpha-engine-config-I5325, lost 2026-07-27 the same way). This needs a same-day operator response now, not next-day reconcile_audit triage. Detail: {}', $.run_date, $.run_date, States.JsonToString($.error))"
       },
@@ -1029,7 +1029,7 @@
       "Comment": "Failure alert via SNS \u2014 instance still stops to avoid cost. ARN is hardcoded (not $.sns_topic_arn) so a malformed input field can never block the cost-guard. Catch routes to ForceStopInstance so any SNS-side failure (throttling, IAM drift, transient outage) still stops the instance.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD Pipeline \u2014 FAILED",
         "Message.$": "States.Format('EOD pipeline failed. Error: {}. View the failing state + per-state detail at https://dashboard.nousergon.ai/pipeline-status', States.JsonToString($.error))"
       },
@@ -1191,7 +1191,7 @@
       "Comment": "One page for both non-Default, non-halting routes. It interpolates ONLY $.degraded_summary.reason and the summary itself \u2014 both written by whichever Pass state routed here, so no path can leave a States.Format argument unresolvable. That matters more than naming the probe's fields inline: a States.Runtime here would be swallowed by this state's own Catch and the page would be lost precisely on the paths that most need it (the preopen twin's Comment records the same hazard). TopicArn is the literal alerts ARN, not $.sns_topic_arn, matching every other publish in this definition \u2014 a malformed input field must not be able to silence the alert. Its Catch leads onward to StartTradingInstance so an SNS outage can never convert a degrade into a halt.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn": "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts",
         "Subject": "Alpha Engine EOD Pipeline \u2014 DEGRADED (deploy drift; EOD proceeds)",
         "Message.$": "States.Format('DeployDriftGate degraded this EOD run without halting it. reason={} \u2014 deploy_drift_nonhalting is the permanent degrade family (cf_drift and/or deploy_stamp_stale) and proceeds by design. This execution will complete DEGRADED, not SUCCEEDED. Full summary: {}', $.degraded_summary.reason, States.JsonToString($.degraded_summary))"
       },

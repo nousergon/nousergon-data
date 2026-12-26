@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import sys
 import types
 from datetime import datetime, timedelta, timezone
@@ -762,7 +763,7 @@ class TestScanMetrics:
 
 # ── alpha-engine-config-I11569 / I11108: a finished weekly run's box ends early ─
 
-_EXEC_PREFIX = "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:"
+_EXEC_PREFIX = "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:"
 
 
 def _weekly_box(instance_id: str, execution_name: str, age_seconds: int = 7200) -> dict:
@@ -904,7 +905,7 @@ class TestFinishedExecutionBoxes:
         inst = _weekly_box("i-eod", "x")
         inst["Tags"] = [t for t in inst["Tags"] if t["Key"] != "execution-id"]
         inst["Tags"].append({"Key": "execution-id", "Value":
-            "arn:aws:states:us-east-1:711398986525:execution:ne-postclose-pipeline:abc"})
+            "arn:aws:states:us-east-1:123456789012:execution:ne-postclose-pipeline:abc"})
         out, ec2, _cw = _run_filtered(index_module, [inst], sfn)
         assert out["terminated"] == []
         sfn.describe_execution.assert_not_called()
@@ -933,7 +934,10 @@ class TestFinishedExecutionBoxes:
         assert len(grants) == 1
         # The grant must cover exactly the state machines the code may look up.
         (sm,) = index_module.FINISHED_REAP_STATE_MACHINES
-        assert grants[0]["Resource"] == f"arn:aws:states:us-east-1:711398986525:execution:{sm}:*"
+        # Any account field: the policy's account is resolved at deploy, not asserted here.
+        assert re.fullmatch(
+            rf"arn:aws:states:us-east-1:[^:]+:execution:{re.escape(sm)}:\*", grants[0]["Resource"]
+        ), grants[0]["Resource"]
 
 
 # ── alpha-engine-config-I13194: a box that never boots ─────────────────────

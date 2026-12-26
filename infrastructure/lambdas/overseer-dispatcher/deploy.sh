@@ -31,7 +31,9 @@ FUNCTION_NAME="alpha-engine-overseer-dispatcher"
 ROLE_NAME="alpha-engine-overseer-dispatcher-role"
 POLICY_NAME="alpha-engine-overseer-dispatcher-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 # Bootstrap default (first-time only) — the update path preserves live flags.
 LAMBDA_ENV_BOOTSTRAP='Variables={LOG_LEVEL=INFO,OVERSEER_DISPATCH_ENABLED=true}'
 

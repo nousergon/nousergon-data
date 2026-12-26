@@ -596,7 +596,7 @@ def test_a_batched_call_raises_rather_than_returning_a_verdict():
     with pytest.raises(unit_readers.UnattributableSimulation) as excinfo:
         unit_readers._simulate(
             client,
-            "arn:aws:iam::711398986525:role/nousergon-data-collection-box-role",
+            "arn:aws:iam::123456789012:role/nousergon-data-collection-box-role",
             "s3:PutObject",
             ["arn:aws:s3:::alpha-engine-research/data/a.json", "arn:aws:s3:::alpha-engine-research/data/b.json"],
         )

@@ -26,7 +26,7 @@ import re
 
 _WEEKLY = pathlib.Path(__file__).parent.parent / "infrastructure" / "step_function.json"
 
-_TOPIC_LITERAL = "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts"
+_TOPIC_LITERAL = "arn:aws:sns:us-east-1:${ACCOUNT_ID}:alpha-engine-alerts"
 _FLOOR_STATES = ("InitializeInput", "NormalizeFailureContext")
 
 

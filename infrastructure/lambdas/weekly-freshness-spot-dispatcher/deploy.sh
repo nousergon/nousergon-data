@@ -84,7 +84,9 @@ FUNCTION_NAME="alpha-engine-weekly-freshness-spot-dispatcher"
 ROLE_NAME="alpha-engine-weekly-freshness-spot-dispatcher-role"
 POLICY_NAME="alpha-engine-weekly-freshness-spot-dispatcher-policy"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT_ID="${ACCOUNT_ID:-711398986525}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "${SCRIPT_DIR}/../_shared/account_id.sh"
+ACCOUNT_ID="$(resolve_account_id)"
 
 # Canonical function env — defined ONCE so the create / update paths can never
 # drift out of lockstep. Every WEEKLY_SPOT_* knob besides the kill-switch uses

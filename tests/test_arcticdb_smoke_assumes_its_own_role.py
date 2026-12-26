@@ -37,7 +37,7 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "live-arcticdb-smoke.yml"
 # (alpha-engine-config-I10973), so the literal form was replaced with
 # `${{ vars.AWS_ACCOUNT_ID }}`. Both spellings name the same role.
 SMOKE_ROLE_ARN = (
-    "arn:aws:iam::711398986525:role/github-actions-arcticdb-smoke-read"
+    "arn:aws:iam::123456789012:role/github-actions-arcticdb-smoke-read"
 )
 SMOKE_ROLE_ARN_VAR = (
     "arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/github-actions-arcticdb-smoke-read"

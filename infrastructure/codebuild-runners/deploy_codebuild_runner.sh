@@ -26,8 +26,10 @@ set -euo pipefail
 REPO_SHORT="${1:?usage: deploy_codebuild_runner.sh <repo-short-name> (e.g. telos)}"
 ORG="${GH_ORG:-nousergon}"
 REGION="${AWS_REGION:-us-east-1}"
-ACCOUNT="${AWS_ACCOUNT_ID:-711398986525}"
-CONNECTION_ARN="${CONNECTION_ARN:-arn:aws:codeconnections:us-east-1:711398986525:connection/d83f3748-fa06-476c-9806-609df2d87e34}"
+# shellcheck source=infrastructure/lambdas/_shared/account_id.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lambdas/_shared/account_id.sh"
+ACCOUNT="$(ACCOUNT_ID="${AWS_ACCOUNT_ID:-}" resolve_account_id)"
+CONNECTION_ARN="${CONNECTION_ARN:-arn:aws:codeconnections:us-east-1:${ACCOUNT}:connection/d83f3748-fa06-476c-9806-609df2d87e34}"
 # arm64/Graviton EC2 compute, smallest size. Curated ARM standard image (has
 # git/curl/tar/docker). Per-job override still possible via the runs-on label.
 IMAGE="${CODEBUILD_IMAGE:-aws/codebuild/amazonlinux-aarch64-standard:4.0}"

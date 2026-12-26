@@ -196,7 +196,7 @@ class TestDerivePlan:
         assert inp["pipeline_role"] == "watch-rerun"
         assert "ec2_instance_id" not in inp
         assert inp["sns_topic_arn"] == (
-            "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts"
+            "arn:aws:sns:us-east-1:123456789012:alpha-engine-alerts"
         )
         for flag, val in plan.skip_flags.items():
             assert inp[flag] is val is True
@@ -380,7 +380,7 @@ class TestDerivePlan:
 
 class TestMutexDecisionMatrix:
     KEY = "ne-weekly-freshness-pipeline#weekly#2026-07-11"
-    SRC = "arn:aws:states:us-east-1:711398986525:execution:ne-weekly-freshness-pipeline:x"
+    SRC = "arn:aws:states:us-east-1:123456789012:execution:ne-weekly-freshness-pipeline:x"
     HOLDER = SRC.replace(":x", ":holder")
 
     def _item(self, arn=HOLDER):

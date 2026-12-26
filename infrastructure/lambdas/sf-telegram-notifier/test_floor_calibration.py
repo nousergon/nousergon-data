@@ -231,7 +231,7 @@ def test_collect_state_duration_samples_extracts_poll_status(state_name, poll_ke
 
     samples = collect_state_duration_samples(
         sf_client,
-        "arn:aws:states:us-east-1:711398986525:stateMachine:ne-preopen-trading-pipeline",
+        "arn:aws:states:us-east-1:123456789012:stateMachine:ne-preopen-trading-pipeline",
         [state_name],
         fetch_history=fake_fetch,
     )
@@ -323,7 +323,7 @@ def test_collect_state_duration_samples_end_to_end_on_the_real_fixture():
 
     samples = fc.collect_state_duration_samples(
         sf_client,
-        "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+        "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
         [
             "WaitForRAGIngestion",
             "WaitForPredictorTraining",
@@ -383,7 +383,7 @@ def test_collect_state_duration_samples_tags_zero_duration_with_a_reason():
 
     samples = collect_state_duration_samples(
         sf_client,
-        "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+        "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
         ["RAGIngestion"],
         fetch_history=fake_fetch,
     )
@@ -427,7 +427,7 @@ def test_non_canonical_weekly_execution_excluded_with_a_named_reason():
 
     samples = fc.collect_state_duration_samples(
         sf_client,
-        "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+        "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
         ["WaitForMorningEnrich"],
         fetch_history=fake_fetch,
     )
@@ -465,7 +465,7 @@ def test_canonical_execution_name_not_excluded():
 
     samples = fc.collect_state_duration_samples(
         sf_client,
-        "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
+        "arn:aws:states:us-east-1:123456789012:stateMachine:ne-weekly-freshness-pipeline",
         ["WaitForMorningEnrich"],
         fetch_history=fake_fetch,
     )
@@ -496,7 +496,7 @@ def test_canonical_name_filter_scoped_to_weekly_machine_only():
 
     samples = fc.collect_state_duration_samples(
         sf_client,
-        "arn:aws:states:us-east-1:711398986525:stateMachine:ne-preopen-trading-pipeline",
+        "arn:aws:states:us-east-1:123456789012:stateMachine:ne-preopen-trading-pipeline",
         ["PollMorningEnrichSpot"],
         fetch_history=fake_fetch,
     )
@@ -545,7 +545,7 @@ def test_run_check_wires_every_state_machine():
     sf_client = MagicMock()
     sf_client.get_paginator.return_value.paginate.return_value = [{"executions": []}]
 
-    recs = run_check(sf_client)
+    recs = run_check(sf_client, account_id="123456789012")
     names = {r.state_name for r in recs}
     assert names == set(STATE_TO_STATE_MACHINE)
 
@@ -562,7 +562,7 @@ def test_run_check_wires_every_state_machine():
 
 
 _PREOPEN_ARN = (
-    "arn:aws:states:us-east-1:711398986525:stateMachine:ne-preopen-trading-pipeline"
+    "arn:aws:states:us-east-1:123456789012:stateMachine:ne-preopen-trading-pipeline"
 )
 
 
@@ -583,7 +583,7 @@ def _sf_listing(n):
             "executions": [
                 {
                     "executionArn": (
-                        "arn:aws:states:us-east-1:711398986525:execution:"
+                        "arn:aws:states:us-east-1:123456789012:execution:"
                         f"ne-preopen-trading-pipeline:exec-{i}"
                     ),
                     "name": f"exec-{i}",
@@ -643,7 +643,7 @@ def test_cache_reads_only_executions_new_since_the_last_run():
         _sf_listing(4), _PREOPEN_ARN, ["Scanner"], fetch_history=fetch, cache=cache
     )
     assert calls == [
-        "arn:aws:states:us-east-1:711398986525:execution:ne-preopen-trading-pipeline:exec-3"
+        "arn:aws:states:us-east-1:123456789012:execution:ne-preopen-trading-pipeline:exec-3"
     ]
 
 
@@ -673,7 +673,7 @@ def test_cache_keys_carry_no_account_id():
         "ne-preopen-trading-pipeline:exec-0",
         "ne-preopen-trading-pipeline:exec-1",
     }
-    assert "711398986525" not in _json.dumps(cache)
+    assert "123456789012" not in _json.dumps(cache)
 
 
 def test_cached_poll_status_matches_an_uncached_read():

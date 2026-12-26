@@ -118,6 +118,10 @@ from typing import Any
 # sys.path insertion (not a package import) so this resolves identically
 # whether run directly (`python scripts/weekly_sf_rerun.py`) or loaded by
 # spec_from_file_location the way tests/test_weekly_sf_rerun.py does.
+# The account comes from the caller at run time (infrastructure/aws_account.py):
+# this public repository commits none (nousergon/strategy#221).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from infrastructure.aws_account import account_id  # noqa: E402 — see sys.path insertion above
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sf_rerun_common import (  # noqa: E402 — see sys.path insertion above
     derive_calendar_date,
@@ -195,9 +199,12 @@ def _landed_spine(sm_arn: str, sm_def: dict) -> tuple[str, ...]:
     )
 
 
-DEFAULT_STATE_MACHINE_ARN = (
-    "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline"
-)
+WEEKLY_STATE_MACHINE_NAME = "ne-weekly-freshness-pipeline"
+
+
+def weekly_state_machine_arn(region: str = "us-east-1") -> str:
+    """The weekly SF's ARN in the caller's own account (infrastructure/aws_account.py)."""
+    return f"arn:aws:states:{region}:{account_id()}:stateMachine:{WEEKLY_STATE_MACHINE_NAME}"
 MUTEX_TABLE = "alpha-engine-sf-execution-mutex"
 EMITTED_ROLE = "watch-rerun"
 # Roles that acquire the run-slot mutex (CheckMutexRole allowlist — kept in
@@ -2305,7 +2312,7 @@ def _print_plan(plan: RerunPlan, source_arn: str, source_status: str, name: str,
 def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--execution-arn", help="failed execution to recover (default: latest FAILED/TIMED_OUT)")
-    ap.add_argument("--state-machine-arn", default=DEFAULT_STATE_MACHINE_ARN)
+    ap.add_argument("--state-machine-arn", default=None, help="default: the weekly SF in the caller's own account")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="derive + print only (default)")
     mode.add_argument("--start", action="store_true", help="run pre-start guards, steal stale mutex item if safe, StartExecution")
@@ -2348,6 +2355,7 @@ def main(argv: list | None = None) -> int:
     )
     ap.add_argument("--region", default="us-east-1")
     args = ap.parse_args(argv)
+    args.state_machine_arn = args.state_machine_arn or weekly_state_machine_arn(args.region)
 
     import boto3  # deferred so the pure functions above stay import-light for tests
 
