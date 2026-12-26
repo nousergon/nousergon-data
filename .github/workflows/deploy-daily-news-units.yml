@@ -14,9 +14,8 @@ name: Deploy daily-news systemd units
 #
 # Box: the dashboard box is always-on (unlike the trading box), so a
 # merge-time SSM push is straightforward — no stopped-box queuing semantics
-# needed here (contrast with metron-intraday, which relies on boot-pull
-# self-healing per the 2026-07-13 operator ruling on config#2352, since the
-# trading box is off most of the day).
+# needed here. metron-intraday moved to this box and is installed by the same
+# command (nousergon/strategy#255); its venv also converges before every tick.
 #
 # IAM: no new grant needed. github-actions-lambda-deploy already carries
 # ssm:SendCommand scoped to this exact instance (Sid DashboardDeployViaSSM,
@@ -43,6 +42,13 @@ on:
       - 'infrastructure/systemd/systemd-unit-drift-check.timer'
       - 'infrastructure/systemd/uncodified-units-baseline.txt'
       - '.github/workflows/deploy-daily-news-units.yml'
+      # metron-intraday (D37) runs on the same box and had no merge-time
+      # install path at all: its unit edits waited for a hand-run SSM command
+      # (nousergon/strategy#255, alpha-engine-config#11196).
+      - 'infrastructure/systemd/metron-intraday.service'
+      - 'infrastructure/systemd/metron-intraday.timer'
+      - 'infrastructure/install-metron-intraday.sh'
+      - 'infrastructure/sync-box-venv.sh'
   workflow_dispatch:
 
 concurrency:
@@ -92,15 +98,16 @@ jobs:
           CMD_ID=$(aws ssm send-command \
             --instance-ids "${DASHBOARD_INSTANCE_ID}" \
             --document-name "AWS-RunShellScript" \
-            --parameters 'commands=["cd /home/ec2-user/alpha-engine-data && sudo -u ec2-user git fetch origin && sudo -u ec2-user git reset --hard origin/main && sudo bash /home/ec2-user/alpha-engine-data/infrastructure/install-daily-news.sh"]' \
-            --comment "config#2352 deploy-on-merge: daily-news unit refresh (${{ github.sha }})" \
+            --parameters 'commands=["cd /home/ec2-user/alpha-engine-data && sudo -u ec2-user git fetch origin && sudo -u ec2-user git reset --hard origin/main && sudo bash /home/ec2-user/alpha-engine-data/infrastructure/install-daily-news.sh && sudo bash /home/ec2-user/alpha-engine-data/infrastructure/install-metron-intraday.sh"]' \
+            --comment "config#2352 deploy-on-merge: daily-news + metron-intraday unit refresh (${{ github.sha }})" \
             --query "Command.CommandId" --output text)
           echo "command_id=${CMD_ID}" >> "$GITHUB_OUTPUT"
           echo "Dispatched SSM command ${CMD_ID}"
 
       - name: Poll for command completion
         run: |
-          for _ in $(seq 1 20); do
+          # 50 x 6 s: a box-extra change makes install-metron-intraday.sh run pip.
+          for _ in $(seq 1 50); do
             STATUS=$(aws ssm get-command-invocation \
               --command-id "${{ steps.send.outputs.command_id }}" \
               --instance-id "${DASHBOARD_INSTANCE_ID}" \
