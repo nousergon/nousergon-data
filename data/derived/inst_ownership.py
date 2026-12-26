@@ -269,7 +269,14 @@ class UniverseUnavailable(RuntimeError):
     Raised rather than falling back to a stale local list — a producer
     running on the wrong week's universe is a silent scope error, not a
     degraded run (PRODUCER-repo fail-loud default, AGENTS.md).
+
+    ``weekly_date`` names the dated constituents file when it was read before
+    the refusal, so the run manifest records every input it actually read.
     """
+
+    def __init__(self, message: str, *, weekly_date: str | None = None) -> None:
+        super().__init__(message)
+        self.weekly_date = weekly_date
 
 
 class InstOwnershipPeriodUnavailable(RuntimeError):
@@ -309,7 +316,8 @@ def load_universe_from_constituents(
     if age > MAX_UNIVERSE_AGE_DAYS:
         raise UniverseUnavailable(
             f"weekly constituents are from {weekly_date}, {age} days old "
-            f"(limit {MAX_UNIVERSE_AGE_DAYS}); the weekly collection has not refreshed them."
+            f"(limit {MAX_UNIVERSE_AGE_DAYS}); the weekly collection has not refreshed them.",
+            weekly_date=weekly_date,
         )
     resolved = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
     logger.info(
@@ -1985,6 +1993,8 @@ def _run_cli(args: argparse.Namespace, run_ctx: UnitRun) -> None:
         try:
             tickers, weekly_date = load_universe_from_constituents(s3_client=s3, bucket=args.bucket)
         except UniverseUnavailable as e:
+            if e.weekly_date:
+                run_ctx.record_input(f"s3://{args.bucket}/market_data/weekly/{e.weekly_date}/constituents.json")
             print(f"universe resolution failed: {e}", file=sys.stderr)
             sys.exit(1)
         run_ctx.record_input(f"s3://{args.bucket}/market_data/weekly/{weekly_date}/constituents.json")

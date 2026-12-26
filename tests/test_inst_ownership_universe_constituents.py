@@ -49,10 +49,12 @@ def test_universe_is_the_latest_weekly_constituents_sorted_uppercased() -> None:
 
 
 def test_a_universe_older_than_the_age_limit_is_refused_not_used() -> None:
-    with pytest.raises(UniverseUnavailable, match="days old"):
+    with pytest.raises(UniverseUnavailable, match="days old") as refused:
         load_universe_from_constituents(
             s3_client=_s3("2026-10-23", ["AAPL"]), bucket="b", today=date(2026, 12, 26)
         )
+    # The dated file was read, so the manifest must be able to record it.
+    assert refused.value.weekly_date == "2026-10-23"
 
 
 def test_a_missing_pointer_is_refused() -> None:
