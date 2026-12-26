@@ -12,7 +12,7 @@ name: Institutional ownership (13F) weekly
 # scheduled producers in this repo (thinktank-spot-dispatcher,
 # weekly-freshness-spot-dispatcher, data-spot-dispatcher) exist because their
 # workload needs ArcticDB or a long-running box. This producer needs neither:
-# its universe comes from the Scanner's S3 pointer (see below, no ArcticDB
+# its universe comes from the weekly constituents file (see below, no ArcticDB
 # read at all — ArcticDB is unreadable outside us-east-1, including from a
 # GitHub-hosted runner, alpha-engine-config-I9771), and its own work is two
 # SEC bulk-ZIP downloads plus ~900 yfinance lookups — the same shape as
@@ -28,13 +28,11 @@ name: Institutional ownership (13F) weekly
 # UNIVERSE SOURCE: this producer previously required an operator-supplied
 # `--tickers-file`, which would have gone stale the week the universe changed
 # — the same silent-scope-drift class rag-corpus-policy.md's `_rag_scope.py`
-# was written to prevent for the RAG corpus. `--from-membership` (added
-# alongside this workflow) resolves the FULL scanned universe (~900 names,
-# the `ranks` map — not the narrower feed cut `_rag_scope.py` reads) from the
-# Scanner's `universe_membership/latest.json` pointer, the same artifact the
-# weekly SF already writes every Saturday. Fails loud (`UniverseUnavailable`)
-# rather than falling back to a stale list, matching this PRODUCER repo's
-# fail-loud default (AGENTS.md).
+# was written to prevent for the RAG corpus. `--from-constituents` resolves
+# the universe from the weekly S&P 500 + 400 constituents this repository
+# writes (D01, through market_data/latest_weekly.json) and refuses a list older
+# than 16 days. It replaced the Scanner's universe_membership/latest.json, which
+# stopped on 2026-10-24 and was read unnoticed until 12-26 (strategy#256).
 #
 # NOT GOVERNED BY THE 2026-08-07 AWS AUTOMATION PAUSE
 # (`infrastructure/automation_pause.json`): that ruling and its manifest
@@ -50,8 +48,8 @@ name: Institutional ownership (13F) weekly
 # Saturday-morning trigger and its post-run sweeps.
 #
 # IAM: dedicated least-privilege role `nousergon-data-inst-ownership-sync`
-# (nous-ergon-ops-PR<TBD>, alpha-engine-config-I10529) — s3:GetObject on the
-# membership pointer, s3:GetObject/PutObject on the CUSIP↔ticker crosswalk
+# (declared in system-ops) — s3:GetObject on the weekly pointer and
+# constituents files, s3:GetObject/PutObject on the CUSIP↔ticker crosswalk
 # cache, s3:PutObject on the inst_ownership parquet + latest.json sidecar,
 # and s3:GetObject on the sidecar for the read-back verification step below.
 # NEEDS AN ADDITIONAL GRANT NOT YET APPLIED: ssm:GetParameter on
@@ -82,10 +80,9 @@ name: Institutional ownership (13F) weekly
 
 on:
   schedule:
-    # Saturday 12:40 UTC — after the weekly SF's Scanner stage has written
-    # universe_membership/latest.json (the weekly SF triggers Saturday
-    # morning; Scanner is an early stage with a 45min SLA off that trigger)
-    # and clear of sync-alert-tier-registry.yml (13:20) / pause-reconcile.yml
+    # Saturday 12:40 UTC — after the weekly collection's first phase has
+    # written that week's constituents (an older week still passes the age
+    # check) and clear of sync-alert-tier-registry.yml (13:20) / pause-reconcile.yml
     # (09:50) / sf-arn-drift-check.yml (09:30)'s daily crons.
     - cron: '40 12 * * 6'
   workflow_dispatch:
@@ -155,12 +152,12 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build + publish institutional ownership (universe resolved from Scanner pointer)
+      - name: Build + publish institutional ownership (universe from the weekly constituents)
         run: |
           if [ -n "$REPORT_PERIODS" ]; then
-            python -m data.derived.inst_ownership --from-membership --report-period "$REPORT_PERIODS"
+            python -m data.derived.inst_ownership --from-constituents --report-period "$REPORT_PERIODS"
           else
-            python -m data.derived.inst_ownership --from-membership
+            python -m data.derived.inst_ownership --from-constituents
           fi
         env:
           REPORT_PERIODS: ${{ github.event.inputs.report_periods }}
