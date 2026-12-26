@@ -205,6 +205,7 @@ def collect(
     dry_run: bool = False,
     require_digest: bool = False,
     s3_client: Any = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny] -- as _body returns it
     """Pull daily news for the held + tracked universe and write the daily
     aggregates parquet (``data/news_aggregates_daily/``).
@@ -371,69 +372,6 @@ def collect(
             type(e).__name__, e,
         )
 
-    # ── RAG corpus ingest — ONE FETCH, TWO WRITE TARGETS ─────────────────────
-    #
-    # config-I5702 / rag-corpus-policy.md §2.3. These are the SAME articles the
-    # weekly RAGIngestion step used to re-fetch: this job already pulls them
-    # every weekday for the same decision set, and used to write them only to
-    # the analytics prefix above. The weekly sweep then paid Polygon a second
-    # time for an overlapping window.
-    #
-    # That split was by WRITE TARGET, not by fetch — "waste dressed as
-    # separation of concerns" (§2.3). Splitting the writes is right; splitting
-    # the fetch was not. Ingesting here is what makes the corpus WARM, which is
-    # what lets Saturday read instead of fetch.
-    #
-    # FAIL-SOFT, same acceptable category as the two writes above: (a) failure
-    # mode swallowed — the corpus ingest fails (pgvector down, Voyage
-    # throttled); (b) the primary deliverable, the daily aggregate, already
-    # landed and the morning brief is unaffected; (c) recording surface — a
-    # WARN here, ``rag_status`` on the returned dict, and — load-bearing — the
-    # watermarks are NOT advanced, so the gap stays outstanding and the next
-    # run (daily or weekly) picks it up rather than it becoming a silent hole.
-    rag_status = "ok"
-    rag_stats: dict[str, int] = {}
-    if dry_run:
-        rag_status = "skipped_dry_run"
-        logger.info("[daily_news] dry-run — skipping RAG corpus ingest")
-    else:
-        try:
-            from rag.pipelines._watermarks import WatermarkStore
-            from rag.pipelines.ingest_news import ingest_articles
-            from rag.pipelines.run_news_pipeline import (
-                NEWS_DOC_TYPE,
-                NEWS_SOURCE,
-                _load_ticker_sector_map,
-            )
-
-            rag_stats = ingest_articles(
-                articles=articles,
-                filed_date=agg_date,
-                ticker_to_sector=_load_ticker_sector_map(universe),
-            )
-            logger.info("[daily_news] RAG corpus ingest: %s", rag_stats)
-
-            if rag_stats.get("n_failures"):
-                rag_status = "partial"
-                logger.warning(
-                    "[daily_news] %d RAG ingest failure(s) — watermarks NOT "
-                    "advanced; the gap stays outstanding for the next run",
-                    rag_stats["n_failures"],
-                )
-            else:
-                wm = WatermarkStore(NEWS_SOURCE, bucket=bucket, s3_client=s3_client)
-                for t in universe:
-                    wm.advance(t, NEWS_DOC_TYPE)
-                wm.flush()
-        except Exception as e:  # noqa: BLE001 — fail-soft secondary (see above)
-            rag_status = "error"
-            logger.warning(
-                "[daily_news] RAG corpus ingest FAILED (%s: %s) — daily "
-                "aggregate already landed; watermarks NOT advanced so the "
-                "weekly path still sees the gap",
-                type(e).__name__, e,
-            )
-
     # ── Podcast-ready combined digest (portfolio + macro + tech) ─────────────
     # Combines the per-ticker article records ALREADY in memory (portfolio
     # section) with curated macro/tech RSS headlines (topic_news) into a single
@@ -450,6 +388,12 @@ def collect(
     #       ``topic_status`` on the returned status dict (SF/logs capture it).
     # Topic-fetch failure must NEVER block the digest: we still write it with
     # the portfolio section populated and empty macro/tech.
+    #
+    # ORDER (strategy#257): the digest is written as soon as its inputs (the
+    # article records + topic headlines) exist and BEFORE the RAG corpus ingest
+    # below. The ingest is optional and can be slow; when it ran first, a slow
+    # or hung ingest used up daily-news.service's TimeoutStartSec before the
+    # one file the podcast reads was written.
     digest_status = "ok"
     digest_key = None
     digest_total = 0
@@ -487,8 +431,9 @@ def collect(
             prefix=DIGEST_PREFIX,
         )
         logger.info(
-            "[daily_news] wrote digest to s3://%s/%s (portfolio=%d macro=%d tech=%d)",
-            bucket, digest_key,
+            "[daily_news] event=digest_write outcome=ok key=s3://%s/%s run_id=%s "
+            "portfolio=%d macro=%d tech=%d",
+            bucket, digest_key, run_id,
             len(_sections.get("portfolio", [])),
             len(_sections.get("macro", [])),
             len(_sections.get("tech", [])),
@@ -496,8 +441,69 @@ def collect(
     except Exception as e:  # noqa: BLE001 — fail-soft secondary artifact (see above)
         digest_status = "error"
         logger.warning(
-            "[daily_news] digest build/write FAILED (%s: %s) — "
+            "[daily_news] event=digest_write outcome=error run_id=%s (%s: %s) — "
             "aggregate + article artifacts already landed, continuing",
+            run_id, type(e).__name__, e,
+        )
+
+    # ── RAG corpus ingest — ONE FETCH, TWO WRITE TARGETS ─────────────────────
+    #
+    # config-I5702 / rag-corpus-policy.md §2.3. These are the SAME articles the
+    # weekly RAGIngestion step used to re-fetch: this job already pulls them
+    # every weekday for the same decision set, and used to write them only to
+    # the analytics prefix above. The weekly sweep then paid Polygon a second
+    # time for an overlapping window.
+    #
+    # That split was by WRITE TARGET, not by fetch — "waste dressed as
+    # separation of concerns" (§2.3). Splitting the writes is right; splitting
+    # the fetch was not. Ingesting here is what makes the corpus WARM, which is
+    # what lets Saturday read instead of fetch.
+    #
+    # FAIL-SOFT, same acceptable category as the writes above: (a) failure
+    # mode swallowed — the corpus ingest fails (pgvector down, Voyage
+    # throttled); (b) the primary deliverable, the daily aggregate, and the
+    # podcast digest already landed, so the morning brief is unaffected even
+    # if this step fails or is killed at the service time limit; (c) recording
+    # surface — an ERROR here, ``rag_status`` on the returned dict, and —
+    # load-bearing — the watermarks are NOT advanced, so the gap stays
+    # outstanding and the next run (daily or weekly) picks it up rather than
+    # it becoming a silent hole.
+    rag_status = "ok"
+    rag_stats: dict[str, int] = {}
+    try:
+        from rag.pipelines._watermarks import WatermarkStore
+        from rag.pipelines.ingest_news import ingest_articles
+        from rag.pipelines.run_news_pipeline import (
+            NEWS_DOC_TYPE,
+            NEWS_SOURCE,
+            _load_ticker_sector_map,
+        )
+
+        rag_stats = ingest_articles(
+            articles=articles,
+            filed_date=agg_date,
+            ticker_to_sector=_load_ticker_sector_map(universe),
+        )
+        logger.info("[daily_news] RAG corpus ingest: %s", rag_stats)
+
+        if rag_stats.get("n_failures"):
+            rag_status = "partial"
+            logger.warning(
+                "[daily_news] %d RAG ingest failure(s) — watermarks NOT "
+                "advanced; the gap stays outstanding for the next run",
+                rag_stats["n_failures"],
+            )
+        else:
+            wm = WatermarkStore(NEWS_SOURCE, bucket=bucket, s3_client=s3_client)
+            for t in universe:
+                wm.advance(t, NEWS_DOC_TYPE)
+            wm.flush()
+    except Exception as e:  # noqa: BLE001 — fail-soft secondary (see above)
+        rag_status = "error"
+        logger.error(
+            "[daily_news] RAG corpus ingest FAILED (%s: %s) — daily "
+            "aggregate and digest already landed; watermarks NOT advanced "
+            "so the weekly path still sees the gap",
             type(e).__name__, e,
         )
 
@@ -654,6 +660,7 @@ def main() -> int:
             hours=args.hours,
             dry_run=args.dry_run,
             require_digest=args.require_digest,
+            run_id=run_ctx.run_id,
         )
         _record_run(run_ctx, args.bucket, result)
         # A collector returning a non-ok status has FAILED — the manifest says
