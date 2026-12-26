@@ -455,6 +455,23 @@ def _in_opentofu(description: str | None) -> bool:
     return (description or "").endswith(OPENTOFU_MARK)
 
 
+def _schedule_description(name: str, group: str) -> str | None:
+    """A schedule's Description, which ``list-schedules`` never returns.
+
+    Without this, every schedule OpenTofu declares (its description ends in
+    ``OPENTOFU_MARK``) read as undeclared: ``nousergon-trading-box-start``
+    turned the drift check red on 2026-12-26 the hour it was created. Read
+    only for ENABLED schedules, the only ones the completeness check grades.
+    Raises on an AWS failure, like the listing it completes.
+    """
+    rc, out_text, err = _aws(
+        ["scheduler", "get-schedule", "--name", name, "--group-name", group, "--output", "json"]
+    )
+    if rc != 0:
+        raise RuntimeError(f"aws scheduler get-schedule {group}/{name}: {err}")
+    return json.loads(out_text or "{}").get("Description")
+
+
 def _live_triggers() -> list[_LiveTrigger]:
     """Every EventBridge rule (default bus) and Scheduler schedule live in the
     account — the enumeration ``trigger_coverage_findings()`` grades for
@@ -497,8 +514,13 @@ def _live_triggers() -> list[_LiveTrigger]:
                     group = row.get("GroupName") or DEFAULT_SCHEDULE_GROUP
                     if group != DEFAULT_SCHEDULE_GROUP:
                         name = f"{group}/{name}"
+                description = row.get("Description")
+                if surface == "scheduler" and description is None and row.get("State") == "ENABLED":
+                    description = _schedule_description(
+                        row["Name"], row.get("GroupName") or DEFAULT_SCHEDULE_GROUP
+                    )
                 out.append({"surface": surface, "name": name, "state": row.get("State"),
-                            "opentofu": _in_opentofu(row.get("Description"))})
+                            "opentofu": _in_opentofu(description)})
             token = page.get("NextToken")
             if not token:
                 break
