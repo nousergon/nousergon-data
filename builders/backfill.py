@@ -47,6 +47,7 @@ from features.compute import (
     _SKIP_TICKERS,
     _UNIVERSE_EXTRA,
     admits_universe_write,
+    DeferredMarks,
     _apply_daily_delta,
     _build_registry,
     audit_action_jumps,
@@ -1133,7 +1134,10 @@ def backfill(
         # Shared registry: the same instance drives detection/restatement in
         # ``_apply_daily_delta`` AND the post-condition audit below, so the
         # audit sees this run's just-detected actions.
-        registry = _build_registry(s3, bucket)
+        # DeferredMarks: the universe applied markers this run earns are written
+        # per ticker only after its ``universe_lib.write`` below lands
+        # (write-then-mark), so a run that stops part-way leaves none behind.
+        registry = _build_registry(s3, bucket, defer_universe_marks=True)
         # override_base=False (alpha-engine-config-I13095): the cache rows are
         # dividend-adjusted; a raw daily_closes row may only EXTEND a ticker
         # past its own cache end, never replace an adjusted row.
@@ -1497,6 +1501,8 @@ def backfill(
                 # contract (closes the 2026-05-14 + 2026-05-21 EOD
                 # column-order recurrence class).
                 universe_lib.write(ticker, to_arctic_canonical(symbol_df))
+                if isinstance(registry, DeferredMarks):  # pyright: ignore[reportPossiblyUnboundVariable] -- bound whenever not dry_run, as the write above
+                    registry.flush(ticker)
 
             n_ok += 1
 

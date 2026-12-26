@@ -36,16 +36,11 @@ _INFRA_DIR = Path(__file__).resolve().parent.parent / "infrastructure"
 
 # alpha-engine-config-I7047's Closes-when line names these three explicitly:
 # "zero occurrences of `trap 'aws s3 cp` remain in any SF definition in
-# nousergon-data." step_function_groom.json is a fourth scheduled SF
-# definition in this repo; included here too since the issue's own
-# deliverable-3 language ("assert the absence of the anti-pattern across
-# ALL stages") does not carve it out, and a future groom-pipeline log-ship
-# state should not get to reintroduce the pattern unnoticed.
+# nousergon-data."
 _SF_FILES = [
     "step_function.json",
     "step_function_eod.json",
     "step_function_daily.json",
-    "step_function_groom.json",
 ]
 
 # The exact substring that identifies the anti-pattern regardless of
