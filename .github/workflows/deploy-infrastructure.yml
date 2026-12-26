@@ -84,7 +84,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install drift-check alerting dependency
-        # Base package only (no [arcticdb,flow-doctor,rag,contracts] extras —
+        # Base package only (no [arcticdb,rag,contracts] extras —
         # those are for other subsystems; alerts.publish needs none of them).
         # Same pin as requirements.txt so this step's nousergon_lib.alerts
         # behavior never drifts from the rest of the repo's alerting.

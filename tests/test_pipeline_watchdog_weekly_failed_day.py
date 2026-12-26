@@ -44,12 +44,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 
 
 def _load_module():
-    # index.py imports `from flow_doctor_telegram import notify_via_flow_doctor`
-    # as a bare top-level module (deployed flat next to index.py in prod;
-    # in-repo it lives one directory up at infrastructure/lambdas/) and
-    # falls back to inserting SCRIPTS_DIR itself for the
-    # weekly_sf_silence_deadman import (in-repo layout branch already
-    # coded in index.py) — both paths need to be importable before exec.
+    # index.py falls back to inserting SCRIPTS_DIR itself for the
+    # weekly_sf_silence_deadman import (in-repo layout branch already coded
+    # in index.py); the shared siblings sit one directory up at
+    # infrastructure/lambdas/ — both paths need to be importable before exec.
     for p in (str(LAMBDAS_ROOT), str(SCRIPTS_DIR)):
         if p not in sys.path:
             sys.path.insert(0, p)

@@ -3,18 +3,15 @@
 Covers the registry-driven check dispatch, each check type's ported logic, the
 content-fingerprint dedup, and the fail-loud contract — with no AWS I/O.
 
-Hermetic: `nousergon_lib` + `flow_doctor_telegram` are git-only / bundled deps
-the deploy test gate does not install as importable module-scope names, so they
-are stubbed in sys.modules BEFORE `import index` (mirrors the sibling probes'
-tests). `yaml` (pyyaml) IS installed. The notify path is a no-op stub;
-individual tests that assert alerting monkeypatch `index.notify_via_flow_doctor`.
+Hermetic: krepis and pyyaml come from this Lambda's requirements.txt. Tests
+that assert alerting patch `index.alerts.publish`; under pytest krepis itself
+never sends.
 """
 
 from __future__ import annotations
 
 import json
 import sys
-import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -23,29 +20,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-# ── Stub nousergon_lib + flow_doctor_telegram before importing index ──────────
-_ng = types.ModuleType("nousergon_lib")
-_ng_telegram = types.ModuleType("nousergon_lib.telegram")
-_ng_telegram.send_message = lambda *a, **k: None
-_ng_fleet = types.ModuleType("nousergon_lib.flow_doctor_fleet")
-
-
-class _FleetTelegramTopic:
-    CRITICAL = "CRITICAL"
-    OPS_HEALTH = "OPS_HEALTH"
-
-
-_ng_fleet.FleetTelegramTopic = _FleetTelegramTopic
-_ng.telegram = _ng_telegram
-_ng.flow_doctor_fleet = _ng_fleet
-sys.modules.setdefault("nousergon_lib", _ng)
-sys.modules.setdefault("nousergon_lib.telegram", _ng_telegram)
-sys.modules.setdefault("nousergon_lib.flow_doctor_fleet", _ng_fleet)
-
-_fdt = types.ModuleType("flow_doctor_telegram")
-_fdt.notify_via_flow_doctor = lambda *a, **k: True  # type: ignore[attr-defined]
-sys.modules["flow_doctor_telegram"] = _fdt
 
 from _shared.hermetic_import_guard import (  # noqa: E402
     assert_hermetic_imports_satisfied,
@@ -1160,7 +1134,7 @@ def _handler_with(problems, kill_switches=None, state_per_problem=None,
     else:
         s3.get_object.return_value = {"Body": _Body(json.dumps(
             {"per_problem": state_per_problem}).encode())}
-    notify = MagicMock(return_value=True)
+    notify = MagicMock(return_value=MagicMock(any_ok=True))
     if checks_run is None:
         checks_run = max(len(problems), 1)
     with patch("index._run_checks",
@@ -1168,7 +1142,7 @@ def _handler_with(problems, kill_switches=None, state_per_problem=None,
                              {"playbooks_declared": 0, "schedule_checks_declared": 0,
                               "alarm_coverage_declared": 0})), \
          patch("index._s3_client", return_value=s3), \
-         patch("index.notify_via_flow_doctor", notify):
+         patch("index.alerts.publish", notify):
         result = index.handler({}, None)
     return result, s3, notify
 
@@ -1330,7 +1304,7 @@ def test_handler_old_format_state_treated_as_first_run():
     # Old state format: {"fingerprint": "...", "updated_at": "..."}
     s3.get_object.return_value = {"Body": _Body(json.dumps(
         {"fingerprint": "abc123", "updated_at": "2026-07-01T00:00:00+00:00"}).encode())}
-    notify = MagicMock(return_value=True)
+    notify = MagicMock(return_value=MagicMock(any_ok=True))
     # _run_checks is the sole producer of findings and always normalises to
     # dicts, so the stub must too — a raw string here would test a shape
     # production cannot produce.
@@ -1340,7 +1314,7 @@ def test_handler_old_format_state_treated_as_first_run():
                              {"playbooks_declared": 0, "schedule_checks_declared": 0,
                               "alarm_coverage_declared": 0})), \
          patch("index._s3_client", return_value=s3), \
-         patch("index.notify_via_flow_doctor", notify):
+         patch("index.alerts.publish", notify):
         result = index.handler({}, None)
     assert result["alerted"] is True
     assert result["new"] == 1
@@ -1670,14 +1644,14 @@ def test_page_inlines_detail_when_the_report_write_fails():
     s3 = MagicMock()
     s3.get_object.side_effect = FakeClientError("NoSuchKey")
     s3.put_object.side_effect = [FakeClientError("AccessDenied"), None]
-    notify = MagicMock(return_value=True)
+    notify = MagicMock(return_value=MagicMock(any_ok=True))
     with patch("index._run_checks", return_value=(
             [finding], {}, 25, 0,
             # 5th value: the I4482 reconciliation block.
             {"playbooks_declared": 0, "schedule_checks_declared": 0,
              "alarm_coverage_declared": 0})), \
          patch("index._s3_client", return_value=s3), \
-         patch("index.notify_via_flow_doctor", notify):
+         patch("index.alerts.publish", notify):
         index.handler({}, None)
     text = notify.call_args[0][0]
     assert "Detail report unavailable" in text

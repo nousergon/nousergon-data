@@ -6,8 +6,8 @@ contract: registry loading, per-spec exception isolation, heartbeat
 + check_results emission, OBSERVE-mode alert suppression, dedup-key
 threading, severity routing for probe_failed.
 
-Tests mock ``boto3.client``, ``krepis.alerts.publish``, and
-``notify_via_flow_doctor`` so no live AWS or Telegram calls fire. The lib substrate
+Tests mock ``boto3.client`` and ``krepis.alerts.publish`` so no live AWS or
+Telegram calls fire. The lib substrate
 (``check_freshness`` itself) is exercised through real code — only
 the S3 client is mocked, mirroring the substrate's own test pattern.
 
@@ -20,10 +20,9 @@ from __future__ import annotations
 
 import io
 import json
-import os
+import logging
 import sys
 import time
-import types
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -33,38 +32,6 @@ import pytest
 # Make the Lambda handler importable.
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-# ── Hermetic guard (config#2208) ────────────────────────────────────────────
-# 2026-07-11 incident: this suite's per-test `monkeypatch.setattr(index,
-# "notify_via_flow_doctor", ...)` convention had one gap —
-# test_handler_per_spec_exception_does_not_sink_pass enables
-# FRESHNESS_MONITOR_ENABLED=true but never re-stubbed the notifier after its
-# `importlib.reload(index)`, so the REAL flow_doctor_telegram.notify_via_
-# flow_doctor ran whenever this file was exercised with live AWS/Telegram
-# credentials ambient (laptop, EC2 box) — paging the live ops-health
-# Telegram channel with fixture data (probe_bad_template / probe_missing).
-#
-# Fix, mirroring scheduled-groom-dispatcher's `_install_stubs` fleet
-# pattern: replace `flow_doctor_telegram` in sys.modules with a safe no-op
-# BEFORE any test's `import index` (or `importlib.reload(index)`) runs. Since
-# index.py re-executes `from flow_doctor_telegram import
-# notify_via_flow_doctor` on every reload, every reload re-binds to this
-# no-op — a test can no longer reach the real notifier just by forgetting a
-# monkeypatch. Individual tests still layer their own tracked Mock on top via
-# `monkeypatch.setattr(index, "notify_via_flow_doctor", ...)` to assert on
-# call args (dedup_key, severity, ...); that is a deliberate override for
-# assertions, not a gap this stub needs to anticipate.
-#
-# `_real_flow_doctor_telegram` keeps a handle on the REAL module (captured
-# before it's replaced below) so the deterministic owner_repo backstop added
-# alongside this fix can be tested directly, in isolation from this file's
-# stub.
-import flow_doctor_telegram as _real_flow_doctor_telegram  # noqa: E402
-
-_fdt_stub = types.ModuleType("flow_doctor_telegram")
-_fdt_stub.notify_via_flow_doctor = lambda *a, **k: True  # type: ignore[attr-defined]
-sys.modules["flow_doctor_telegram"] = _fdt_stub
-
 
 # ── Hermetic guard #2: no live SSM read (I7326 / §7.4a) ─────────────────────
 # The owning-item resolver reads the GitHub PAT from SSM on every confirmed
@@ -95,184 +62,6 @@ def _no_live_ssm(service, *args, **kwargs):
 
 
 _boto3.client = _no_live_ssm
-
-
-# ── Hermetic guard regression coverage (config#2208) ────────────────────────
-
-
-def test_notify_via_flow_doctor_is_hermetically_stubbed_by_default():
-    """Regression guard for the 2026-07-11 incident: even a fresh
-    ``importlib.reload(index)`` — with no per-test monkeypatch applied at
-    all — must bind ``index.notify_via_flow_doctor`` to this file's no-op
-    stub, never to the real ``flow_doctor_telegram.notify_via_flow_doctor``
-    (which reaches live Telegram). This is what makes every test in this
-    file safe by construction, not by every author remembering to stub."""
-    import importlib
-    import index
-
-    importlib.reload(index)
-    assert index.notify_via_flow_doctor is _fdt_stub.notify_via_flow_doctor
-    assert index.notify_via_flow_doctor is not _real_flow_doctor_telegram.notify_via_flow_doctor
-
-
-def test_real_notify_via_flow_doctor_refuses_test_namespace_owner_repo(monkeypatch):
-    """Deterministic belt (config#2208 optional backstop): the REAL
-    ``notify_via_flow_doctor`` — exercised directly here via the reference
-    saved before this file's module stub replaced ``sys.modules
-    ["flow_doctor_telegram"]`` — refuses to dispatch when ``context
-    ["owner_repo"]`` is a test-fixture namespace, before it ever reaches
-    flow-doctor init or the ``send_message`` fallback. Covers both fixture
-    owner_repo values seen in the 2026-07-11 incident."""
-    get_fd_mock = mock.Mock(side_effect=AssertionError("must not init flow-doctor"))
-    send_message_mock = mock.Mock(side_effect=AssertionError("must not fall back to send_message"))
-    monkeypatch.setattr(_real_flow_doctor_telegram, "get_flow_doctor", get_fd_mock)
-    monkeypatch.setattr(_real_flow_doctor_telegram, "send_message", send_message_mock)
-
-    for owner_repo in ("ae-test", "alpha-engine-test"):
-        result = _real_flow_doctor_telegram.notify_via_flow_doctor(
-            "artifact_id=probe_bad_template owner_repo=%s state=probe_failed" % owner_repo,
-            silent=False,
-            severity="critical",
-            dedup_key="freshness_probe_bad_template_2026-W28",
-            flow_name="freshness-monitor",
-            topics=(),
-            db_basename="flow_doctor_freshness_monitor",
-            context={"artifact_id": "probe_bad_template", "owner_repo": owner_repo},
-        )
-        assert result is False
-
-    get_fd_mock.assert_not_called()
-    send_message_mock.assert_not_called()
-
-
-def test_real_notify_via_flow_doctor_does_not_refuse_real_owner_repo(monkeypatch):
-    """The backstop is scoped to the known test namespaces — a real
-    owner_repo must still reach flow-doctor init, not be silently
-    swallowed."""
-    get_fd_mock = mock.Mock(return_value=None)
-    send_message_mock = mock.Mock(return_value=True)
-    monkeypatch.setattr(_real_flow_doctor_telegram, "get_flow_doctor", get_fd_mock)
-    monkeypatch.setattr(_real_flow_doctor_telegram, "send_message", send_message_mock)
-
-    result = _real_flow_doctor_telegram.notify_via_flow_doctor(
-        "artifact_id=pit_parity owner_repo=alpha-engine-data state=missing",
-        silent=False,
-        severity="critical",
-        dedup_key="freshness_pit_parity_2026-W28",
-        flow_name="freshness-monitor",
-        topics=(),
-        db_basename="flow_doctor_freshness_monitor",
-        context={"artifact_id": "pit_parity", "owner_repo": "alpha-engine-data"},
-    )
-    assert result is True
-    get_fd_mock.assert_called_once()
-
-
-# ── source= propagation (config-I3513) ──────────────────────────────────────
-#
-# ``notify_via_flow_doctor`` has no way to pass ``source`` down to
-# ``krepis.telegram.send_message`` (which has no such parameter — it always
-# calls ``krepis.fleet_events.emit_alert_event`` with no explicit source, so
-# attribution resolves via ``_resolve_source``: explicit arg (never supplied
-# on this path) > ``KREPIS_EVENT_SOURCE`` env > Lambda runtime identity). The
-# fix sets ``KREPIS_EVENT_SOURCE`` for the duration of the call — these tests
-# exercise the REAL module directly (mirroring the two tests above), never
-# the file's hermetic stub.
-
-
-def test_notify_via_flow_doctor_sets_krepis_event_source_env_during_call(monkeypatch):
-    """An explicit ``source=`` must be visible as ``KREPIS_EVENT_SOURCE`` in
-    the environment at the moment the Telegram send actually fires — this is
-    the only lever available to attribute the resulting bus event correctly,
-    since ``krepis.telegram.send_message`` has no ``source`` parameter."""
-    monkeypatch.delenv("KREPIS_EVENT_SOURCE", raising=False)
-    seen_source = {}
-
-    def _fake_send_message(text, *, disable_notification=False):
-        seen_source["value"] = os.environ.get("KREPIS_EVENT_SOURCE")
-        return True
-
-    monkeypatch.setattr(_real_flow_doctor_telegram, "get_flow_doctor", mock.Mock(return_value=None))
-    monkeypatch.setattr(_real_flow_doctor_telegram, "send_message", _fake_send_message)
-
-    result = _real_flow_doctor_telegram.notify_via_flow_doctor(
-        "text", silent=False, severity="error", dedup_key="k",
-        flow_name="freshness-monitor", topics=(), db_basename="db",
-        source="freshness-monitor",
-    )
-    assert result is True
-    assert seen_source["value"] == "freshness-monitor"
-    # Restored to unset after the call — a warm Lambda container must never
-    # leak one invocation's source into the next.
-    assert os.environ.get("KREPIS_EVENT_SOURCE") is None
-
-
-def test_notify_via_flow_doctor_no_source_leaves_krepis_event_source_untouched(monkeypatch):
-    """Omitting ``source`` (the pre-fix default) must not touch
-    ``KREPIS_EVENT_SOURCE`` at all — preserves whatever env-level
-    attribution (or lack thereof) was already in effect, matching the
-    documented backward-compat contract."""
-    monkeypatch.delenv("KREPIS_EVENT_SOURCE", raising=False)
-    seen_source = {}
-
-    def _fake_send_message(text, *, disable_notification=False):
-        seen_source["value"] = os.environ.get("KREPIS_EVENT_SOURCE")
-        return True
-
-    monkeypatch.setattr(_real_flow_doctor_telegram, "get_flow_doctor", mock.Mock(return_value=None))
-    monkeypatch.setattr(_real_flow_doctor_telegram, "send_message", _fake_send_message)
-
-    result = _real_flow_doctor_telegram.notify_via_flow_doctor(
-        "text", silent=False, severity="error", dedup_key="k",
-        flow_name="freshness-monitor", topics=(), db_basename="db",
-    )
-    assert result is True
-    assert seen_source["value"] is None
-    assert "KREPIS_EVENT_SOURCE" not in os.environ
-
-
-def test_notify_via_flow_doctor_restores_prior_krepis_event_source(monkeypatch):
-    """A caller invoked inside a warm container that already has
-    ``KREPIS_EVENT_SOURCE`` set (e.g. by an outer chokepoint) must get that
-    prior value back afterward, not have it wiped or left as this call's
-    override."""
-    monkeypatch.setenv("KREPIS_EVENT_SOURCE", "some-outer-source")
-
-    monkeypatch.setattr(_real_flow_doctor_telegram, "get_flow_doctor", mock.Mock(return_value=None))
-    monkeypatch.setattr(_real_flow_doctor_telegram, "send_message", mock.Mock(return_value=True))
-
-    _real_flow_doctor_telegram.notify_via_flow_doctor(
-        "text", silent=False, severity="error", dedup_key="k",
-        flow_name="freshness-monitor", topics=(), db_basename="db",
-        source="inner-source",
-    )
-    assert os.environ.get("KREPIS_EVENT_SOURCE") == "some-outer-source"
-
-
-def test_notify_via_flow_doctor_sets_source_across_primary_flow_doctor_path(monkeypatch):
-    """The override must also cover the primary ``fd.notify_event`` path
-    (not just the ``fd is None`` fallback to ``send_message``) — that path
-    is what a real, configured flow-doctor instance takes in production."""
-    monkeypatch.delenv("KREPIS_EVENT_SOURCE", raising=False)
-    seen_source = {}
-
-    fake_fd = mock.Mock()
-
-    def _fake_notify_event(subject, *, body, severity, context, dedup_key):
-        seen_source["value"] = os.environ.get("KREPIS_EVENT_SOURCE")
-        return "report-id-123"
-
-    fake_fd.notify_event.side_effect = _fake_notify_event
-    monkeypatch.setattr(_real_flow_doctor_telegram, "get_flow_doctor", mock.Mock(return_value=fake_fd))
-
-    result = _real_flow_doctor_telegram.notify_via_flow_doctor(
-        "text", silent=False, severity="error", dedup_key="k",
-        flow_name="freshness-monitor", topics=(), db_basename="db",
-        source="freshness-monitor",
-    )
-    assert result is True
-    assert seen_source["value"] == "freshness-monitor"
-    assert os.environ.get("KREPIS_EVENT_SOURCE") is None
 
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
@@ -627,15 +416,12 @@ def test_handler_alerts_enabled_fires_with_dedup_key(
     monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
 
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
 
     result = index.handler({}, None)
 
     assert result["alerts_enabled"] is True
     assert publish_mock.called
-    assert notify_mock.called
 
     # config-I7713 — a sweep emits exactly ONE page, whose dedup key identifies
     # the condition SET. The per-artifact key this used to assert
@@ -693,16 +479,13 @@ artifacts:
     monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
 
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
 
     result = index.handler({}, None)
 
     assert result["alerts_enabled"] is True
     assert result["counts"].get("stale", 0) >= 1
     publish_mock.assert_not_called()
-    notify_mock.assert_not_called()
 
     check_body = next(
         body for (_, k, body) in fake_s3._put_calls
@@ -752,9 +535,7 @@ def test_handler_probe_failed_routes_to_critical(
     monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
 
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
 
     index.handler({}, None)
 
@@ -931,15 +712,12 @@ def test_maybe_alert_fires_missing_past_sla(monkeypatch, fixed_now):
         canonical_key="k/2026-05-30", reason="absent",
     )
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
     assert _page(index, spec, result, fixed_now) is True
     publish_mock.assert_called_once()
     call = publish_mock.call_args
     assert "artifact_id=x" in call.args[0]
     assert call.kwargs["severity"] == "critical"  # spec severity, not bumped
-    assert call.kwargs["telegram"] is False
     # config-I7713: the key now identifies the CONDITION SET, not one artifact —
     # that is what lets an unchanged situation stay quiet while a new artifact
     # joining it re-pages. A per-artifact key could not express either.
@@ -948,87 +726,6 @@ def test_maybe_alert_fires_missing_past_sla(monkeypatch, fixed_now):
     assert call.kwargs["dedup_key"].startswith("freshness_digest_")
     assert "2026-05-30" not in call.kwargs["dedup_key"]
     assert "driver=missing_no_instance" in call.args[0]
-    notify_mock.assert_called_once()
-    assert notify_mock.call_args.kwargs["dedup_key"] == call.kwargs["dedup_key"]
-
-
-def test_maybe_alert_telegram_suppressed_when_publish_dedup_skipped(monkeypatch, fixed_now):
-    """config-I6796: when ``publish()`` reports ``dedup_skipped=True`` (an
-    earlier probe already paged this same cadence window), the Telegram path
-    must NOT fire a second time — even though the SLA violation is still
-    active and would otherwise satisfy every severity/state gate above.
-    Before this fix, ``notify_via_flow_doctor`` was called unconditionally
-    regardless of the SNS channel's own dedup verdict, so a daily-cadence
-    artifact re-probed by the 30-min intraday cron re-paged Telegram on every
-    tick because flow-doctor's DynamoDB cooldown (1 minute,
-    flow_doctor_telegram.build_flow_doctor_config) is decoupled from the
-    artifact's registered cadence. ``_maybe_alert`` still returns True — the
-    event was genuinely alerting, just not re-delivered to Telegram."""
-    monkeypatch.setenv("FRESHNESS_MONITOR_ENABLED", "true")
-    import importlib
-    import index
-    importlib.reload(index)
-
-    from nousergon_lib.artifact_freshness import ArtifactSpec, CheckResult
-
-    spec = ArtifactSpec(
-        artifact_id="x", s3_bucket="b", s3_key_template="k/{date}",
-        cadence="saturday_sf", sla_minutes_after_cron=60,
-        severity="critical", owner_repo="ae-test", created_at=date(2025, 1, 1),
-    )
-    result = CheckResult(
-        state="missing", sla_violated_by_minutes=120,
-        canonical_key="k/2026-05-30", reason="absent",
-    )
-    publish_mock = mock.Mock(
-        return_value=mock.Mock(dedup_skipped=True, dedup_reason="within window")
-    )
-    notify_mock = mock.Mock(return_value=True)
-    monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
-    assert _page(index, spec, result, fixed_now) is True
-    publish_mock.assert_called_once()
-    notify_mock.assert_not_called()
-
-
-def test_maybe_alert_telegram_path_carries_freshness_monitor_source(monkeypatch, fixed_now):
-    """Regression guard for config-I3513: the Telegram path's
-    ``notify_via_flow_doctor`` call must carry ``source="freshness-monitor"``,
-    matching the SNS/bus ``publish(source=...)`` call exactly. Before the
-    fix, the Telegram path passed no ``source`` at all, so attribution
-    silently fell back to the Lambda's runtime ``AWS_LAMBDA_FUNCTION_NAME``
-    identity (``alpha-engine-freshness-monitor``) — a string matching NO row
-    in ``playbooks.yaml``'s ``alert_classes`` (confirmed live: 7 of 10
-    intake events unclassified)."""
-    monkeypatch.setenv("FRESHNESS_MONITOR_ENABLED", "true")
-    import importlib
-    import index
-    importlib.reload(index)
-
-    from nousergon_lib.artifact_freshness import ArtifactSpec, CheckResult
-
-    spec = ArtifactSpec(
-        artifact_id="x", s3_bucket="b", s3_key_template="k/{date}",
-        cadence="saturday_sf", sla_minutes_after_cron=60,
-        severity="critical", owner_repo="ae-test", created_at=date(2025, 1, 1),
-    )
-    result = CheckResult(
-        state="missing", sla_violated_by_minutes=120,
-        canonical_key="k/2026-05-30", reason="absent",
-    )
-    publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
-    monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
-    assert _page(index, spec, result, fixed_now) is True
-
-    publish_mock.assert_called_once()
-    assert publish_mock.call_args.kwargs["source"] == "freshness-monitor"
-    notify_mock.assert_called_once()
-    assert notify_mock.call_args.kwargs["source"] == "freshness-monitor"
-    # Both paths alert on the SAME event — the two sources must match
-    # exactly, or Overseer alert-drain sees them as different classes.
-    assert publish_mock.call_args.kwargs["source"] == notify_mock.call_args.kwargs["source"]
 
 
 def test_maybe_alert_warning_missing_console_only(monkeypatch, fixed_now):
@@ -1054,12 +751,9 @@ def test_maybe_alert_warning_missing_console_only(monkeypatch, fixed_now):
         canonical_key="k/2026-05-30", reason="absent",
     )
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
     assert _page(index, spec, result, fixed_now) is False
     publish_mock.assert_not_called()
-    notify_mock.assert_not_called()
 
 
 def test_maybe_alert_probe_failed_uses_critical_severity(monkeypatch, fixed_now):
@@ -1078,15 +772,10 @@ def test_maybe_alert_probe_failed_uses_critical_severity(monkeypatch, fixed_now)
     )
     result = CheckResult(state="probe_failed", reason="403")
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
     assert _page(index, spec, result, fixed_now) is True
     publish_mock.assert_called_once()
     assert publish_mock.call_args.kwargs["severity"] == "critical"
-    assert publish_mock.call_args.kwargs["telegram"] is False
-    notify_mock.assert_called_once()
-    assert notify_mock.call_args.kwargs["severity"] == "critical"
 
 
 # ── Historical-mode tests ────────────────────────────────────────────────────
@@ -1987,9 +1676,7 @@ def test_recovery_mode_dispatch_suppresses_page(monkeypatch, fake_s3, fixed_now)
     factory, sf, lam = _make_clients(fake_s3)
     monkeypatch.setattr(index, "boto3", mock.Mock(client=factory))
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
 
     result = index.handler({}, None)
 
@@ -2147,9 +1834,7 @@ def test_maybe_alert_warning_escalates_after_threshold(monkeypatch, fixed_now):
     import index
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
     spec, result = _warning_spec_and_missing_result(index)
     assert _page(index, 
         spec, result, fixed_now,
@@ -2646,7 +2331,6 @@ def _run_drain_handler(monkeypatch, fake_s3, fixed_now, *, drain_enabled,
     factory, sf, lam = _make_clients(fake_s3)
     monkeypatch.setattr(index, "boto3", mock.Mock(client=factory))
     monkeypatch.setattr(index, "publish", mock.Mock(return_value=mock.Mock(dedup_skipped=False)))
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     result = index.handler({}, None)
     return result, sf, lam, index
 
@@ -2774,7 +2458,6 @@ def test_drain_dispatch_failure_does_not_sink_pass(
     factory, _sf, _lam = _make_clients(fake_s3, lambda_mock=lam)
     monkeypatch.setattr(index, "boto3", mock.Mock(client=factory))
     monkeypatch.setattr(index, "publish", mock.Mock(return_value=mock.Mock(dedup_skipped=False)))
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
 
     result = index.handler({}, None)  # must not raise
 
@@ -3024,7 +2707,6 @@ def test_maybe_alert_suppressed_when_producer_disabled(monkeypatch, fixed_now):
     result = CheckResult(state="missing", sla_violated_by_minutes=999)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock())
 
     suppression = {
         "trigger": "events:r", "reason": "EventBridge rule r is DISABLED",
@@ -3385,7 +3067,6 @@ def test_page_names_the_already_open_owning_item(monkeypatch, fixed_now):
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _critical_spec_and_missing_result(index)
 
     assert _page(index, spec, result, fixed_now,
@@ -3407,7 +3088,6 @@ def test_page_lists_the_other_items_describing_the_same_condition(
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _critical_spec_and_missing_result(index)
     members = [{"number": n} for n in (6155, 6345, 6747)]
 
@@ -3431,7 +3111,6 @@ def test_degraded_owning_item_search_still_pages_and_says_so(
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _critical_spec_and_missing_result(index)
 
     assert _page(index, 
@@ -3452,7 +3131,6 @@ def test_no_open_item_says_none_not_unknown(monkeypatch, fixed_now):
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _critical_spec_and_missing_result(index)
     empty = {"resolved": True, "degraded": False, "degraded_reason": None,
              "owning_item": None, "members": [], "n_candidates": 0}
@@ -3476,7 +3154,6 @@ def test_owning_item_age_drives_escalation_not_the_miss_count(
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _warning_spec_and_missing_result(index)
 
     assert _page(index, 
@@ -3530,7 +3207,6 @@ def test_miss_count_ladder_still_governs_an_undiagnosed_condition(
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _warning_spec_and_missing_result(index)
     empty = {"resolved": True, "degraded": False, "degraded_reason": None,
              "owning_item": None, "members": [], "n_candidates": 0}
@@ -4020,7 +3696,6 @@ def test_owning_item_resolution_never_widens_a_grace_window(monkeypatch, fixed_n
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _critical_spec_and_missing_result(index)
     assert _page(index, spec, result, fixed_now, owning=_owning()) is True
     assert _page(index, 
@@ -4478,16 +4153,13 @@ def test_seventeen_artifacts_one_cause_produce_exactly_one_page(monkeypatch, fix
     import index
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
 
     specs = [_weekly_spec(index, f"backtest_{i}") for i in range(17)]
     covered = index._publish_digest(_decide_all(index, specs, fixed_now), fixed_now)
 
     assert covered == 17
     publish_mock.assert_called_once()
-    notify_mock.assert_called_once()
     body = publish_mock.call_args.args[0]
     # Nothing is dropped: every artifact still appears, with its own reason.
     for spec in specs:
@@ -4504,7 +4176,6 @@ def test_distinct_causes_are_separate_blocks_in_the_same_page(monkeypatch, fixed
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
 
     specs = [
         _weekly_spec(index, "weekly_a"),
@@ -4530,7 +4201,6 @@ def test_one_critical_row_makes_the_whole_digest_critical(monkeypatch, fixed_now
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
 
     decisions = [
         index._alert_decision(_weekly_spec(index, "crit"), _missing(index, "k"), fixed_now),
@@ -4553,13 +4223,10 @@ def test_nothing_alerting_sends_nothing(monkeypatch, fixed_now):
     import index
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
-    notify_mock = mock.Mock(return_value=True)
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
 
     assert index._publish_digest([], fixed_now) == 0
     publish_mock.assert_not_called()
-    notify_mock.assert_not_called()
 
 
 def test_dedup_key_tracks_the_condition_set_not_the_clock(monkeypatch, fixed_now):
@@ -4844,7 +4511,6 @@ def test_handler_dedup_key_identical_across_two_sweeps_same_incident(
     # ── Sweep 1 ──
     publish1 = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish1)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     _patch_now(monkeypatch, fixed_now)
     index.handler({}, None)
     assert publish1.called
@@ -4872,24 +4538,6 @@ def test_handler_dedup_key_identical_across_two_sweeps_same_incident(
         f"dedup key changed across an unbroken episode ({key1!r} -> "
         f"{key2!r}) — the run-keyed-not-episode-keyed regression"
     )
-
-
-def test_publish_dedup_skip_does_not_double_send_telegram(monkeypatch, fixed_now):
-    """config-I6796's invariant, preserved through the rollup: publish()'s dedup
-    verdict is the single source of truth for BOTH channels."""
-    monkeypatch.setenv("FRESHNESS_MONITOR_ENABLED", "true")
-    import importlib
-    import index
-    importlib.reload(index)
-    notify_mock = mock.Mock(return_value=True)
-    monkeypatch.setattr(index, "publish", mock.Mock(
-        return_value=mock.Mock(dedup_skipped=True, dedup_reason="already-sent")))
-    monkeypatch.setattr(index, "notify_via_flow_doctor", notify_mock)
-
-    covered = index._publish_digest(
-        _decide_all(index, [_weekly_spec(index, "a")], fixed_now), fixed_now)
-    assert covered == 1  # still counted as covered — it IS on the operator page
-    notify_mock.assert_not_called()
 
 
 def test_group_key_falls_back_through_trigger_to_owner_repo(monkeypatch):
@@ -4925,7 +4573,6 @@ def test_digest_publish_failure_does_not_sink_the_sweep(monkeypatch, fixed_now):
     import index
     importlib.reload(index)
     monkeypatch.setattr(index, "publish", mock.Mock(side_effect=RuntimeError("sns down")))
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
 
     with pytest.raises(RuntimeError):
         index._publish_digest(
@@ -4952,7 +4599,6 @@ def test_handler_still_writes_check_results_when_the_digest_cannot_be_sent(
     _patch_now(monkeypatch, fixed_now)
     monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
     monkeypatch.setattr(index, "publish", mock.Mock(side_effect=RuntimeError("sns down")))
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
 
     result = index.handler({}, None)
 
@@ -5082,7 +4728,6 @@ def test_a_never_written_only_sweep_publishes_nothing(monkeypatch, fixed_now):
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
 
     covered = index._publish_digest([], fixed_now, {"rag_corpus_scope_state": True})
     publish_mock.assert_not_called()
@@ -5101,7 +4746,6 @@ def test_never_written_rows_are_reported_in_a_real_digest_not_silenced(monkeypat
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
 
     decisions = _decide_all(index, [_weekly_spec(index, "weekly_a")], fixed_now)
     covered = index._publish_digest(
@@ -5130,7 +4774,6 @@ def test_a_clean_sweep_with_nothing_unproduced_still_sends_nothing(monkeypatch, 
     importlib.reload(index)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     assert index._publish_digest([], fixed_now, {"a": False, "b": None}) == 0
     publish_mock.assert_not_called()
 
@@ -5311,7 +4954,6 @@ def test_a_suppressed_row_does_not_spend_a_github_query(
     _patch_now(monkeypatch, fixed_now)
     monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
     monkeypatch.setattr(index, "publish", mock.Mock(return_value=mock.Mock(dedup_skipped=False)))
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spent = _lookup_calls(index, monkeypatch)
 
     # Every not-fresh row reports as producer-suppressed.
@@ -5353,7 +4995,6 @@ def test_an_unsuppressed_paging_row_still_gets_its_lookup(
     _patch_now(monkeypatch, fixed_now)
     monkeypatch.setattr(index, "boto3", mock.Mock(client=lambda *a, **kw: fake_s3))
     monkeypatch.setattr(index, "publish", mock.Mock(return_value=mock.Mock(dedup_skipped=False)))
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spent = _lookup_calls(index, monkeypatch)
     index.handler({}, None)
     assert "probe_missing" in spent
@@ -5551,7 +5192,6 @@ def test_owning_item_age_does_not_promote_a_declared_off_row(
     index = _fresh_index(monkeypatch)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _warning_spec_and_missing_result(index)
 
     declared = index.resolve_declared_off(
@@ -5573,7 +5213,6 @@ def test_the_same_row_pages_when_its_declaration_is_not_suppressing(
     index = _fresh_index(monkeypatch)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _warning_spec_and_missing_result(index)
 
     declared = index.resolve_declared_off(
@@ -5593,7 +5232,6 @@ def test_the_miss_count_ladder_also_cannot_escalate_a_declared_off_row(
     index = _fresh_index(monkeypatch)
     publish_mock = mock.Mock(return_value=mock.Mock(dedup_skipped=False))
     monkeypatch.setattr(index, "publish", publish_mock)
-    monkeypatch.setattr(index, "notify_via_flow_doctor", mock.Mock(return_value=True))
     spec, result = _warning_spec_and_missing_result(index)
     declared = index.resolve_declared_off(
         {spec.artifact_id: dict(_DO_BLOCK)},
@@ -5794,6 +5432,7 @@ def test_an_unsupported_substrate_degrades_loudly_exactly_once(
     once per pass, not once per spec across 185 specs."""
     index = _reloaded_index(monkeypatch, fake_s3, yaml_registry_body, fixed_now)
     monkeypatch.setattr(index, "_CHECK_FRESHNESS_ACCEPTS_LIST_CACHE", False)
+    logging.getLogger().addHandler(caplog.handler)  # the reload's setup_logging cleared it
 
     with caplog.at_level("WARNING"):
         result = index.handler({}, None)
@@ -5819,6 +5458,7 @@ def test_the_complete_line_publishes_the_phase_breakdown(
     so the next regression is readable from the log alone, and they sum to the
     total by construction."""
     index = _reloaded_index(monkeypatch, fake_s3, yaml_registry_body, fixed_now)
+    logging.getLogger().addHandler(caplog.handler)  # the reload's setup_logging cleared it
 
     with caplog.at_level("INFO"):
         result = index.handler({}, None)

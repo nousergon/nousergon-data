@@ -19,45 +19,20 @@ from unittest.mock import MagicMock, patch
 import pytest
 import nousergon_lib.pipeline_status as _pipeline_status_mod
 
-# Stub `nousergon_lib.telegram` + `nousergon_lib.flow_doctor_fleet` before
-# importing the handler so test environments without the lib installed (CI
-# runners pre-pip-install) still pass — the handler depends on both import
-# paths from the lib (config#1759: the flow_doctor_fleet stub was missing
-# here, which this hermetic pattern requires when a real `nousergon_lib` is
-# also on the path — `setdefault` only protects against a missing package,
-# not a package that lacks this submodule attribute; matches the sibling
-# pipeline-watchdog/test_handler.py stub).
+# Stub `nousergon_lib.telegram` before importing the handler so test
+# environments without the lib installed still pass.
 _lib_pkg = types.ModuleType("nousergon_lib")
 _telegram_mod = types.ModuleType("nousergon_lib.telegram")
 _telegram_mod.send_message = MagicMock(return_value=True)
 _lib_pkg.telegram = _telegram_mod
-_fleet_mod = types.ModuleType("nousergon_lib.flow_doctor_fleet")
-
-
-class _FleetTelegramTopic:
-    CRITICAL = "CRITICAL"
-    PIPELINE = "PIPELINE"
-    OPS_HEALTH = "OPS_HEALTH"
-
-
-_fleet_mod.FleetTelegramTopic = _FleetTelegramTopic
-_fleet_mod.PIPELINE_OBSERVER_TELEGRAM_TOPICS = (
-    _FleetTelegramTopic.CRITICAL,
-    _FleetTelegramTopic.PIPELINE,
-    _FleetTelegramTopic.OPS_HEALTH,
-)
-_lib_pkg.flow_doctor_fleet = _fleet_mod
 _lib_pkg.pipeline_status = _pipeline_status_mod
 sys.modules["nousergon_lib"] = _lib_pkg
 sys.modules["nousergon_lib.telegram"] = _telegram_mod
-sys.modules["nousergon_lib.flow_doctor_fleet"] = _fleet_mod
 sys.modules["nousergon_lib.pipeline_status"] = _pipeline_status_mod
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import index  # noqa: E402
-import flow_doctor_telegram  # noqa: E402
-from flow_doctor_telegram import reset_flow_doctor_cache  # noqa: E402
 
 
 SATURDAY_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline"
@@ -133,11 +108,8 @@ def _eod_client_stubs(
 
 @pytest.fixture(autouse=True)
 def reset_send_message(monkeypatch):
-    monkeypatch.setenv("FLOW_DOCTOR_ENABLED", "0")
     _telegram_mod.send_message.reset_mock()
     _telegram_mod.send_message.return_value = True
-    monkeypatch.setattr(flow_doctor_telegram, "send_message", _telegram_mod.send_message)
-    reset_flow_doctor_cache()
 
     sf = _fake_sf_client()
     s3 = MagicMock()

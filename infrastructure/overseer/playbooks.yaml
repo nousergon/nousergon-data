@@ -1759,6 +1759,25 @@ alert_classes:
     tier: notify-silent
     chat: pipelines
 
+  - class: data_collection_error_lines
+    # ERROR lines and uncaught exceptions of the data-collection box scripts
+    # (weekly_collector.py as data-collection/log/data-collector and
+    # .../data-collector-shadow, rag/preflight.py as .../rag-preflight), sent
+    # by krepis setup_logging(alert_source=...). They replaced flow-doctor,
+    # which pushed only a critical to the chat and mailed every error: a
+    # critical pages, an error is recorded for the nightly sweep.
+    source: "data-collection/log/*"
+    severities: [dynamic]
+    intake: bus
+    response: drain-queue
+    tier: dynamic
+    chat: critical-only
+    operator_reason: >-
+      An ERROR line or a crash in a collection script has no automated fix:
+      the cause is a dead data source, a code defect or a box fault, each of
+      which needs a person to read the line and its run. The text names the
+      script, the logger line and the exception.
+
   - class: weekly_cost_coverage_gap
     # alpha-engine-config-I11298, Brian ruling 2026-09-21 ("proceed with rec
     # b"): a cost fan-in coverage gap no longer FAILS the weekly run, so this
@@ -2539,12 +2558,10 @@ alert_classes:
   - class: sf_completion_telegram
     source: "flow-doctor:sf-telegram-notifier"
     severities: [dynamic]
-    # intake: bus, not none (alpha-engine-config-I9409, comment 1). Every send
-    # goes through flow_doctor_telegram.notify_via_flow_doctor(source=...),
-    # which scopes KREPIS_EVENT_SOURCE; krepis.telegram.send_message's
-    # auto-emit hook then puts one event per notice on the Overseer bus under
-    # this source. drain-2026-08-30T1202Z ingested them, so `none` was a
-    # false declaration. The row stays in this section for history only.
+    # intake: bus (alpha-engine-config-I9409, comment 1). The notifier sends
+    # through krepis.alerts.publish (and records per-run reports with
+    # emit_alert_event) under this source. The source keeps its old
+    # `flow-doctor:` spelling because krepis's no-action chat exemption names it.
     intake: bus
     response: operator
     # DECLARED: lifecycle notice under Brian's 2026-08-03 ruling (buzz only for
@@ -2556,8 +2573,8 @@ alert_classes:
       Informational SF-completion notices (T0 class by definition — failures
       route via sf-watch, not this notifier).
   - class: expense_collector_telegram
-    source: "flow-doctor:expense-collector"
-    severities: [warning]
+    source: "expense-collector"
+    severities: [warning, critical, error]
     intake: none
     response: operator
     # DECLARED: I6751's matrix names 'expense/spend notices (weekly digest)' as
@@ -2566,10 +2583,25 @@ alert_classes:
     tier: tracked-only
     chat: none
     operator_reason: Budget-usage notice; page-only by design (no automated response exists or is wanted for spend review).
+  - class: expense_collector_balance_depletion
+    source: "expense-collector/balance-depletion"
+    severities: [critical]
+    intake: none
+    response: operator
+    # DECLARED: a prepaid provider balance runs out within BALANCE_ALERT_DAYS
+    # (or already has). Unlike the spend notices above, this is every routed
+    # lane down at once, and the lanes cannot report it themselves. Pages:
+    # kept in chat when flow-doctor retired, 2026-12-25.
+    tier: page
+    chat: critical
+    operator_reason: >-
+      Prepaid balance running out; the only fix is a person topping up the
+      provider account, which no automated path can do. The page names the
+      provider and its days to zero.
 
-  # ── Telegram-only notify_via_flow_doctor emitters (config-I3513 audit, alpha-engine-config-I3683) ──
-  # These 5 sources all route through notify_via_flow_doctor → Telegram only (no
-  # SQS intake bus event). Added during the I3513 source-propagation audit when
+  # ── Telegram-only emitters (config-I3513 audit, alpha-engine-config-I3683) ──
+  # These sources first routed through flow-doctor → Telegram only (no
+  # SQS intake bus event); the nousergon-data ones now use krepis.alerts.publish. Added during the I3513 source-propagation audit when
   # every caller gained an explicit source= parameter but no alert_classes row
   # existed for them. All DRAIN-BLIND by design: these are operational Telegram
   # pages/notices, not drain-queue incidents.
@@ -2585,6 +2617,19 @@ alert_classes:
       Watch-plane wiring/liveness probe findings (Telegram-only by design;
       the probe IS the watch-plane's own health-check — routing its findings
       through the watch-plane's alert-drain would create a circular dependency).
+  - class: alert_drain_liveness_probe_telegram
+    source: "alert-drain-liveness-probe"
+    severities: [error, info]
+    intake: bus
+    response: operator
+    # Same shape as sf_watch_liveness_probe_telegram below: the alert-drain
+    # box's mid-run reclaim escalation (error) and bounded-relaunch note (info),
+    # plus the Lambda's own ERROR lines.
+    tier: tracked-only
+    chat: none
+    operator_reason: >-
+      Mid-run spot-reclaim escalation + bounded-relaunch note for the
+      alert-drain box; the reclaim action IS the repair.
   - class: sf_watch_liveness_probe_telegram
     source: "sf-watch-liveness-probe"
     severities: [error, info]
@@ -2612,17 +2657,20 @@ alert_classes:
       already routed through its own playbook (sf-watch).
   - class: arctic_migration_telegram
     source: "arctic-migration"
-    severities: [critical, warning, info]
+    severities: [dynamic]
     intake: none
     response: operator
-    # derived: response=operator (no automated path exists, §7.4)
-    tier: tracked-only
-    chat: none
+    # DECLARED dynamic: `critical` = a failed migration or a mutex probe that
+    # could not run, and pages; `warning` (mutex held) and `info` (noop/success) are
+    # tracked. Resolved per emission. Kept in chat when flow-doctor retired,
+    # 2026-12-25.
+    tier: dynamic
+    chat: critical-only
     operator_reason: >-
       EC2/GHA migration-runner outcome notices (info=noop/success,
-      warning=refused-probe, critical=failure). Telegram-only by design: this
-      is an EC2 script, not a Lambda; it has no bus-accessible IAM role and its
-      notifications are operational pages, not drain-queue incidents.
+      warning=refused-probe, critical=failure). No drain-queue path: this is
+      an EC2 script, not a Lambda, with no bus-accessible IAM role; a failure
+      needs a person to read the run log and rerun.
   - class: fleet_email_digests
     source: "email:eod|backtester|director|research|training digests"
     severities: [info]

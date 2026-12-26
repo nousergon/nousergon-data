@@ -11,4 +11,4 @@ boto3>=1.34.0
 # it already does for SpotCapacityExhausted — bumped to the latest v0.124.5
 # tag to pick that up.
 nousergon-lib @ git+https://github.com/nousergon/nousergon-lib@v0.124.344
-krepis==0.59.172  # krepis.spot_bootstrap renders the canary box (privilege_drop, pre_exec_hook, via_file secrets); same pin as the root requirements.txt (nousergon-lib v0.124.344 floors krepis>=0.59.172)
+krepis==0.59.269  # krepis.spot_bootstrap renders the canary box (privilege_drop, pre_exec_hook, via_file secrets); same pin as the root requirements.txt (nousergon-lib v0.124.344 floors krepis>=0.59.172)

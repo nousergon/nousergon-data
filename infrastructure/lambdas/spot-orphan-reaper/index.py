@@ -412,9 +412,8 @@ def _notify_incomplete_reap(
     """Best-effort Telegram ping — a WATCH_KINDS box reaped without its
     completion marker can mean its agent never finished. Reuses
     ``krepis.telegram.send_message`` directly (via the ``nousergon_lib.
-    telegram`` re-export) rather than the full ``flow_doctor_telegram`` forum-
-    topic wrapper other Lambdas use — this Lambda sends exactly one alert
-    shape per kind, so the dedup/topic-routing machinery is unneeded weight.
+    telegram`` re-export) — this Lambda sends exactly one alert shape per
+    kind, so dedup/topic routing is unneeded weight.
     ``send_message`` itself never raises (see its own docstring), but this is
     still wrapped defensively: the reap already completed by the time this
     runs, so nothing here may ever mask or retry that outcome (recording

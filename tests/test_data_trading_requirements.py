@@ -33,6 +33,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parent.parent
 _TRADING = _REPO / "infrastructure" / "data-trading-requirements.txt"
 _ROOT = _REPO / "requirements.txt"
@@ -192,3 +194,27 @@ def test_closure_walk_sees_the_packages_it_must():
     third = _import_closure(_ENTRY_POINTS)
     for expected in ("boto3", "pandas", "arcticdb", "nousergon_lib", "krepis"):
         assert expected in third, f"import walk lost {expected}"
+
+
+#: krepis 0.59.267 is the first release whose setup_logging() takes
+#: ``alert_source`` (requirements.txt's krepis note). An older krepis raises
+#: TypeError at the call, at import time of the entry point.
+_ALERT_SOURCE_KREPIS = (0, 59, 267)
+
+
+def test_krepis_floor_covers_setup_logging_alert_source():
+    """The trading box gets krepis only through nousergon-lib's floor unless this
+    file floors it. With an older krepis already installed, pip keeps it, and the
+    emergency ``weekly_collector.py --morning-enrich`` dies on
+    ``setup_logging(alert_source=...)`` before it does anything."""
+    callers = [e for e in _ENTRY_POINTS if "alert_source=" in (_REPO / e).read_text()]
+    if not callers:
+        pytest.skip("no trading-box entry point passes alert_source")
+    line = _entries(_TRADING).get("krepis", "")
+    match = re.search(r">=\s*([0-9]+(?:\.[0-9]+)*)", line)
+    floor = tuple(int(part) for part in match.group(1).split(".")) if match else ()
+    assert floor >= _ALERT_SOURCE_KREPIS, (
+        f"{callers} call setup_logging(alert_source=...), which needs krepis>="
+        f"{'.'.join(map(str, _ALERT_SOURCE_KREPIS))}; data-trading-requirements.txt "
+        f"declares {line or 'no krepis floor'}"
+    )

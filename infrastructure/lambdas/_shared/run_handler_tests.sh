@@ -45,7 +45,7 @@
 #                      or `-r "${SCRIPT_DIR}/requirements.txt"`)
 # Optional env:
 #   HANDLER_TEST_PYTHONPATH  extra colon-path appended after the scratch deps dir
-#                            (e.g. the lambdas dir so `import flow_doctor_telegram`
+#                            (e.g. the lambdas dir so `import eod_artifact_verification`
 #                            resolves for tests that don't self-path)
 #   HANDLER_TEST_TARGETS     extra pytest target paths run alongside test_handler.py.
 #                            DEFAULTS to every sibling test_*.py in SCRIPT_DIR.
@@ -155,8 +155,7 @@ run_handler_tests() {
 
   # The lambdas dir is ALWAYS on the path (alpha-engine-config-I7582), not only
   # when a caller remembers to set HANDLER_TEST_PYTHONPATH. It holds the modules
-  # siblings import by bare name — flow_doctor_telegram.py, and now
-  # eod_artifact_verification.py — and it was hand-set in exactly one deploy.sh
+  # siblings import by bare name — eod_artifact_verification.py — and it was hand-set in exactly one deploy.sh
   # and in NO ci.yml step, so a lambda importing a shared sibling passed locally
   # and ModuleNotFound'd in CI. Same shape as the HANDLER_TEST_TARGETS gap this
   # helper already absorbed: a mechanism every caller needs, owned here instead

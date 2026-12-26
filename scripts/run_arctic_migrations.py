@@ -70,17 +70,10 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# infrastructure/lambdas/flow_doctor_telegram.py is the fleet's ONE Telegram
-# sink (config-I2909: raw krepis/nousergon_lib.telegram.send_message imports
-# outside it are burndown-guarded, tests/test_telegram_raw_send_message_
-# burndown_guard.py). Every Lambda gets it copied into its zip by deploy.sh;
-# this on-box script instead imports it directly from its repo-root home
-# (the full repo is cloned here, not a zip), mirroring that same chokepoint
-# rather than hand-rolling a raw HTTP call.
-sys.path.insert(0, str(REPO_ROOT / "infrastructure" / "lambdas"))
 sys.path.insert(0, str(REPO_ROOT))
 
 # Imported AFTER the sys.path inserts above — these are repo-root modules and
@@ -142,7 +135,7 @@ class MigrationRunError(RuntimeError):
 # ── Mutex probe ───────────────────────────────────────────────────────────
 
 
-def _stepfunctions_client(region: str):
+def _stepfunctions_client(region: str) -> Any:  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
     import boto3
 
     return boto3.client("stepfunctions", region_name=region)
@@ -175,7 +168,7 @@ def running_pipeline_executions(
 # ── Migration application ────────────────────────────────────────────────
 
 
-def resolve_current_version(meta_lib) -> int:
+def resolve_current_version(meta_lib: Any) -> int:  # pyright: ignore[reportExplicitAny]  # ArcticDB library handle
     """Mirrors migrations/README.md's documented runner snippet: an absent
     stamp reads as BASELINE_SCHEMA_VERSION, never an error."""
     from store.schema_version import BASELINE_SCHEMA_VERSION, read_schema_version
@@ -184,7 +177,7 @@ def resolve_current_version(meta_lib) -> int:
     return BASELINE_SCHEMA_VERSION if stamp is None else stamp
 
 
-def apply_pending(pending: list[Any], universe_lib, meta_lib) -> list[int]:
+def apply_pending(pending: list[Any], universe_lib: Any, meta_lib: Any) -> list[int]:  # pyright: ignore[reportExplicitAny]  # ArcticDB library handles
     """Apply every migration in ``pending`` STRICTLY IN ORDER: run() then
     verify(), one migration at a time. Returns the list of migration numbers
     successfully applied. Raises MigrationRunError (never continues to the
@@ -249,39 +242,40 @@ def write_completion_marker(
         return False
 
 
+ARCTIC_MIGRATION_ACTION = (
+    "read the migration run log, fix the failing migration, then re-run the "
+    "ArcticDB migration workflow"
+)
+
+
 def notify(
-    *, outcome: str, severity: str, text: str, dedup_key: str, context: dict
+    *, outcome: str, severity: str, text: str, dedup_key: str, context: Mapping[str, object]
 ) -> None:
-    """Route the run's outcome through the fleet's ONE Telegram sink
-    (flow_doctor_telegram.notify_via_flow_doctor — config-I2909), never a raw
-    HTTP/urllib call. Falls back gracefully (inside notify_via_flow_doctor
-    itself) to krepis.telegram.send_message — which never raises — when
-    flow-doctor's DynamoDB dedup store isn't reachable from this box's IAM
-    profile (a known gap the PR body calls out as an operator follow-up, not
-    a blocker: the sink degrades, it does not go silent).
+    """Send the run's outcome through ``krepis.alerts.publish``, the fleet's
+    one alert path (config-I2909), never a raw HTTP/urllib call.
 
     Defensive try/except here too: a notification failure must NEVER abort
     the migration decision logic above — this call happens strictly AFTER
-    the migration outcome is already final."""
+    the migration outcome is already final. ``context`` rides in the log
+    line, since the alert carries only the text."""
+    log.info("notify: outcome=%s severity=%s dedup_key=%s context=%s",
+             outcome, severity, dedup_key, context)
     try:
-        from flow_doctor_telegram import notify_via_flow_doctor
-        from nousergon_lib.flow_doctor_fleet import PIPELINE_OBSERVER_TELEGRAM_TOPICS
+        from krepis import alerts
 
-        notify_via_flow_doctor(
+        _ = alerts.publish(
             text,
-            silent=(severity == "info"),
             severity=severity,
-            dedup_key=dedup_key,
-            flow_name="arctic-migration",
-            topics=PIPELINE_OBSERVER_TELEGRAM_TOPICS,
-            db_basename="arctic_migration",
-            context={**context, "outcome": outcome},
-            # No playbooks.yaml alert_classes row exists yet for this source
-            # (config-I3513 audit finding — this is a script, not a Lambda,
-            # so it has no AWS_LAMBDA_FUNCTION_NAME fallback either; before
-            # this fix its events resolved source=None entirely). Matches
-            # this call's own flow_name; follow-up filed to add a row.
             source="arctic-migration",
+            sns=False,
+            silent=True if severity == "info" else None,
+            # krepis holds a warning/error/critical with no declared operator
+            # action off the chat (tracked-only); these criticals need one.
+            action=None if severity == "info" else ARCTIC_MIGRATION_ACTION,
+            dedup_key=dedup_key,
+            dedup_window_min=1440,
+            chat_cooldown="key",
+            raise_on_total_failure=False,  # the exit code and the issue are the primary alarms
         )
     except Exception as exc:  # noqa: BLE001 — notification must never mask the real outcome
         log.warning("Telegram notify FAILED (non-fatal): %s: %s", type(exc).__name__, exc)
@@ -344,7 +338,7 @@ def run(args: argparse.Namespace, run_ctx: Any = None) -> int:
     from migrations import pending_migrations
     from store.arctic_store import get_schema_meta_lib, get_universe_lib
 
-    def _record(**kwargs) -> None:
+    def _record(**kwargs: object) -> None:
         if run_ctx is not None:
             run_ctx.record_guard(**kwargs)
 
@@ -645,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
     # `code_sha` is the merge sha this box was cloned at rather than a measured
     # `git rev-parse` — the box's checkout IS that sha, and naming it makes the
     # record independent of whether git is callable from this working directory.
-    def _body(run_ctx) -> int:
+    def _body(run_ctx: Any) -> int:  # pyright: ignore[reportExplicitAny]  # run_units context, same as run()
         rc = run(args, run_ctx)
         if rc != 0:
             # The manifest records `failed` with this reason; `recorded_entry`

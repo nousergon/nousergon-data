@@ -435,14 +435,6 @@ def _watchdog_deadline(workload: "str | None", now: "datetime.datetime | None" =
     return (now + datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
 
-# gitleaks pin for the DLP boot gate. It moves in LOCKSTEP with
-# infrastructure/_spot_common.sh::install_gitleaks_dlp (same version, same
-# sha256, same release asset); test_handler.py asserts that equality.
-# alpha-engine-config-I10370 / I10866: krepis.session_dlp shells out to this
-# binary on every LLM call (flow-doctor diagnosis) and fails CLOSED without it.
-# A wheel cannot carry it, so the venv install never provides it.
-GITLEAKS_VERSION = "8.30.1"
-GITLEAKS_SHA256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 SSM_ONLINE_BUDGET_SEC = int(os.environ.get("DATA_SPOT_SSM_ONLINE_BUDGET_SEC", "300"))
 CW_LOG_GROUP = os.environ.get("DATA_SPOT_CW_LOG_GROUP", "/alpha-engine/data-spot")
 
@@ -1347,30 +1339,8 @@ def _bootstrap_spec(
         max_runtime_seconds=_max_runtime_seconds(workload),
         exports={
             "XDG_CACHE_HOME": "/home/ec2-user/.cache",
-            "FLOW_DOCTOR_ENABLED": "1",
             "ALPHA_ENGINE_DEPLOYED": "1",
             "ALPHA_ENGINE_EXPERIMENT_ID": "reference",
-            # Router addressing (alpha-engine-config-I7409). Without
-            # KREPIS_EXEC_CONTEXT this box never declared where it runs, so
-            # krepis.router silently defaulted flow-doctor's diagnosis calls to
-            # 'laptop' and tried the loopback egress proxy that only exists on
-            # the dashboard box — RouterUnresolvable on every attempt (measured
-            # live 2026-08-31, SPY cross-source quarantine diagnosis).
-            # KREPIS_LITELLM_PROXY_URL overrides krepis's loopback default
-            # (127.0.0.1:8980) to the real routed edge — mirrors
-            # eval-judge-spot-dispatcher / thinktank-spot-dispatcher in
-            # crucible-research, which resolve through the SAME edge from the
-            # SAME kind of ephemeral spot box.
-            "KREPIS_EXEC_CONTEXT": os.environ.get("DATA_SPOT_EXEC_CONTEXT", "ec2"),
-            "KREPIS_LITELLM_PROXY_URL": os.environ.get(
-                "DATA_SPOT_ROUTER_URL", "https://router.nousergon.ai:8443"
-            ),
-            "KREPIS_ROUTER_CREDENTIAL_SECRET": os.environ.get(
-                "DATA_SPOT_ROUTER_CREDENTIAL_SECRET", "ROUTER_CONSUMER_DATA"
-            ),
-            # The registry krepis.router resolves groups from: a local copy
-            # of MODEL_REGISTRY_URI, fetched by the tail before the collector.
-            "LLM_MODEL_REGISTRY_PATH": MODEL_REGISTRY_PATH,
             **run_log_exports,
         },
     )
@@ -1383,14 +1353,6 @@ def _bootstrap_spec(
 #: log-resolution row (`data_gate.report`) lists one prefix, not two.
 RUN_LOG_BUCKET = _per_env("DATA_COLLECTION_RUN_LOG_BUCKET", "alpha-engine-research")
 
-#: The LLM model registry the box's krepis.router reads (flow-doctor's
-#: diagnosis resolves its `low` group from it). This is the copy published
-#: daily for the Director and the crucible-v2 boxes, which fetch it the same way.
-MODEL_REGISTRY_URI = os.environ.get(
-    "DATA_SPOT_MODEL_REGISTRY_URI",
-    "s3://alpha-engine-research/director/LLM_MODEL_REGISTRY.yaml",
-)
-MODEL_REGISTRY_PATH = "/opt/llm-routing/LLM_MODEL_REGISTRY.yaml"
 RUN_LOG_PREFIX = os.environ.get("DATA_COLLECTION_RUN_LOG_PREFIX", "data_collection/logs")
 
 #: The env var the box exports and ``run_units.resolve_log_location()`` reads,
@@ -1686,42 +1648,11 @@ python3.12 -m venv .venv || fail "venv create failed"
 source .venv/bin/activate
 pip install --upgrade pip -q || fail "pip upgrade failed"
 pip install -q -r requirements.txt || fail "deps install failed"
-# The model registry for flow-doctor's diagnosis. A failed fetch costs the
-# diagnosis (krepis then names the missing file), never the collection.
-mkdir -p "$(dirname {MODEL_REGISTRY_PATH})"
-aws s3 cp --only-show-errors {MODEL_REGISTRY_URI} {MODEL_REGISTRY_PATH} \\
-  || echo "[data-spot] model registry fetch failed: {MODEL_REGISTRY_URI}; diagnosis will not resolve" >&2
 # The run-time proof that the installed nousergon-lib honours
 # NOUSERGON_CONFIG_ROOT: a lib without it would search the old roots, find
 # nothing on this box, and fail only inside the collector.
 python -c 'from nousergon_lib.config import resolve_experiment_config as r; print("[data-spot] config resolved", r("data","config.yaml",repo_root=".",resolve=True))' \\
   || fail "config does not resolve from NOUSERGON_CONFIG_ROOT"
-# gitleaks + DLP preflight boot gate, for EVERY workload (alpha-engine-config-I10370,
-# I10866). Same pin, same asset, same gate as _spot_common.sh::install_gitleaks_dlp.
-# Without it, flow-doctor's diagnosis fails closed with "gitleaks binary not found
-# on PATH", and the page goes out with no diagnosis. Runs as root, so no sudo.
-if ! command -v gitleaks >/dev/null 2>&1; then
-  curl -fsSL -o /tmp/gitleaks.tar.gz \\
-    "https://github.com/gitleaks/gitleaks/releases/download/v{GITLEAKS_VERSION}/gitleaks_{GITLEAKS_VERSION}_linux_x64.tar.gz" \\
-    || fail "gitleaks download failed"
-  echo "{GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c - || fail "gitleaks sha256 mismatch"
-  tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks || fail "gitleaks extract failed"
-  chmod +x /usr/local/bin/gitleaks || fail "gitleaks chmod failed"
-  rm -f /tmp/gitleaks.tar.gz
-fi
-command -v gitleaks >/dev/null 2>&1 || fail "gitleaks binary unavailable after install (fail-closed)"
-python -m krepis.session_dlp preflight || fail "DLP preflight failed (gitleaks binary/config not ready)"
-# Diagnosis-transport preflight, for EVERY workload (alpha-engine-config-I10880).
-# flow-doctor's `diagnosis.provider: router` wire imports `openai`
-# (flow_doctor/diagnosis/provider.py's RouterProvider) at CALL time, not
-# import time, so a missing package was never caught until the first real
-# diagnosis — measured on this exact box class 2026-09-15 (i-0521ac62ccfa5196a,
-# shadow-weekday, SSM command 426ffbd1): "ModuleNotFoundError: No module
-# named 'openai'", diagnosis filed WITHOUT a diagnosis. requirements.txt now
-# declares it (krepis[openai] pin, installed by the `pip install -r
-# requirements.txt` above); this gate catches future drift the same way the
-# DLP gate above does: fail closed at boot, not at the first LLM call.
-python -c "import openai" || fail "openai package (flow-doctor diagnosis router wire) not installed"
 # alpha-engine-config-I11203: declare the run manifests' compute row (measured
 # from instance metadata — until now every manifest this box wrote said
 # `local`) and the numeric pin D31 computes under (derived from
