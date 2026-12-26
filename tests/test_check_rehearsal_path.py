@@ -61,8 +61,6 @@ def test_empty_body_fails(mod):
 @pytest.mark.parametrize(
     "value",
     [
-        "run_weekly_offcycle.sh",
-        "the Friday shell-run (infrastructure/run_weekly_offcycle.sh)",
         "canary-replay",
         "canary:replay label",
         "Replay canary (.github/workflows/canary-replay.yml)",
@@ -168,7 +166,6 @@ def test_weekly_critical_paths_touched_matches_expected(mod):
         "infrastructure/step_function.json",
         "infrastructure/step_function_offcycle.json",
         "infrastructure/spot_backtest.sh",
-        "infrastructure/run_weekly_offcycle.sh",
         "scripts/weekly_sf_rerun.py",
         "README.md",
         ".github/workflows/canary-replay.yml",
@@ -178,7 +175,6 @@ def test_weekly_critical_paths_touched_matches_expected(mod):
         "infrastructure/step_function.json",
         "infrastructure/step_function_offcycle.json",
         "infrastructure/spot_backtest.sh",
-        "infrastructure/run_weekly_offcycle.sh",
         "scripts/weekly_sf_rerun.py",
     }
 

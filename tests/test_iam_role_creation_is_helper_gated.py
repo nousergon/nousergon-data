@@ -80,7 +80,6 @@ _REGISTER = {
     "infrastructure/lambdas/substrate-health-gate/deploy.sh",
     "infrastructure/lambdas/weekly-freshness-spot-dispatcher/deploy.sh",
     "infrastructure/lambdas/weekly-preflight/deploy.sh",
-    "infrastructure/run_weekly_offcycle.sh",
     "infrastructure/setup_overseer_intake.sh",
 }
 
@@ -247,10 +246,6 @@ _OPERATOR_ONLY_WITH_UNGATED_IAM = {
     "infrastructure/attach_overseer_put_events_policy.sh",
     "infrastructure/codebuild-runners/deploy_codebuild_runner.sh",
     "infrastructure/setup_overseer_intake.sh",
-    # Run on the EC2 box / by an operator. Named in two workflows' PATH FILTERS
-    # only, never executed by one — which is why the assertion below tests for
-    # execution rather than for mention.
-    "infrastructure/run_weekly_offcycle.sh",
 }
 
 
@@ -289,9 +284,8 @@ def _ungated_iam_mutations(rel: str) -> list[tuple[int, str]]:
 def _workflow_executed_scripts() -> set[str]:
     """Tracked shell scripts a workflow actually RUNS.
 
-    `bash <path>` / `./<path>` / `source <path>`, not a mere mention: two
-    workflows name run_weekly_offcycle.sh in their `paths:` filters and neither
-    executes it. A guard that could not tell those apart would either exempt a
+    `bash <path>` / `./<path>` / `source <path>`, not a mere mention: a
+    workflow may name a script in its `paths:` filters without executing it. A guard that could not tell those apart would either exempt a
     script that CI runs or file a finding against one it does not."""
     workflows = sorted((_REPO_ROOT / ".github" / "workflows").glob("*.yml"))
     assert workflows, "no workflows discovered — the path is wrong"

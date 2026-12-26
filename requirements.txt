@@ -158,8 +158,8 @@ arcticdb>=6.28.3,<7
 # `crucible` pins the same pair for the same reason: nousergon-lib[github-app,gates].
 # alpha-engine-config-I13952: bumped 0.124.189 -> 0.124.229 for
 # nousergon_lib.shell_contracts (nousergon-lib-PR562, first released in
-# v0.124.228), the shared heredoc expansion detector that
-# tests/test_shared_heredoc_expansion.py runs over the dispatch launchers.
+# v0.124.228), the shared heredoc expansion detector (its test left with the
+# last dispatch launcher it covered).
 nousergon-lib[arcticdb,flow-doctor,rag,contracts,github-app,gates] @ git+https://github.com/nousergon/nousergon-lib@v0.124.229
 # krepis floor: sf_preflight.py reads the operator pricing override
 # (cost/model_pricing.yaml) via nousergon_lib.cost -> krepis.cost.PriceCard,

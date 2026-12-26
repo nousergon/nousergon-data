@@ -76,9 +76,7 @@ execution input. `scripts/weekly_sf_rerun.py`'s `rerun_input()` passthrough
 execution's emitted input carries the ORIGINAL failed execution's
 `ec2_instance_id` (which this Lambda populated on that original run)
 verbatim — so a recovery rerun reuses the same still-live launcher box
-instead of paying for a second launch. `run_weekly_offcycle.sh`'s `shell`/
-`full` off-cycle triggers no longer hardcode an instance id either (config#2248)
-— they go through this same dispatcher on every off-cycle fire.
+instead of paying for a second launch.
 
 ## IAM
 
@@ -118,7 +116,7 @@ First-time bootstrap (operator-only):
    (applies the SF execution-role invoke grant)
 3. Re-deploy `infrastructure/step_function.json` (deploy-infrastructure.sh /
    CI) so the SF's `DispatchWeeklyFreshnessSpot` state exists live.
-4. Validate end to end via `bash infrastructure/run_weekly_offcycle.sh shell`
+4. Validate end to end via the Replay canary (`canary:replay`)
    BEFORE the next real Saturday cron fire — this cannot be validated by a
    live Saturday SF run in code review alone.
 

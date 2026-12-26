@@ -34,7 +34,6 @@ _CONTRACT = json.loads((_INFRA / "sf_entry_contract.json").read_text())
 _CALLERS = {
     "step_function.json": [
         _INFRA / "cloudformation" / "alpha-engine-orchestration.yaml",
-        _INFRA / "run_weekly_offcycle.sh",
     ],
     "step_function_daily.json": [
         _INFRA / "cloudformation" / "alpha-engine-orchestration.yaml",

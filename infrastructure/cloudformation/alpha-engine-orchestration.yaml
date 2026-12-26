@@ -331,8 +331,8 @@ Resources:
           #
           # Scope WAS the cadence trigger only. Widened 2026-08-14 (Brian
           # ruling, "disable it in the meantime"): the Friday shell-run trigger
-          # Lambda (since retired) and both inputs in
-          # infrastructure/run_weekly_offcycle.sh now carry the flag too, so no
+          # Lambda and the off-cycle runner (both since retired) carried the
+          # flag too, so no
           # AUTOMATIC launch path runs parity until I7309 clears.
           #
           # The divergence was itself a defect: the Friday run exists to

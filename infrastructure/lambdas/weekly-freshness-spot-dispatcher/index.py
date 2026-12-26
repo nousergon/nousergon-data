@@ -619,7 +619,7 @@ def handler(
             "WEEKLY_SPOT_DISPATCH_ENABLED=false but no $.ec2_instance_id was "
             "supplied on the execution input — either re-enable the "
             "dispatcher or pass ec2_instance_id explicitly (see "
-            "scripts/weekly_sf_rerun.py / run_weekly_offcycle.sh for the "
+            "scripts/weekly_sf_rerun.py for the "
             "manual-override shape)"
         )
 
