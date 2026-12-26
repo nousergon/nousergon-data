@@ -50,6 +50,14 @@ import hashlib
 from dataclasses import dataclass
 
 import corporate_actions as ca
+from collectors.price_cache_splits import (
+    NOT_SPANNED,
+    REFLECTED,
+    UNREFLECTED,
+    SplitRestater,
+    is_near_one_action,
+    one_split_per_ex_date,
+)
 from features.cross_sectional import apply_factor_zscores
 from features.factor_momentum import DEFAULT_FACTOR_LOADINGS, compute_factor_momentum_feature
 from features.feature_engineer import FEATURES, FEATURE_CFG, MIN_ROWS_FOR_FEATURES, compute_features
@@ -622,6 +630,7 @@ def _load_delta_from_daily_closes(
 
 def _build_registry(
     s3: Any, bucket: str,  # pyright: ignore[reportExplicitAny] - untyped S3 SDK / recording client
+    *, defer_universe_marks: bool = False,
 ) -> ca.CorporateActionRegistry | None:
     """Construct a ``CorporateActionRegistry`` from an S3 client + bucket, or
     ``None`` when no usable client is available.
@@ -630,11 +639,13 @@ def _build_registry(
     tests that pass ``s3=None``) free of S3 + polygon I/O: with no registry,
     ``_apply_daily_delta`` performs no corporate-action detection or
     restatement (production callers — backfill, feature-snapshot — always pass
-    a registry).
+    a registry). ``defer_universe_marks`` builds a :class:`DeferredMarks`.
     """
     if s3 is None:
         return None
     try:
+        if defer_universe_marks:
+            return DeferredMarks(s3, bucket)
         return ca.CorporateActionRegistry(s3, bucket)
     except Exception as exc:  # noqa: BLE001 - degrade, never hard-fail the load
         log.warning(
@@ -820,6 +831,153 @@ def _fill_vwap_from_same_basis_delta(
     return base
 
 
+class DeferredMarks(ca.CorporateActionRegistry):
+    """A registry whose ``arcticdb_universe`` applied markers wait for the write.
+
+    The marker says "the universe store is on the adjusted basis", so it is
+    written only after that store is (write-then-mark, as ``builders.
+    daily_append._ensure_history_restated`` states). The weekly backfill builds
+    its registry as this, restates in ``_apply_daily_delta``, and calls
+    :meth:`flush` for a ticker once its ArcticDB write has landed. A run that
+    stops before the write leaves no marker, so the rerun restates again.
+    Markers for any other store are written at once, as before.
+    """
+
+    def __init__(self, s3: Any, bucket: str) -> None:  # pyright: ignore[reportExplicitAny] - untyped S3 SDK / recording client
+        super().__init__(s3, bucket)  # pyright: ignore[reportUnknownMemberType] - the base registry is untyped
+        self._held: dict[str, list[tuple[ca.CorporateAction, str | None]]] = {}
+
+    def is_applied(self, store: str, action_id: str) -> bool:
+        if store == _RESTATE_STORE and any(
+            a.action_id == action_id for held in self._held.values() for a, _ in held
+        ):
+            return True
+        return super().is_applied(store, action_id)
+
+    def mark_applied(self, action: ca.CorporateAction, store: str, *, run_id: str | None = None) -> bool:
+        if store != _RESTATE_STORE:
+            return super().mark_applied(action, store, run_id=run_id)  # pyright: ignore[reportUnknownMemberType] - the base registry is untyped
+        self._held.setdefault(action.ticker, []).extend([(action, run_id)])
+        return True
+
+    def flush(self, ticker: str) -> int:
+        """Write ``ticker``'s held markers; call only after its universe write."""
+        held = self._held.pop(ticker, [])
+        for action, run_id in held:
+            super().mark_applied(action, _RESTATE_STORE, run_id=run_id)  # pyright: ignore[reportUnknownMemberType] - the base registry is untyped
+        return len(held)
+
+
+def _cache_split_checker() -> SplitRestater:
+    """The price-cache refresh's own verdict on whether a frame carries a split.
+
+    The scan is never read here: only :meth:`SplitRestater.restate_actions` is
+    used, on actions the registry already detected. Tests replace this to
+    inject the unadjusted reference instead of polygon.
+    """
+    return SplitRestater(lambda: [])
+
+
+def _settle_cache_splits(
+    ticker: str, actions: list[ca.CorporateAction], cache: pd.DataFrame,
+    *, registry: ca.CorporateActionRegistry, run_id: str, checker: SplitRestater,
+) -> tuple[pd.DataFrame, list[ca.CorporateAction], bool]:
+    """Put the weekly backfill's base ``cache`` on the basis of every split it
+    spans, and return ``(cache, splits for ca.apply, restated)``.
+
+    A split that goes ex after the cache's last bar is returned for
+    ``ca.apply``: every cache row is on the old basis for it. A split the cache
+    spans is judged on the cache itself with the refresh's own verdict
+    (``collectors.price_cache_splits``), whatever the registry says: the
+    universe is rewritten from this cache, so its applied marker says nothing
+    about these rows.
+
+    * carried: marked applied (the marker waits for the write when ``registry``
+      is :class:`DeferredMarks`) and not restated;
+    * not carried: restated here (price, and volume for a share-count change
+      only), then marked; reported at WARNING;
+    * unsettled, far from 1: ``ca.apply`` without the marker gate, whose
+      orientation check corrects an inverted record and refuses an ambiguous
+      one; marked only when applied;
+    * unsettled, near 1, or refused: written on the cache's basis and reported
+      at ERROR. The marker is left as it is, never written here.
+
+    Two ratios for one ex-date are refused first, as the refresh refuses them
+    (``one_split_per_ex_date``), so neither is applied nor marked.
+    """
+    actions, conflicts = one_split_per_ex_date(actions)
+    if conflicts:
+        log.error(
+            "%s: conflicting split records refused, neither applied nor marked: %s",
+            ticker, conflicts,
+        )
+    last = _safe_last_date(cache.index)
+    if last is None:
+        return cache, actions, False
+    cache_end = last.strftime("%Y-%m-%d")
+    later = [a for a in actions if str(a.ex_date)[:10] > cache_end]
+    spanned = [a for a in actions if str(a.ex_date)[:10] <= cache_end]
+    if not spanned:
+        return cache, later, False
+    out, states = checker.restate_actions(ticker, cache, spanned)
+    carried: list[ca.CorporateAction] = []
+    restated: dict[str, str] = {}
+    far: list[ca.CorporateAction] = []
+    refused: dict[str, str] = {}
+    for action in spanned:
+        state, why = states[action.action_id]
+        if state == UNREFLECTED:
+            restated[action.action_id] = why
+            carried += [action]
+        elif state in (REFLECTED, NOT_SPANNED):
+            carried += [action]
+        elif is_near_one_action(action):
+            refused[action.action_id] = why
+        else:
+            far += [action]
+    if far:
+        out, results = ca.apply(out, far, store=_RESTATE_STORE, registry=None, run_id=run_id)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - apply returns untyped result dicts
+        done = {str(r["action_id"]) for r in cast("list[dict[str, object]]", results) if r["status"] == "applied"}
+        for action in far:
+            if action.action_id in done:
+                restated[action.action_id] = f"{states[action.action_id][1]}; applied by ca.apply"
+                carried += [action]
+            else:
+                refused[action.action_id] = states[action.action_id][1]
+    for action in carried:
+        try:
+            registry.mark_applied(action, _RESTATE_STORE, run_id=run_id)  # pyright: ignore[reportUnknownMemberType] - registry action parameter is untyped
+        except Exception as exc:  # noqa: BLE001 - a marker miss is logged; the write itself is unaffected
+            log.warning(
+                "%s: could not mark %s applied to %s (%s) — the daily path may "
+                "re-check it", ticker, action.action_id, _RESTATE_STORE, type(exc).__name__,
+            )
+    if restated:
+        log.warning(
+            "%s: the price cache (through %s) lacked %d split(s); restated before the "
+            "universe rewrite: %s", ticker, cache_end, len(restated), restated,
+        )
+    if len(carried) > len(restated):
+        log.info(
+            "%s: %d split(s) inside the price cache (through %s) are already on its basis",
+            ticker, len(carried) - len(restated), cache_end,
+        )
+    if refused:
+        def _marker(action_id: str) -> str:
+            try:
+                return "present" if registry.is_applied(_RESTATE_STORE, action_id) else "absent"
+            except Exception:  # noqa: BLE001 - only the log text depends on it
+                return "unreadable"
+
+        log.error(
+            "%s: %d split(s) inside the price cache could not be verified and were "
+            "written on the cache's basis, not restated; their universe markers were "
+            "not changed (marker state: %s); checked again next run: %s",
+            ticker, len(refused), {k: _marker(k) for k in refused}, refused,
+        )
+    return out, later, bool(restated)
+
+
 def _apply_daily_delta(
     s3: Any,  # pyright: ignore[reportExplicitAny] - untyped S3 SDK / recording client
     bucket: str, date_str: str, price_data: dict[str, pd.DataFrame],
@@ -921,7 +1079,7 @@ def _apply_daily_delta(
 
     # Registry-driven, authoritative split detection over the delta window
     # (PR3, config#1433). No-op when no registry (legacy / dry-run callers).
-    actions_by_ticker: dict[str, list] = {}
+    actions_by_ticker: dict[str, list[ca.CorporateAction]] = {}
     # Every registered split, for undoing vendor pre-adjustment on delta rows.
     # Wider than ``actions_by_ticker`` (this window's detections) on purpose: a
     # vendor rescales history as soon as it registers the split, which can be
@@ -948,6 +1106,7 @@ def _apply_daily_delta(
 
     split_tickers: set[str] = set(declared_restated)
     declared_set = ca.declared_tickers() if registry is not None else frozenset()
+    checker: SplitRestater | None = None
     n_updated = 0
 
     for ticker, slim_df in list(price_data.items()):
@@ -957,6 +1116,17 @@ def _apply_daily_delta(
         # delta (i.e. "latest") row unconditionally — the second, decisive
         # gate that zeroed vwap_divergence_pct universe-wide even after
         # _load_delta_from_daily_closes started returning it.
+        # Settled on the base itself, before the no-delta skip below, so a
+        # ticker with no delta rows is still restated and marked.
+        ticker_actions = actions_by_ticker.get(ticker)
+        if ticker_actions and not override_base and registry is not None:
+            checker = checker or _cache_split_checker()
+            slim_df, ticker_actions, cache_restated = _settle_cache_splits(
+                ticker, ticker_actions, slim_df,
+                registry=registry, run_id=f"apply_daily_delta:{date_str}", checker=checker,
+            )
+            if cache_restated:
+                split_tickers.add(ticker)
         base_cols = ["Open", "High", "Low", "Close", "Volume", "VWAP"]
         base = slim_df[[c for c in base_cols if c in slim_df.columns]].copy()
         # Tag pre-delta rows as yfinance-origin (price_cache parquets are
@@ -1040,7 +1210,6 @@ def _apply_daily_delta(
         # applied to this store is skipped, so re-applying to an already-
         # restated series (the daily snapshot loads the restated ArcticDB) is a
         # no-op rather than a double-apply.
-        ticker_actions = actions_by_ticker.get(ticker)
         if ticker_actions:
             combined, applied = ca.apply(
                 combined, ticker_actions,

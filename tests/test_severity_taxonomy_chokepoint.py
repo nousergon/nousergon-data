@@ -85,72 +85,6 @@ _REGISTRY: dict[str, dict[str, list[dict]]] = {
             },
         ],
     },
-    "infrastructure/lambdas/scheduled-groom-dispatcher/index.py": {
-        "_notify_cycle": [
-            {
-                "event_class": "Groom CYCLE lifecycle ping (STARTED/COMPLETE) — severity passed by caller, always loud",
-                "severity": "dynamic (caller-chosen: info/warning/error)",
-                "silent": False,
-                "citation": "reconciled from live code 2026-07-31 — pending taxonomy entry; new caller added post-taxonomy-bootstrap",
-            },
-        ],
-        "_notify_concurrent_cycle_skip": [
-            {
-                "event_class": "Groom CYCLE skipped — earlier dispatch cycle still RUNNING",
-                "severity": "warning",
-                "silent": False,
-                "citation": "reconciled from live code 2026-07-31 — pending taxonomy entry; added post-taxonomy-bootstrap (config-I5371)",
-            },
-        ],
-        "_notify_concurrent_skip": [
-            {
-                "event_class": "Concurrent-same-lane skip",
-                "severity": "info",
-                "silent": True,
-                "citation": "severity_taxonomy.md row: index.py:418-430",
-            },
-        ],
-        "_notify_lane_lease_yielded": [
-            {
-                "event_class": "Per-lane dispatch lease yield — atomic lease could not be taken (groom-sweep-policy §5.9)",
-                "severity": "info",
-                "silent": True,
-                "citation": "reconciled from live code 2026-08-04 — pending taxonomy entry; added with alpha-engine-config-I6460",
-            },
-        ],
-        "_notify_attended_window_deferred": [
-            {
-                "event_class": "Irreversible-tier PR sweep deferred — outside the declared attended window (groom-sweep-policy §4.8)",
-                "severity": "info",
-                "silent": True,
-                "citation": "reconciled from live code 2026-08-04 — pending taxonomy entry; added with alpha-engine-config-I6461",
-            },
-        ],
-        "_notify_dispatch_ceiling_exhausted": [
-            {
-                "event_class": "Daily dispatch ceiling exhausted",
-                "severity": "error",
-                "silent": False,
-                "citation": "severity_taxonomy.md row: index.py:487-504",
-            },
-        ],
-        "_notify_demand_trigger_failed": [
-            {
-                "event_class": "Demand-trigger failed",
-                "severity": "warning",
-                "silent": False,
-                "citation": "severity_taxonomy.md row: index.py:852-870",
-            },
-        ],
-        "_notify_demand_skip": [
-            {
-                "event_class": "Demand-trigger skip, no-op",
-                "severity": "info",
-                "silent": True,
-                "citation": "severity_taxonomy.md row: index.py:880-889",
-            },
-        ],
-    },
     "infrastructure/lambdas/freshness-monitor/index.py": {
         # config-I7713 — the send moved from `_maybe_alert` (one message per
         # artifact) to `_publish_digest` (ONE grouped message per sweep).
@@ -168,24 +102,6 @@ _REGISTRY: dict[str, dict[str, list[dict]]] = {
         ],
     },
     # --- RECONCILED from live code (2026-07-31) — pending taxonomy entries ---
-    "infrastructure/lambdas/saturday-sf-watch-dispatcher/index.py": {
-        "_notify": [
-            {
-                "event_class": "SF watch dispatch mid-execution note",
-                "severity": "info",
-                "silent": True,
-                "citation": "reconciled from live code 2026-07-31 — pending taxonomy entry",
-            },
-        ],
-        "_escalate_budget_exhausted": [
-            {
-                "event_class": "SF watch dispatch budget exhausted",
-                "severity": "error",
-                "silent": False,
-                "citation": "reconciled from live code 2026-07-31 — pending taxonomy entry",
-            },
-        ],
-    },
     "infrastructure/lambdas/overseer-liveness-probe/index.py": {
         "_alert": [
             {

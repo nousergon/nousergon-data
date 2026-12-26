@@ -101,8 +101,7 @@ path = "infrastructure/install-metron-intraday.sh"
 kind = "bootstrap"
 
 [[venvs.data.surfaces]]
-repo = "alpha-engine-config"
-path = "infrastructure/canary_replay_spot_bootstrap.sh"
+path = "infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh"
 kind = "bootstrap"
 
 [[venvs.data.surfaces]]
@@ -190,8 +189,7 @@ path = "requirements.txt"
 kind = "requirements"
 
 [[venvs.research.surfaces]]
-repo = "alpha-engine-config"
-path = "infrastructure/canary_replay_spot_bootstrap.sh"
+path = "infrastructure/lambdas/canary-replay-dispatcher/canary_probes.sh"
 kind = "bootstrap"
 
 [[venvs.research.surfaces]]
