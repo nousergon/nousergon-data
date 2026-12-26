@@ -24,6 +24,7 @@ on:
     branches: [main]
     paths:
       - 'infrastructure/lambdas/freshness-monitor/**'
+      - 'infrastructure/lambdas/component_registry.py'
       - 'infrastructure/overseer/playbooks.yaml'
       - 'infrastructure/overseer/trigger_descriptions.py'
       - 'infrastructure/overseer/trigger_surface_drift.py'

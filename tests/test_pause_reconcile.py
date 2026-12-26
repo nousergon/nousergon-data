@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import io
 import json
 import sys
 from pathlib import Path
@@ -1137,18 +1138,40 @@ def _drill_trigger() -> dict:
 
 
 _FN_ARN = "arn:aws:lambda:us-east-1:000000000000:function:fn"
+_OBS = "ops/registry/observability.d/"
+_COMPONENTS = "ops/registry/components/"
+
+
+class _FakeS3:
+    """The two S3 calls `component_registry.load_rows` makes, over a key -> text map."""
+
+    def __init__(self, objects: dict[str, str], list_fails: str | None = None):
+        self.objects, self.list_fails = objects, list_fails
+
+    def get_paginator(self, _name):
+        fake = self
+
+        class _P:
+            def paginate(self, *, Bucket, Prefix):  # noqa: N803 — boto3 kwargs
+                if Prefix == fake.list_fails:
+                    raise RuntimeError("AccessDenied")
+                return [{"Contents": [{"Key": k} for k in sorted(fake.objects)
+                                      if k.startswith(Prefix)]}]
+
+        return _P()
+
+    def get_object(self, *, Bucket, Key):  # noqa: N803
+        return {"Body": io.BytesIO(self.objects[Key].encode())}
 
 
 def test_a_rule_whose_target_is_registered_only_in_the_components_prefix_is_not_undeclared(
         mod, monkeypatch):
-    published = {
-        mod.REGISTRY_PREFIX: {"other.yaml": "component_id: other\nlifecycle: in-service\n"},
-        mod.COMPONENTS_PREFIX: {"fn.yaml": (
+    rows = mod.load_registry(s3=_FakeS3({
+        _OBS + "other.yaml": "component_id: other\nlifecycle: in-service\n",
+        _COMPONENTS + "fn.yaml": (
             "component_id: fn-component\nsubstrate: lambda\n"
-            "origin: aws:lambda:fn\nlifecycle: in-service\n")},
-    }
-    monkeypatch.setattr(mod, "_fetch_registry_from_s3", lambda prefix: published[prefix])
-    rows = mod.load_registry()
+            "origin: aws:lambda:fn\nlifecycle: in-service\n"),
+    }))
     noted: list[dict] = []
     findings = mod.reconcile(
         manifest=_manifest(), rows=rows, triggers=[_drill_trigger()],
@@ -1162,23 +1185,21 @@ def test_a_rule_whose_target_is_registered_only_in_the_components_prefix_is_not_
 def test_the_components_prefix_wins_a_repeated_component_id(mod, monkeypatch):
     """The frozen copy must not override the maintained one: a component
     retired in system-ops would otherwise still read in-service here."""
-    published = {
-        mod.REGISTRY_PREFIX: {"fn.yaml": "component_id: fn\nlifecycle: in-service\n"},
-        mod.COMPONENTS_PREFIX: {"fn.yaml": "component_id: fn\nlifecycle: retired\n"},
-    }
-    monkeypatch.setattr(mod, "_fetch_registry_from_s3", lambda prefix: published[prefix])
-    assert mod.load_registry()["fn"]["lifecycle"] == "retired"
+    rows = mod.load_registry(s3=_FakeS3({
+        _OBS + "fn.yaml": "component_id: fn\nlifecycle: in-service\n",
+        _COMPONENTS + "fn.yaml": "component_id: fn\nlifecycle: retired\n",
+    }))
+    assert rows["fn"]["lifecycle"] == "retired"
 
 
 def test_a_failed_read_of_the_components_prefix_raises_rather_than_reading_as_no_rows(
         mod, monkeypatch):
-    def fetch(prefix: str) -> dict:
-        if prefix == mod.COMPONENTS_PREFIX:
-            raise RuntimeError("aws s3 sync of the published registry: AccessDenied")
-        return {"other.yaml": "component_id: other\nlifecycle: in-service\n"}
-    monkeypatch.setattr(mod, "_fetch_registry_from_s3", fetch)
+    """pause_reconcile stops (exit 2) on the shared reader's error: reading the
+    error as "no declaration" would report every trigger as undeclared."""
+    s3 = _FakeS3({_OBS + "other.yaml": "component_id: other\nlifecycle: in-service\n"},
+                 list_fails=_COMPONENTS)
     with pytest.raises(RuntimeError, match="AccessDenied"):
-        mod.load_registry()
+        mod.load_registry(s3=s3)
 
 
 @pytest.mark.parametrize("rows", [

@@ -14,8 +14,9 @@ until this module nothing compared them:
      ``observability-registry-publish.yml`` syncs to
      ``s3://alpha-engine-research/ops/registry/observability.d/`` on every merge
      that changes it, merged with the system-ops registry at
-     ``s3://alpha-engine-research/ops/registry/components/`` (see
-     ``COMPONENTS_PREFIX``). Each row declares a ``lifecycle`` — ``in-service`` or one
+     ``s3://alpha-engine-research/ops/registry/components/`` by
+     ``lambdas/component_registry.py``, the one home of that rule. Each row
+     declares a ``lifecycle`` — ``in-service`` or one
      of the three non-service states (``disabled``/``deprecated``/``retired``),
      which ``observability-policy.md`` §8.3 requires be DECLARED, never inferred.
   3. Live AWS — the actual ``State`` of every EventBridge rule and EventBridge
@@ -91,11 +92,11 @@ from pathlib import Path
 from typing import Any, Protocol, TypedDict, cast
 
 import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 ships without inline types
-import yaml
 
 HERE = Path(__file__).parent.resolve()
 sys.path.insert(0, str(HERE))
 import automation_pause as ap  # noqa: E402
+from lambdas import component_registry  # noqa: E402  # also bundled into the freshness-monitor Lambda
 
 # Manifest JSON, registry YAML and AWS CLI/boto3 responses are untyped JSON.
 JsonDict = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # raw manifest / registry / AWS response JSON
@@ -156,15 +157,6 @@ _live_alarm_actions = cast(
 
 REGION = _ap.REGION
 REGISTRY_BUCKET = "alpha-engine-research"
-REGISTRY_PREFIX = "ops/registry/observability.d/"
-#: The registry system-ops publishes, one short row per component (component_id,
-#: owning_repo, substrate, origin such as ``aws:lambda:<name>``, lifecycle,
-#: cadence_minutes, alerts). The ``observability.d/`` copy above is frozen: its
-#: publisher lives in an archived repository. Both are read and merged; on a
-#: repeated component_id this one wins, because it is the copy still maintained.
-COMPONENTS_PREFIX = "ops/registry/components/"
-#: Read in this order; a later prefix's row replaces an earlier one's.
-REGISTRY_PREFIXES = (REGISTRY_PREFIX, COMPONENTS_PREFIX)
 
 #: `observability_registry.py::LIFECYCLE_NEEDS_REASON` — the three states that
 #: declare a component is not expected to run. Duplicated as a literal rather
@@ -524,15 +516,19 @@ def trigger_targets(trigger: JsonDict) -> list[str]:
 
 # ── register 2: the published observability registry ─────────────────────────
 
-def load_registry(local_dir: Path | None = None) -> dict[str, JsonDict]:
+def load_registry(
+    local_dir: Path | None = None, s3: component_registry.S3Client | None = None,
+) -> dict[str, JsonDict]:
     """component_id -> row, from S3 (or a local directory, for tests).
 
-    From S3 it reads every prefix in `REGISTRY_PREFIXES` and merges them, the
-    later prefix winning on a repeated component_id. A row declared only in the
-    system-ops registry is still a declaration: reading one prefix reported
-    such triggers `undeclared-enabled`. A failed read of EITHER prefix raises;
-    it is never "that prefix has no rows", which would bring the same false
-    findings back silently.
+    From S3 it reads both published registries through
+    ``component_registry.load_rows``: the frozen ``observability.d/`` copy and
+    the system-ops ``components/`` copy, the latter winning a repeated
+    component_id. A row declared only in the system-ops registry is still a
+    declaration: reading one copy reported such triggers `undeclared-enabled`.
+    A failed read of EITHER copy raises (``RegistryUnreadable``, a
+    ``RuntimeError``), so this detector exits 2; it is never "that copy has no
+    rows", which would report every trigger it declares as undeclared.
 
     Reads the SAME copies the console reads. A local checkout of
     `nous-ergon-ops/governance/observability.d/` is deliberately NOT the default:
@@ -540,45 +536,15 @@ def load_registry(local_dir: Path | None = None) -> dict[str, JsonDict]:
     an optional local path that silently wins when present is how two readers of
     "the registry" end up grading different content.
     """
-    if local_dir is not None:
-        sources = [{p.name: p.read_text(encoding="utf-8")
-                    for p in sorted(local_dir.glob("*.yaml"))}]
-    else:
-        sources = [_fetch_registry_from_s3(prefix) for prefix in REGISTRY_PREFIXES]
-    rows: dict[str, JsonDict] = {}
-    for blobs in sources:
-        for name, text in blobs.items():
-            raw_row = cast(object, yaml.safe_load(text))
-            if not isinstance(raw_row, dict):
-                raise RuntimeError(f"registry object {name} has no component_id")
-            row = cast(JsonDict, raw_row)
-            component_id = row.get("component_id")
-            if not isinstance(component_id, str) or not component_id:
-                raise RuntimeError(f"registry object {name} has no component_id")
-            rows[component_id] = row
-    if not rows:
-        where = ", ".join(f"s3://{REGISTRY_BUCKET}/{p}" for p in REGISTRY_PREFIXES)
-        raise RuntimeError(
-            f"the published registry at {where} is "
-            "empty — grading a trigger's declaration against an empty registry "
-            "would report every component as undeclared, so this raises instead"
-        )
-    return rows
-
-
-def _fetch_registry_from_s3(prefix: str) -> dict[str, str]:
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        proc = subprocess.run(
-            ["aws", "s3", "sync", f"s3://{REGISTRY_BUCKET}/{prefix}", tmp,
-             "--exclude", "*", "--include", "*.yaml", "--region", REGION],
-            capture_output=True, text=True, check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"aws s3 sync of the published registry "
-                               f"s3://{REGISTRY_BUCKET}/{prefix}: {proc.stderr.strip()}")
-        return {p.name: p.read_text(encoding="utf-8")
-                for p in sorted(Path(tmp).glob("*.yaml"))}
+    if local_dir is None:
+        client = s3 if s3 is not None else cast(
+            component_registry.S3Client,
+            cast(Callable[..., object], getattr(boto3, "client"))("s3", region_name=REGION))
+        return cast(dict[str, JsonDict], component_registry.load_rows(client, REGISTRY_BUCKET))
+    rows = component_registry.merge([{p.name: p.read_text(encoding="utf-8")
+                                      for p in sorted(local_dir.glob("*.yaml"))}],
+                                    str(local_dir))
+    return cast(dict[str, JsonDict], rows)
 
 
 def _lifecycle(row: JsonDict | None) -> str | None:
