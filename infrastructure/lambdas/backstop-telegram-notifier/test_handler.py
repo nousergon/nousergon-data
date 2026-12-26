@@ -16,18 +16,6 @@ from unittest.mock import MagicMock, patch
 import index  # noqa: E402 — the handler itself must not import these either
 
 
-class TestEscapeMarkdown(unittest.TestCase):
-    """MarkdownV2 escaping is deterministic — just string transforms."""
-
-    def test_escapes_special_chars(self):
-        result = index._escape_markdown("hello_world [test] (yep)")
-        self.assertEqual(result, r"hello\_world \[test\] \(yep\)")
-
-    def test_noop_on_clean_text(self):
-        result = index._escape_markdown("just plain text 123")
-        self.assertEqual(result, "just plain text 123")
-
-
 class TestFormatAlarmMessage(unittest.TestCase):
     """_format_alarm_message builds the Telegram text from an SNS alarm body."""
 
@@ -50,19 +38,6 @@ class TestFormatAlarmMessage(unittest.TestCase):
         self.assertIn("ALARM", text)
         self.assertIn("OK", text)
         self.assertIn("Errors", text)
-
-    def test_ok_state_shows_resolved(self):
-        msg = {
-            "AlarmName": "test-alarm",
-            "OldStateValue": "ALARM",
-            "NewStateValue": "OK",
-            "NewStateReason": "OK back to normal",
-            "Region": "us-east-1",
-            "Trigger": {},
-        }
-        text = index._format_alarm_message(msg)
-        self.assertIn("RESOLVED", text)
-        self.assertIn("OK", text)
 
     def test_long_reason_is_truncated(self):
         msg = {
@@ -236,29 +211,28 @@ class TestHandler(unittest.TestCase):
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
-    def test_handler_skips_non_alarm(self, mock_boto, mock_urlopen):
-        ssm_mock = MagicMock()
-        ssm_mock.get_parameter.side_effect = [
-            {"Parameter": {"Value": "fake-bot-token"}},
-            {"Parameter": {"Value": "12345"}},
-        ]
-        mock_boto.return_value = ssm_mock
+    def test_messages_are_sent_as_plain_text(self, mock_boto, mock_urlopen):
+        """Telegram refused all 83 alarms from August to December 2026, because
+        parse_mode was set and "-" was not escaped."""
+        mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "12345"}}
+        mock_urlopen.return_value.__enter__.return_value.read.return_value = b'{"ok": true}'
+        text = "AWS account 1: ConsoleLogin (a-b.c)"
+        result = index.handler({"Records": [{"Sns": {"Message": json.dumps({"message": text})}}]}, None)
+        self.assertEqual(result["sent"], 1)
+        payload = json.loads(mock_urlopen.call_args[0][0].data)
+        self.assertEqual(payload["text"], text)
+        self.assertNotIn("parse_mode", payload)
 
-        event = {
-            "Records": [
-                {
-                    "Sns": {
-                        "MessageId": "test-2",
-                        "Message": json.dumps({"notification": "subscription-confirmation"}),
-                    }
-                }
-            ]
-        }
-
-        result = index.handler(event, None)
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["sent"], 0)
-        self.assertEqual(result["results"][0]["status"], "skipped")
+    @patch("index.urllib.request.urlopen")
+    @patch("index.boto3.client")
+    def test_job_pages_and_alarms_that_end_are_skipped(self, mock_boto, mock_urlopen):
+        """Job pages reach Telegram from the job itself; here they would come twice."""
+        mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "12345"}}
+        alarm_over = json.dumps({"AlarmName": "a", "NewStateValue": "OK"})
+        for message in (alarm_over, "[page] a job failed", "[1]", '{"other": 1}'):
+            result = index.handler({"Records": [{"Sns": {"Message": message}}]}, None)
+            self.assertEqual(result["results"][0]["status"], "skipped")
+        mock_urlopen.assert_not_called()
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
@@ -278,15 +252,22 @@ class TestHandler(unittest.TestCase):
 
     @patch("index.urllib.request.urlopen")
     @patch("index.boto3.client")
-    def test_handler_ssm_failure_returns_error(self, mock_boto, mock_urlopen):
+    def test_handler_ssm_failure_raises(self, mock_boto, mock_urlopen):
         ssm_mock = MagicMock()
         ssm_mock.get_parameter.side_effect = Exception("SSM unavailable")
         mock_boto.return_value = ssm_mock
 
         event = {"Records": [{"Sns": {"MessageId": "test-3", "Message": "{}"}}]}
-        result = index.handler(event, None)
-        self.assertEqual(result["status"], "error")
-        self.assertIn("SSM", result["reason"])
+        with self.assertRaisesRegex(Exception, "SSM unavailable"):
+            index.handler(event, None)
+
+    @patch("index._send_telegram", return_value=None)
+    @patch("index.boto3.client")
+    def test_a_message_that_did_not_arrive_is_an_error(self, mock_boto, mock_send):
+        """The handler returned "ok" with 0 sent, so nobody saw it for four months."""
+        mock_boto.return_value.get_parameter.return_value = {"Parameter": {"Value": "1"}}
+        with self.assertRaisesRegex(RuntimeError, "refused 1 of 1"):
+            index.handler({"Records": [{"Sns": {"Message": '{"message": "x"}'}}]}, None)
 
 
 class TestHermeticImportGuard(unittest.TestCase):

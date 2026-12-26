@@ -16,11 +16,11 @@
 # edgartools release (SEC filing ingest) requires orjson>=3.11.6, so the
 # advisories cannot be cleared by a bump. Brian accepted them for 14 days on
 # his decision card (2026-12-11 21:10Z); remove these lines the day a patched
-# orjson ships. Accepted 2026-12-11, revisit 2026-12-25.
-PYSEC-2026-4403 until=2026-12-25
-PYSEC-2026-4404 until=2026-12-25
-PYSEC-2026-4405 until=2026-12-25
-PYSEC-2026-4406 until=2026-12-25
+# orjson ships. Accepted 2026-12-11, revisit 2027-01-05 (extended 12-24, Brian).
+PYSEC-2026-4403 until=2027-01-05
+PYSEC-2026-4404 until=2027-01-05
+PYSEC-2026-4405 until=2027-01-05
+PYSEC-2026-4406 until=2027-01-05
 
 # pillow 13.0.0 is the latest release and no patched version exists. It arrives
 # only through voyageai (requirements.txt), and nothing here imports PIL or uses
