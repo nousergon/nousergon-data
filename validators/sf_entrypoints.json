@@ -20,7 +20,6 @@
     "alpha-engine-research-runner": "called by step_function.json",
     "alpha-engine-research-scanner": "called by step_function.json",
     "alpha-engine-research-signals-envelope": "called by step_function.json",
-    "alpha-engine-scheduled-groom-dispatcher": "called by step_function_groom.json",
     "alpha-engine-ssm-liveness-poller": "called by step_function_daily.json",
     "alpha-engine-substrate-health-gate": "called by step_function.json",
     "alpha-engine-thinktank-spot-dispatcher": "called by step_function.json",

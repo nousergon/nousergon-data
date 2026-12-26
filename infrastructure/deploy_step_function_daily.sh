@@ -13,7 +13,6 @@
 #
 # Usage:
 #   ./infrastructure/deploy_step_function_daily.sh
-#   ./infrastructure/deploy_step_function_daily.sh --disable-old-rules
 
 set -euo pipefail
 
@@ -126,16 +125,6 @@ echo "  State machine ARN: $SM_ARN"
 #     --parameter-overrides ...
 
 echo "  EventBridge rule: managed by CFN orchestration template (see comment above)"
-
-# ── Disable old rules (optional) ───────────────────────────────────────────
-
-if [ "${1:-}" = "--disable-old-rules" ]; then
-  echo ""
-  echo "Disabling old weekday rules..."
-  aws events disable-rule --name "ae-predictor-run" --region "$REGION" 2>/dev/null && \
-    echo "  Disabled: ae-predictor-run" || echo "  Not found: ae-predictor-run"
-  echo "  Old rules disabled. Delete after 2 successful weeks."
-fi
 
 # ── Done ────────────────────────────────────────────────────────────────────
 
