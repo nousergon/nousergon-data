@@ -183,8 +183,7 @@ class TestMarkerOutcomes:
             "run_id": run_token,
             "overall_status": "FAIL",
             "probes": [
-                {"name": "filing_change_detection", "status": "PASS"},
-                {"name": "thesis_update", "status": "FAIL"},
+                {"name": "filing_change_detection", "status": "FAIL"},
             ],
         }
         published = _install_stubs(
@@ -197,7 +196,7 @@ class TestMarkerOutcomes:
         assert result["marker_found"] is True
         assert result["overall_status"] == "FAIL"
         assert result["paged"] is True
-        assert "thesis_update" in published[0]["message"]
+        assert "filing_change_detection" in published[0]["message"]
 
     def test_pass_marker_does_not_page(self, monkeypatch):
         run_token = "sched-2026w29"

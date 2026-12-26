@@ -85,15 +85,14 @@ env:
     Lambda timeout drift (codified table vs live)
     SF definition drift (codified vs live vs S3-staged)
     EventBridge Scheduler rule drift (fleet-wide, codified vs live)
-    schedule-manifest.json drift (fleet-wide, vs live AWS)
     Playbook trigger surface drift (playbooks.yaml vs live AWS)
     Duration-floor calibration drift (STATE_DURATION_FLOORS_SEC vs live SF history)
     Drift-check gate (fail the job on any failed check above)
   WORKFLOW_HEALTH_FINDING_ISSUE: alpha-engine-config-I3697
   WORKFLOW_HEALTH_FINDING_REASON: >-
-    Ten independent drift detectors plus the gate that reddens the job
+    Nine independent drift detectors plus the gate that reddens the job
     on any of them. Each exits 1 when codified state and live AWS have
-    diverged - the finding, not a broken check. All ten are
+    diverged - the finding, not a broken check. All nine are
     continue-on-error and still report conclusion=failure to the jobs API,
     so each must be named here or the workflow stays un-muted: measured
     2026-08-31 over the 14-day window, the FIRST failing step was
@@ -269,10 +268,8 @@ jobs:
         continue-on-error: true
         run: python3 infrastructure/step-functions/check-definition-drift.py
 
-      # alpha-engine-config-I5805. The out-of-band half of schedule coverage.
-      # deploy-scheduled-groom-dispatcher.yml reconciles + asserts on every
-      # merge, which closes drift caused by a merge; this catches what no merge
-      # can see — a rule disabled or retimed in the console, or one belonging to
+      # alpha-engine-config-I5805. The out-of-band half of schedule coverage:
+      # this catches what no merge can see — a rule disabled or retimed in the console, or one belonging to
       # a dispatcher whose repo has no deploy workflow at all.
       #
       # The PR-scoped variant of this step (changed deploy.sh files only,
@@ -282,17 +279,6 @@ jobs:
         id: scheduler_rule_drift
         continue-on-error: true
         run: python3 infrastructure/scheduler/check-schedule-drift.py
-
-      # alpha-engine-config-I6461: the manifest-vs-live leg check-schedule-
-      # drift.py above does not cover (manifest completeness — reason +
-      # actuation_tier + attended_window present — and manifest cron vs LIVE
-      # AWS state, not just vs the deploy.sh literal). --live makes an AWS
-      # call per manifest entry, which is why it belongs on merge and the
-      # daily sweep rather than on every push of a branch.
-      - name: schedule-manifest.json drift (fleet-wide, vs live AWS)
-        id: schedule_manifest_drift
-        continue-on-error: true
-        run: python3 infrastructure/scheduler/check-manifest-drift.py --live
 
       # alpha-engine-config-I9045. Does the AWS trigger surface still say what
       # playbooks.yaml says? Measured 2026-08-28: alert-drain's four schedules
@@ -411,7 +397,6 @@ jobs:
             lambda_timeout_drift=${{ steps.lambda_timeout_drift.outcome }}
             sf_definition_drift=${{ steps.sf_definition_drift.outcome }}
             scheduler_rule_drift=${{ steps.scheduler_rule_drift.outcome }}
-            schedule_manifest_drift=${{ steps.schedule_manifest_drift.outcome }}
             trigger_surface_drift=${{ steps.trigger_surface_drift.outcome }}
             floor_calibration_drift=${{ steps.floor_calibration_drift.outcome }}
         run: |

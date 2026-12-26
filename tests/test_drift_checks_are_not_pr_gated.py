@@ -49,7 +49,6 @@ LIVE_DRIFT_INVOCATIONS = (
     "check-drift.py",
     "check-definition-drift.py",
     "check-schedule-drift.py",
-    "check-manifest-drift.py",
     "check-lambda-existence.py",
     "weekly_cadence_drift.py",
 )
