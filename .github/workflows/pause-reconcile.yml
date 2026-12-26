@@ -4,10 +4,10 @@ name: Pause Reconcile
 # trigger is off, and until this workflow nothing compared them:
 #
 #   1. infrastructure/automation_pause.json — Brian's rulings.
-#   2. The fleet observability registry's `lifecycle` declarations, read from
-#      s3://alpha-engine-research/ops/registry/observability.d/ — the copy
-#      nous-ergon-ops/.github/workflows/observability-registry-publish.yml syncs
-#      on every merge that changes it, and the same copy the console reads.
+#   2. The fleet component registry's `lifecycle` declarations, read from both
+#      published copies, s3://alpha-engine-research/ops/registry/observability.d/
+#      (frozen with nous-ergon-ops) and .../ops/registry/components/ (system-ops),
+#      merged by infrastructure/lambdas/component_registry.py.
 #   3. Live AWS — every EventBridge rule and Scheduler schedule in the account.
 #
 # sf-arn-drift-check.yml's `automation_pause.py --check` step already grades (1)
@@ -74,6 +74,7 @@ on:
       - 'infrastructure/automation_pause.json'
       - 'infrastructure/automation_pause.py'
       - 'infrastructure/pause_reconcile.py'
+      - 'infrastructure/lambdas/component_registry.py'
       - '.github/workflows/pause-reconcile.yml'
   schedule:
     - cron: '50 9 * * *'   # daily, after the 09:30 SF-ARN sweep and the 09:35 IAM one

@@ -26,8 +26,11 @@ the envelope's age against the cadence the envelope declares about itself:
   second.
 * The floor keeps a 15-minute producer from paging on a short blip. It is
   ``DEFAULT_FLOOR_MINUTES`` (12h), or longer where the component's ``substrate``
-  in the PUBLISHED observability registry is a host that legitimately sleeps
-  (``SUBSTRATE_FLOOR_MINUTES``; a closed laptop gets 72h).
+  in the PUBLISHED component registry is a host that legitimately sleeps
+  (``SUBSTRATE_FLOOR_MINUTES``; a closed laptop gets 72h). "The published
+  component registry" is both copies, merged by ``component_registry.load_rows``
+  (the ``components/`` row wins a repeated ``component_id``); if either copy
+  cannot be read, every envelope is graded by its clock on the default floor.
 * ``cadence_minutes: null`` is how an EVENT-DRIVEN producer declares itself, so
   there is no clock to grade. It is reported as ``unclocked`` and never pages.
 * A component whose PUBLISHED observability row DECLARES it ``retired`` or
@@ -86,15 +89,13 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
-import yaml
-
+import component_registry
 from nousergon_lib.artifact_freshness import ArtifactSpec, CheckResult
 
 logger = logging.getLogger(__name__)
 
 CHECKS_PREFIX = "ops/checks/"
 ENVELOPE_NAME = "latest.json"
-OBSERVABILITY_PREFIX = "ops/registry/observability.d/"
 
 SWEEP_ARTIFACT_ID = "unregistered_envelope_staleness"
 REPORT_KEY = "_freshness_monitor/unregistered_envelopes.json"
@@ -499,28 +500,6 @@ def list_envelopes(s3: Any, bucket: str) -> list[Envelope]:
         return list(pool.map(fetch, keys))
 
 
-def load_observability_rows(s3: Any, bucket: str) -> list[dict]:
-    """The observability registry as PUBLISHED, which is the copy the console reads."""
-    keys = [
-        obj["Key"]
-        for page in s3.get_paginator("list_objects_v2").paginate(
-            Bucket=bucket, Prefix=OBSERVABILITY_PREFIX,
-        )
-        for obj in page.get("Contents") or []
-        if obj["Key"].endswith((".yaml", ".yml"))
-    ]
-
-    def fetch(key: str) -> Any:
-        try:
-            return yaml.safe_load(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
-        except Exception:  # noqa: BLE001 — a bad row loses its floor and falls to the default
-            logger.warning("could not read observability row %s", key)
-            return None
-
-    with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
-        return [r for r in pool.map(fetch, keys) if isinstance(r, dict)]
-
-
 def run_sweep(
     s3: Any,
     bucket: str,
@@ -530,7 +509,7 @@ def run_sweep(
     """Sweep, and return ``(spec, result, report)``. Never raises.
 
     A failed listing is ``probe_failed`` (it pages, and has no grace). An
-    unreadable observability registry downgrades the floors and the lifecycle
+    unreadable component registry (either copy) downgrades the floors and the lifecycle
     declarations: every envelope gets the default floor and none is
     ``declared_off``, which leans toward paging, and the report says so.
     """
@@ -549,13 +528,14 @@ def run_sweep(
             "state": result.state, "summary": reason, "grades": [], "notes": [],
         }
     try:
-        rows = load_observability_rows(s3, bucket)
+        rows = list(component_registry.load_rows(s3, bucket).values())
         substrates = substrate_map(rows)
         declared_off = declared_off_map(rows)
         event_driven = event_driven_ids(rows)
     except Exception as exc:  # noqa: BLE001 — fail toward paging: default floor, no declared_off
+        logger.warning("component registry unreadable; grading by the clock: %s", exc)
         substrates, declared_off, event_driven = {}, {}, set()
-        notes.append(f"observability registry unreadable ({type(exc).__name__}); "
+        notes.append(f"component registry unreadable ({type(exc).__name__}: {exc}); "
                      "every envelope graded on the default floor and none as "
                      "declared_off")
 
