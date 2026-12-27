@@ -52,7 +52,6 @@ KEPT_TRIGGERS = {
     "alpha-engine-weekday",            # preopen SF
     "alpha-engine-eod-backstop-daily",  # postclose SF backstop
     "alpha-engine-alert-transport-liveness-schedule",  # alert transport liveness probe
-    "alpha-engine-codex-chain-liveness-schedule",      # codex chain liveness probe
 }
 
 #: Triggers the 2026-08-07 ruling KEPT that a LATER Brian ruling paused. Each is

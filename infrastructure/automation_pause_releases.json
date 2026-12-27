@@ -5,6 +5,11 @@
     "re_exam": "2026-11-30",
     "release_when": "Not released by re-enable. Brian's 2026-10-28 ruling disabled the v1 Saturday weekly (alpha-engine-config-I12801 records it). The pause ends when the v1 decommission deletes the rule (alpha-engine-config-I10655 deliverable 3, evidence-gated; the crucible-v1-cutover manifest's pre-declaration of this trigger is alpha-engine-config-I12758), and that change removes this entry and the `paused` one together. Only a new Brian ruling re-enables it, and that ruling moves the manifest entry back to `not_paused` in the same change. v1 weekly SF trigger."
   },
+  "events:alpha-engine-codex-chain-liveness-schedule": {
+    "issue": "strategy-I149",
+    "re_exam": "2027-01-31",
+    "release_when": "Not released by re-enable. The Codex chain it watched ended on 2026-12-06 and the owner switched the rule off on 2026-12-27. The pause ends when the January deletions remove the rule and its function, and this entry and the paused entry go with it."
+  },
   "events:alpha-research-thinktank-daily": {
     "issue": "strategy-I282",
     "re_exam": "2027-01-31",
