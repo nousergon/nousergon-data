@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from nousergon_lib.gates import Clause, clause_member_status, contain_clause_exceptions, unmeasurable
 
@@ -46,6 +47,10 @@ from data_gate import standalone
 from data_gate import trigger_reconcile as tr
 from data_gate.descriptors import AUDIT_COLUMNS, GUARD_CLASSES, OPTIONAL_GUARD_CLASSES, Unit
 from data_gate.inventory import scan
+
+if TYPE_CHECKING:
+    from data_gate.cadence import Cadence
+    from data_gate.read import DataPhase
 
 __all__ = [
     "BOARD_CLAUSES",
@@ -737,7 +742,7 @@ def _clause_phase(unit: Unit, column: str) -> str:
     return f"data-phase{declared}"
 
 
-def _disabled_trigger_cadence(unit: Unit):
+def _disabled_trigger_cadence(unit: Unit) -> Cadence | None:
     """The unit's cadence when its descriptor declares the trigger DISABLED.
 
     Returns ``None`` for every other unit, so the ordinary grading path is
@@ -1241,7 +1246,7 @@ def _clause_board_cells_reconciled(store: ev.GateStore, units: list[Unit]) -> Cl
     )
 
 
-def _clause_board_phase_trackers_declared(store: ev.GateStore, phases) -> Clause:
+def _clause_board_phase_trackers_declared(store: ev.GateStore, phases: list[DataPhase]) -> Clause:
     """Every rung of the ladder names its OWN tracker issue.
 
     Plan item P-26. A rung pointed at the parent KEY issue renders a ladder that
@@ -2024,7 +2029,7 @@ def _clause_phase3_daily_panel_adopted(store: ev.GateStore, *, trading_day: dt.d
 contain_clause_exceptions(globals())
 
 
-def generate(store: ev.GateStore, units: list[Unit], phases, *, trading_day: dt.date) -> list[Clause]:
+def generate(store: ev.GateStore, units: list[Unit], phases: list[DataPhase], *, trading_day: dt.date) -> list[Clause]:
     """Every clause of the data board, in a stable order.
 
     Order is (board, base, guard, cutover-ready, objective) and within each,
