@@ -445,7 +445,7 @@ def collect(
         return {"status": "error", "error": "No tickers fetched"}
 
     # alpha-engine-config-I11468: threshold, yfinance fallback, full-coverage
-    # gate — one function, shared with sf_preflight.check_constituents_fetch.
+    # gate.
     # alpha-engine-config-I11785: the previous snapshot lets it carry a known
     # sector forward and withhold a brand-new member nothing can classify yet,
     # instead of failing the run.
@@ -724,11 +724,7 @@ def resolve_sector_coverage(
 ) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
     """Complete ``sector_map`` / ``sector_etf_map`` for every member, or raise.
 
-    alpha-engine-config-I11468, lifted out of ``collect()`` so the weekly
-    preflight (``sf_preflight.check_constituents_fetch``,
-    alpha-engine-config-I11566) predicts ``collect()`` by running the SAME
-    rule rather than a stricter copy of the pre-I11468 one. Three steps, in
-    this order:
+    In this order:
 
     1. More than ``_UNMAPPED_SECTOR_HARD_FAIL_THRESHOLD`` members missing from
        the Wikipedia pass is a parse/layout break, not addition-lag: raise
