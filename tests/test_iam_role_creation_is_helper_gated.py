@@ -55,7 +55,6 @@ _REGISTER = {
     "infrastructure/lambdas/alert-drain-liveness-probe/deploy.sh",
     "infrastructure/lambdas/alpha-engine-alerts-forwarder/deploy.sh",
     "infrastructure/lambdas/arctic-migration-dispatcher/deploy.sh",
-    "infrastructure/lambdas/backstop-telegram-notifier/deploy.sh",
     "infrastructure/lambdas/canary-replay-dispatcher/deploy.sh",
     "infrastructure/lambdas/changelog-cloudwatch-mirror/deploy.sh",
     "infrastructure/lambdas/changelog-incident-mirror/deploy.sh",
