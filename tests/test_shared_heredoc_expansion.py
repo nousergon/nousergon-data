@@ -56,7 +56,6 @@ INFRA = Path(__file__).resolve().parent.parent / "infrastructure"
 # them must stay unquoted (its body interpolates dispatcher values on purpose)
 # and discoverable, or the guard below silently covers less than it claims.
 EXPECTED_UNQUOTED: dict[str, tuple[str, ...]] = {
-    "run_weekly_offcycle.sh": ("EOF", "EOF", "EOF", "EOF"),
     "spot_data_weekly.sh": (
         "DEPS",
         "SMOKE",

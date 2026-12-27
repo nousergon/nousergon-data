@@ -650,41 +650,6 @@ def test_no_truncation_line_when_everything_fits() -> None:
     assert "elided" not in lines[0]
 
 
-def test_every_weekday_state_name_in_the_order_list_exists_in_a_definition() -> None:
-    """A misspelled state name is a silent no-op — it orders nothing.
-
-    The old collections were not wrong about spelling, they were wrong about
-    WHICH pipeline; this guard catches the other way of being wrong.
-    """
-    def _walk(states: dict) -> set[str]:
-        """State names including those nested in Parallel branches / Map iterators.
-
-        A flat scan of the top-level States map misses PredictorTraining,
-        Parity and the rest, which live inside ResearchPredictorParallel's
-        branches — and would then declare the digest's own weekly names
-        phantom.
-        """
-        found = set(states)
-        for body in states.values():
-            for branch in body.get("Branches") or []:
-                found |= _walk(branch.get("States") or {})
-            iterator = body.get("Iterator") or body.get("ItemProcessor")
-            if iterator:
-                found |= _walk(iterator.get("States") or {})
-        return found
-
-    infra = _Path(__file__).resolve().parents[3] / "infrastructure"
-    known: set[str] = set()
-    for name in ("step_function.json", "step_function_daily.json", "step_function_eod.json"):
-        known |= _walk(_json.loads((infra / name).read_text())["States"])
-
-    unknown = sorted(s for s in ed.DIGEST_STATE_ORDER if s not in known)
-    assert not unknown, f"DIGEST_STATE_ORDER names states no definition has: {unknown}"
-
-    unknown_floors = sorted(s for s in ed.STATE_DURATION_FLOORS_SEC if s not in known)
-    assert not unknown_floors, f"STATE_DURATION_FLOORS_SEC names states no definition has: {unknown_floors}"
-
-
 # ── The wire format the API actually emits (alpha-engine-config-I9742) ──────
 #
 # `taskStateEnteredEventDetails` / `taskStateExitedEventDetails` are NOT
@@ -823,68 +788,6 @@ def test_last_workload_state_entered_excludes_handle_failure() -> None:
     events = _load_real_history_fixture()
     assert ed.last_workload_state_entered(events) != "HandleFailure"
     assert ed.last_workload_state_entered(events) == "WaitForCodeFreshness"
-
-
-def test_terminal_error_handling_states_covers_all_three_definitions() -> None:
-    """HandleFailure is the shared Task name immediately preceding the
-    terminal Fail state on the weekly, preopen AND postclose definitions —
-    verified against the committed definitions, not assumed from one
-    pipeline (alpha-engine-config-I9742 deliverable 4)."""
-    infra = _Path(__file__).resolve().parents[3] / "infrastructure"
-    for name in ("step_function.json", "step_function_daily.json", "step_function_eod.json"):
-        states = _json.loads((infra / name).read_text())["States"]
-        assert "HandleFailure" in states, f"{name} has no HandleFailure state"
-        assert states["HandleFailure"]["Type"] == "Task"
-    assert "HandleFailure" in ed.TERMINAL_ERROR_HANDLING_STATES
-
-
-def test_every_task_preceding_a_fail_state_is_classified() -> None:
-    """Exhaustive, or the next terminal state gets named as the failure.
-
-    ``last_workload_state_entered`` returns the LAST Task entered, so any Task
-    sitting immediately before a terminal ``Fail`` is a candidate to be named
-    on exactly the runs where the digest is read. Two kinds sit there and they
-    must be told apart by what the state DOES, because nothing structural
-    separates them — both have ``Next`` pointing at a ``Fail``:
-
-    - an ALERTER (``HandleFailure``, the market-hours refusals) — naming it
-      reports the alerter as the failure, which is confidently wrong and worse
-      than the honestly-empty placeholder it replaced;
-    - a WORKER on the way out (``ForceStopInstance`` stops the trading box,
-      ``WriteCompletionMarkerDegraded*`` writes the artifact every status-keyed
-      consumer reads) — naming it is informative.
-
-    This recomputes the candidate set from the three committed definitions and
-    fails on anything in neither declared set, so a newly added terminal state
-    is a red test rather than a wrong name inside a red alert
-    (alpha-engine-config-I9742 deliverable 4).
-    """
-    infra = _Path(__file__).resolve().parents[3] / "infrastructure"
-    classified = ed.TERMINAL_ERROR_HANDLING_STATES | ed.WORK_STATES_ON_TERMINAL_PATHS
-    unclassified: dict[str, str] = {}
-    for name in ("step_function.json", "step_function_daily.json", "step_function_eod.json"):
-        states = _json.loads((infra / name).read_text())["States"]
-        fail_states = {k for k, v in states.items() if v.get("Type") == "Fail"}
-        for state_name, body in states.items():
-            if body.get("Type") != "Task":
-                continue
-            if body.get("Next") in fail_states and state_name not in classified:
-                unclassified[state_name] = name
-    assert not unclassified, (
-        "Task states sit immediately before a terminal Fail and are in neither "
-        "TERMINAL_ERROR_HANDLING_STATES (alerters, excluded from the digest "
-        "fallback) nor WORK_STATES_ON_TERMINAL_PATHS (real work, kept). Classify "
-        f"each by what it DOES: {unclassified}"
-    )
-    # And the declared sets must not drift into naming states that no longer
-    # exist — a stale exclusion silently stops excluding the moment a state is
-    # renamed, which is the same failure one layer over.
-    all_states: set[str] = set()
-    for name in ("step_function.json", "step_function_daily.json", "step_function_eod.json"):
-        all_states |= set(_json.loads((infra / name).read_text())["States"])
-    assert classified <= all_states, (
-        f"declared terminal states no longer exist in any definition: {classified - all_states}"
-    )
 
 
 def test_extract_detailed_failure_cause_surfaces_the_real_error() -> None:

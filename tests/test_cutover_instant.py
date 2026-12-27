@@ -18,7 +18,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from data_gate import cutover as cut
-from infrastructure import deploy_blast_radius as br
 
 ET = ZoneInfo("America/New_York")
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -53,23 +52,6 @@ def test_cutover_is_a_weekday_merge_window_start():
 )
 def test_the_shape_check_is_not_vacuous(bad):
     assert not is_window_start(bad)
-
-
-def test_the_committed_v1_fixed_clock_triggers_are_the_ones_reasoned_about():
-    """The equivalence argument names these two schedules; if either moves,
-    this fails and the argument must be re-made."""
-    text = ORCHESTRATION.read_text(encoding="utf-8")
-    assert "ScheduleExpression: 'cron(0 9 ? * THU-SAT *)'" in text
-    assert "ScheduleExpression: 'cron(15 5 ? * MON-FRI *)'" in text
-    assert "ScheduleExpressionTimezone: 'America/Los_Angeles'" in text
-    assert (br.PREOPEN_HOUR_PT, br.PREOPEN_MINUTE_PT, br.WEEKLY_HOUR_UTC) == (5, 15, 9)
-
-
-def test_no_fixed_clock_v1_start_falls_inside_the_window():
-    start = cut.cutover_instant()
-    end = dt.datetime.combine(start.astimezone(ET).date(), WINDOW_END, tzinfo=ET)
-    assert br._next_preopen_utc(start) > end
-    assert br._next_weekly_utc(start) > end
 
 
 def test_the_postclose_start_precedes_the_window():

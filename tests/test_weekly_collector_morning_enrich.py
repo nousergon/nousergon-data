@@ -124,22 +124,6 @@ def test_previous_trading_day_ignores_the_zone_of_the_reference():
     ) == expected
 
 
-def test_previous_trading_day_default_is_now_in_new_york():
-    """No reference -> the current instant, resolved through the shared helper."""
-    import sf_preflight
-
-    assert weekly_collector._previous_trading_day() == sf_preflight._previous_trading_day_str()
-
-
-def test_previous_trading_day_is_the_one_shared_resolver():
-    """One New-York-date resolver, not two: weekly_collector delegates to
-    sf_preflight's, passing the reference instant through unchanged."""
-    instant = datetime(2026, 10, 17, 9, 0, tzinfo=timezone.utc)
-    with patch("sf_preflight._previous_trading_day_str", return_value="sentinel") as shared:
-        assert weekly_collector._previous_trading_day(reference=instant) == "sentinel"
-    shared.assert_called_once_with(instant)
-
-
 def test_previous_trading_day_matches_utc_at_the_daily_9am_slot():
     """Production runs at 09:00Z, where the UTC and ET dates agree: across a
     full week (and a holiday week) the result is exactly the old UTC answer."""

@@ -38,7 +38,7 @@ live ``daily_append``/weekly-collector append. Rather than taking the
 run-slot mutex family the append jobs use (a cross-repo DynamoDB lock this
 runner has no access surface to touch safely), this runner takes the
 simpler, explicitly-sanctioned alternative named in the issue: before writing
-anything, confirm NONE of the three fleet trading Step Functions has a
+anything, confirm NONE of the collection machines (GUARDED_PIPELINES) has a
 RUNNING execution (``states:ListExecutions``, ``statusFilter=RUNNING``). If
 one is mid-flight, this run REFUSES cleanly (exit 0 — a benign, not-a-failure
 outcome; re-triggering is a manual operator step today, tracked as a
@@ -105,13 +105,13 @@ DEFAULT_REGION = os.environ.get("AWS_REGION", "us-east-1")
 _REAL_SHA = re.compile(r"^(?!0{40}$)[0-9a-f]{40}$")
 ACCOUNT_ID = os.environ.get("ARCTIC_MIGRATION_ACCOUNT_ID", "711398986525")
 
-# The three fleet trading Step Functions a migration full-rewrite must never
-# interleave with (see module docstring's MUTEX GOTCHA). Same three names the
-# root CLAUDE.md and saturday-sf-watch-dispatcher's PIPELINES both enumerate.
+# The collection machines that append to the store, so a migration full-rewrite
+# must never interleave with them (see module docstring's MUTEX GOTCHA).
 GUARDED_PIPELINES: tuple[str, ...] = (
-    "ne-weekly-freshness-pipeline",
-    "ne-preopen-trading-pipeline",
-    "ne-postclose-trading-pipeline",
+    "ne-data-collection-weekly",
+    "ne-data-collection-morning",
+    "ne-data-collection-eod",
+    "ne-data-collection-daily-heal",
 )
 
 DIGEST_REPO = "nousergon/alpha-engine-config"

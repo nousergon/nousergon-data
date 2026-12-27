@@ -82,15 +82,12 @@ KNOWN_GAPS_I7265: set[tuple[str, str]] = set()
 # grant correctly (I7254 + PR1365, then I7265) — pinned against the split
 # regressing.
 DOCUMENT_SPLIT_DISPATCHERS = (
-    "weekly-freshness-spot-dispatcher",
     "data-spot-dispatcher",
     "sf-watch-spot-dispatcher",
-    "preflight-sweep-dispatcher",
     "alert-drain-dispatcher",
     "arctic-migration-dispatcher",
     "canary-replay-dispatcher",
     "thinktank-spot-dispatcher",
-    "substrate-health-gate",
 )
 
 

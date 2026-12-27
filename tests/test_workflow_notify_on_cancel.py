@@ -145,7 +145,7 @@ def test_the_notify_jobs_are_found() -> None:
     """Guard the guard: an empty parametrisation passes vacuously."""
     names = {workflow for workflow, _, _, _ in NOTIFY_JOBS}
     assert {"phase-exit-metrics.yml", "data-gate.yml", "ci.yml"} <= names
-    assert len(NOTIFY_JOBS) >= 40
+    assert len(NOTIFY_JOBS) >= 30
     assert "cost-gate.yml" in {workflow for workflow, _, _, _ in SUPERSEDING}
 
 
@@ -227,7 +227,7 @@ def test_the_pre_fix_condition_is_what_skipped_executor_profile() -> None:
     """The measured defect, reproduced through the same evaluator."""
     assert not _evaluate(
         "${{ failure() && github.ref == 'refs/heads/main' }}",
-        needs={"executor_profile": "cancelled", "v1_data_stage": "success"},
+        needs={"executor_profile": "cancelled", "cost_monthly": "success"},
         run_cancelled=False,
         event_name="schedule",
     )

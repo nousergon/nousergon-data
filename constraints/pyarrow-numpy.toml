@@ -153,10 +153,6 @@ pyarrow = ">=25.0.1,<26"
 numpy_below_2 = true
 
 [[venvs.dashboard.surfaces]]
-path = "infrastructure/lambdas/weekly-freshness-spot-dispatcher/index.py"
-kind = "bootstrap"
-
-[[venvs.dashboard.surfaces]]
 repo = "crucible-dashboard"
 path = "requirements.in"
 kind = "requirements"

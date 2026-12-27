@@ -44,7 +44,7 @@ import time
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import FrameType
 from typing import Any, NoReturn, cast
@@ -2750,23 +2750,21 @@ def _previous_trading_day(reference: datetime | None = None) -> str:
     determine which date polygon's grouped-daily should be fetched for. Free
     tier won't serve today's data, so we always enrich the prior session.
 
-    Delegates to ``sf_preflight._previous_trading_day_str`` so the fleet has
-    ONE New-York-date prior-day resolver, not two (alpha-engine-config-I12294,
-    the sibling of nousergon-data#2146 / I12286). "Today" used to be
-    ``reference.date()`` in whatever zone the caller passed: UTC by default
-    (between UTC midnight and ET midnight that is a day ahead, so the "prior"
-    day is the current ET day and Polygon answers 403 "Attempted to request
-    today's data before end of day"), and Pacific at the four call sites (a
-    day BEHIND New York from 00:00 to 03:00 ET, so a launch just after ET
-    midnight targeted the session before last). The instant is what matters;
-    its zone no longer does. Walks back at most 10 calendar days as a runaway
-    guard against a broken trading-calendar implementation.
+    "Today" is the New York calendar date, because that is the day Polygon's
+    plan refuses. The instant is what matters, not its zone. Walks back at most
+    10 calendar days as a guard against a broken trading calendar.
     """
-    # sf_preflight's module scope is stdlib-only, so this import is cheap and
-    # cannot cycle (sf_preflight deliberately never imports this module).
-    from sf_preflight import _previous_trading_day_str
+    from zoneinfo import ZoneInfo
 
-    return _previous_trading_day_str(reference)
+    from nousergon_lib.trading_calendar import is_trading_day
+
+    now = reference or datetime.now(timezone.utc)
+    candidate = now.astimezone(ZoneInfo("America/New_York")).date()
+    for _ in range(10):
+        candidate -= timedelta(days=1)
+        if is_trading_day(candidate):
+            return candidate.isoformat()
+    raise RuntimeError("Could not find a trading day within the last 10 days")
 
 
 def _arctic_spy_last_date(bucket: str) -> "date | None":

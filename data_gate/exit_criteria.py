@@ -67,7 +67,6 @@ __all__ = [
     "SCHEDULE_EOD",
     "SCHEDULE_MORNING",
     "SCHEDULE_WEEKLY",
-    "V1_DATA_STAGE_KEY",
     "VENDOR_DIVERGENCE_DAILY_DAYS",
     "VENDOR_DIVERGENCE_METRIC_KEY",
     "collect_cycles",
@@ -78,7 +77,6 @@ __all__ = [
     "read_eod_universe_covered",
     "read_executor_collection_writes_zero",
     "read_sustained_window",
-    "read_v1_data_stage_quiet",
     "read_vendor_divergence_daily",
     "read_vendor_divergence_emitted",
     "schedule_cadence",
@@ -157,10 +155,6 @@ PHASE3_SATURDAYS = 4
 PHASE1_COST_BASELINE_KEY = "metrics/cost/monthly/latest.json"
 PHASE1_COST_BASELINE_WEEKS = 4
 
-#: The two criteria with no emitter anywhere today. Named as constants so the
-#: UNMEASURABLE row cites the key its future producer must write, and so a
-#: search for the key finds the consumer that is already waiting for it.
-V1_DATA_STAGE_KEY = "metrics/v1_data_stage/executions_since_cutover.json"
 EXECUTOR_WRITES_KEY = "metrics/executor_profile/collection_writes/latest.json"
 
 _SOURCE_CYCLES = "data_collection/runs/<unit>/<trading_day>/ + the committed stack schedules"
@@ -1199,144 +1193,6 @@ def _pending(key: str, what: str, reader: str) -> Reading:
         evidence=(key,),
         unmeasurable=True,
         source="no emitter",
-    )
-
-
-def read_v1_data_stage_quiet(store: GateStore) -> Reading:
-    """Phase 1's "v1 SF data-stage executions since cutover = 0".
-
-    Reads the document ``data_gate/producers/v1_data_stage.py`` publishes. Three
-    shapes are refused as UNMEASURABLE rather than graded, because each would
-    otherwise read as a quiet that nobody measured:
-
-    * a document that does not survey EVERY v1 state machine
-      (``data_gate.cutover.V1_STATE_MACHINE_NAMES``) — the pre-I11265 producer
-      surveyed only the weekly machine and would read 0 over the two daily
-      pipelines the decoupled cutover leaves running (alpha-engine-config-I11265);
-    * a document measured from a cutover instant other than the committed one
-      (``data_gate.cutover.CUTOVER_UTC``) — e.g. the pre-cutover placeholder
-      baseline still in S3 the morning after the merge;
-    * a document whose ``as_of`` precedes its own ``cutover_utc`` — a survey
-      taken before the window it describes began.
-
-    The detail renders the per-machine breakdown, so a non-zero reading names its
-    pipeline (I11265 deliverable 4).
-    """
-    from data_gate.cutover import (
-        ACKNOWLEDGED_V1_DATA_STAGE_EXECUTIONS,
-        CUTOVER_UTC,
-        V1_STATE_MACHINE_NAMES,
-        cutover_instant,
-    )
-
-    read = read_store_document(store, V1_DATA_STAGE_KEY)
-    if read.problem is not None:
-        return Reading(
-            met=False,
-            detail=f"could not read {V1_DATA_STAGE_KEY}: {read.problem}",
-            evidence=(V1_DATA_STAGE_KEY,),
-            unmeasurable=True,
-            source=_SOURCE_STORE,
-        )
-    if read.absent:
-        return _pending(
-            V1_DATA_STAGE_KEY,
-            "Phase 1 exits only when the v1 Step Functions data stages have run ZERO times "
-            "since the cutover.",
-            "an emitter that records the cutover instant and counts states:ListExecutions over "
-            "the v1 data-stage machines since it",
-        )
-    document = read.document or {}
-    as_of = str(document.get("as_of") or "")
-
-    def _refuse(why: str) -> Reading:
-        return Reading(
-            met=False,
-            detail=f"{V1_DATA_STAGE_KEY}: {why}",
-            evidence=(V1_DATA_STAGE_KEY,),
-            unmeasurable=True,
-            source=_SOURCE_STORE,
-            as_of=as_of,
-        )
-
-    count = document.get("executions_since_cutover")
-    try:
-        executions = int(count)
-    except (TypeError, ValueError):
-        return _refuse(
-            f"carries executions_since_cutover={count!r}, which is not a count. A field the "
-            "exit counts on that does not parse is a finding, not a zero."
-        )
-    per_machine = document.get("per_state_machine")
-    if not isinstance(per_machine, dict):
-        per_machine = {}
-    unsurveyed = [name for name in V1_STATE_MACHINE_NAMES if name not in per_machine]
-    if unsurveyed:
-        return _refuse(
-            f"does not survey {unsurveyed}. The decoupled cutover leaves all three v1 state "
-            "machines running, so a document blind to any of them would read 0 whether or not "
-            "that pipeline's data stages were removed (alpha-engine-config-I11265)."
-        )
-    declared = str(document.get("cutover_utc") or "")
-    if declared != CUTOVER_UTC:
-        return _refuse(
-            f"was measured from cutover_utc={declared!r}, not the committed cutover instant "
-            f"{CUTOVER_UTC} (data_gate/cutover.py). A count over a different window is not "
-            "a reading about this cutover."
-        )
-    try:
-        if cutover_instant(as_of) < cutover_instant(declared):
-            return _refuse(
-                f"was measured at {as_of}, before its own cutover {declared}; a survey of a "
-                "window that had not begun counts nothing."
-            )
-    except ValueError as exc:
-        return _refuse(f"carries an unparseable instant: {exc}")
-    counts: dict[str, int] = {}
-    for name in V1_STATE_MACHINE_NAMES:
-        row = per_machine[name]
-        try:
-            counts[name] = int(row.get("executions_since_cutover") if isinstance(row, dict) else row)
-        except (TypeError, ValueError):
-            return _refuse(f"per_state_machine[{name!r}]={row!r} is not a count.")
-    if sum(counts.values()) != executions:
-        return _refuse(
-            f"reports a total of {executions} but its per-machine counts {counts} sum to "
-            f"{sum(counts.values())}; a document that disagrees with itself is not a reading."
-        )
-    # alpha-engine-config-I10793 option 1: subtract only the NAMED, CLOSED list in
-    # data_gate.cutover, and only when the document's own ARN list carries the entry.
-    # A document without ARNs acknowledges nothing, so this fails closed.
-    arns = document.get("data_stage_execution_arns")
-    arn_set = {str(a) for a in arns} if isinstance(arns, list) else set()
-    acknowledged: list[str] = []
-    for machine, execution, _citation in ACKNOWLEDGED_V1_DATA_STAGE_EXECUTIONS:
-        suffix = f":execution:{machine}:{execution}"
-        if machine in counts and any(a.endswith(suffix) for a in arn_set):
-            counts[machine] -= 1
-            acknowledged.append(f"{machine}:{execution}")
-    if any(n < 0 for n in counts.values()):
-        return _refuse(
-            f"acknowledges {acknowledged} but its per-machine counts go negative; a document "
-            "that lists more executions than it counts is not a reading."
-        )
-    residual = executions - len(acknowledged)
-    breakdown = ", ".join(f"{name}={n}" for name, n in counts.items())
-    ack_note = (
-        f"; {len(acknowledged)} acknowledged by ruling and not counted ({', '.join(acknowledged)}, "
-        "alpha-engine-config-I10793 option 1)"
-        if acknowledged
-        else ""
-    )
-    return Reading(
-        met=residual == 0,
-        detail=(
-            f"{V1_DATA_STAGE_KEY}: {residual} v1 data-stage execution(s) since the cutover at "
-            f"{declared} ({breakdown}){ack_note}; the exit requires 0"
-        ),
-        evidence=(V1_DATA_STAGE_KEY,),
-        source=_SOURCE_STORE,
-        as_of=as_of,
     )
 
 

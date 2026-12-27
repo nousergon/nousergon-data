@@ -115,7 +115,6 @@ EXIT_CRITERION_CLAUSES: tuple[str, ...] = (
     "data.phase1.consecutive_eod_cycles",
     "data.phase1.consecutive_morning_cycles",
     "data.phase1.consecutive_weekly_cycles",
-    "data.phase1.v1_data_stage_quiet",
     "data.phase1.triggers_reconciled",
     "data.phase1.cost_baseline_measured",
     "data.phase2.eod_universe_covered",
@@ -1758,18 +1757,6 @@ def _clause_board_collector_code_identity(cycles: xc.CycleSet) -> Clause:
     )
 
 
-def _clause_phase1_v1_data_stage_quiet(store: ev.GateStore) -> Clause:
-    return _exit_clause(
-        "data.phase1.v1_data_stage_quiet",
-        (
-            "v1 Step Functions data-stage executions since the cutover = 0 — the collector is "
-            "not running twice (plan §6 phase-1 exit)"
-        ),
-        xc.read_v1_data_stage_quiet(store),
-        phase="data-phase1",
-    )
-
-
 def _clause_phase1_triggers_reconciled(
     store: ev.GateStore, units: list[Unit], *, trading_day: dt.date
 ) -> Clause:
@@ -2113,7 +2100,6 @@ def generate(store: ev.GateStore, units: list[Unit], phases, *, trading_day: dt.
     clauses.append(_clause_reliability_morning_streak(morning))
     clauses.append(_clause_reliability_weekly_streak(weekly))
     clauses.append(_clause_board_collector_code_identity(weekly))
-    clauses.append(_clause_phase1_v1_data_stage_quiet(store))
     clauses.append(_clause_phase1_triggers_reconciled(store, units, trading_day=trading_day))
     clauses.append(_clause_phase1_cost_baseline_measured(store))
     clauses.append(_clause_phase2_eod_universe_covered(store, trading_day=trading_day, units=units))

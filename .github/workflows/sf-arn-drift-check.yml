@@ -1,9 +1,7 @@
 name: SF-ARN Drift Check
 
-# Catches drift on four config#1464 axes: EventBridge rule stateMachineArn
-# drift, Step Function LoggingConfiguration drift, SF lambda:invoke
-# states referencing Lambdas that don't exist live, and SF definition drift
-# (codified vs live vs S3-staged — see check-definition-drift.py).
+# Compares what this repository declares with live AWS: event rules, paused
+# automation, schedules and playbook triggers.
 #
 # NOT a pull_request check (Brian ruling 2026-08-10). Every step here
 # compares CODIFIED source against LIVE AWS. That comparison says nothing
@@ -23,38 +21,20 @@ name: SF-ARN Drift Check
 # Corollary for anything added below: if a step reads live AWS, it belongs
 # on this trigger set. If a future step grades the DIFF (codified vs
 # codified), it belongs in ci.yml, not here.
-#
-# infrastructure/eventbridge/check-drift.py and
-# infrastructure/step-functions/check-drift.py were merged code-complete
-# and unit-tested in #607 (2026-07-03) but had nothing invoking them until
-# now — the blocker was this PAT lacking `workflow` scope (config#1372,
-# closed 2026-07-06) plus the OIDC role lacking the events:*/states:*/
-# lambda:GetFunction permissions the scripts need (companion PR in
-# crucible-executor, config#1464) to avoid failing on AccessDenied instead
-# of real drift. infrastructure/step-functions/check-lambda-existence.py is
-# new in this same PR (previously proposed, 2026-07-08, never built).
-#
-# AWS auth: OIDC -> github-actions-iam-drift-check role (defined in
-# crucible-executor; trust policy permits both crucible-executor and
-# nousergon-data). Same identity iam-drift-check.yml already uses.
 
 on:
   push:
     branches: [main]
     paths:
       - 'infrastructure/eventbridge/**'
-      - 'infrastructure/step-functions/**'
       - 'infrastructure/lambdas/**/deploy.sh'
       - 'infrastructure/cloudformation/alpha-engine-orchestration.yaml'
       - 'infrastructure/deploy-infrastructure.sh'
-      - 'infrastructure/step_function*.json'
       - 'infrastructure/scheduler/**'
       - 'infrastructure/automation_pause.json'
       - 'infrastructure/automation_pause.py'
       - 'infrastructure/overseer/arming.py'
       - 'infrastructure/overseer/playbooks.yaml'
-      - 'infrastructure/weekly_cadence.json'
-      - 'infrastructure/weekly_cadence_drift.py'
       - '.github/workflows/sf-arn-drift-check.yml'
   schedule:
     - cron: '30 9 * * *'   # daily, alongside the IAM sweep
@@ -78,32 +58,16 @@ env:
   WORKFLOW_HEALTH_FINDING_STEPS: |
     Scheduled-automation pause still holds (live)
     Overseer playbook arming (declared pause vs live, live)
-    Weekly exercise-cadence drift (manifest vs live SSM)
     EventBridge SF-ARN drift (codified vs live)
-    SF LoggingConfiguration drift (codified vs live)
-    SF lambda:invoke Lambda-existence check (codified vs live)
-    Lambda timeout drift (codified table vs live)
-    SF definition drift (codified vs live vs S3-staged)
     EventBridge Scheduler rule drift (fleet-wide, codified vs live)
     Playbook trigger surface drift (playbooks.yaml vs live AWS)
-    Duration-floor calibration drift (STATE_DURATION_FLOORS_SEC vs live SF history)
     Drift-check gate (fail the job on any failed check above)
   WORKFLOW_HEALTH_FINDING_ISSUE: alpha-engine-config-I3697
   WORKFLOW_HEALTH_FINDING_REASON: >-
-    Nine independent drift detectors plus the gate that reddens the job
-    on any of them. Each exits 1 when codified state and live AWS have
-    diverged - the finding, not a broken check. All nine are
-    continue-on-error and still report conclusion=failure to the jobs API,
-    so each must be named here or the workflow stays un-muted: measured
-    2026-08-31 over the 14-day window, the FIRST failing step was
-    'Scheduled-automation pause still holds (live)' 42 times, the gate 15,
-    'SF definition drift' 3 and the lambda-existence check once.
-    'Lambda timeout drift' joined the surface on 2026-09-01 and is declared
-    with them.
-    'Configure AWS credentials via OIDC', 'Publish the arming record'
-    and 'Paused-component alarm actions reconciled with the manifest'
-    are deliberately NOT declared: the last is REMEDIATION, and a
-    remediation step failing is a real break, not a finding.
+    Independent drift detectors plus the gate that reddens the job on any of
+    them. Each exits 1 when declared state and live AWS have diverged: the
+    finding, not a broken check. The paused-component alarm step is
+    remediation, so its failure is a real break and is not declared here.
 
 jobs:
   drift-check:
@@ -213,60 +177,10 @@ jobs:
         if: always()
         run: python3 infrastructure/overseer/arming.py --report --json | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # config#6701 deliverable 3-wiring: the declared weekly exercise-cadence
-      # manifest vs the live SSM parameter, out-of-band of deploys (the deploy
-      # path runs --enforce; this catches drift BETWEEN deploys). AccessDenied
-      # here means ops-PR538's grant has not been applied yet — the DAILY
-      # scheduled run staying red is the form-3 detector for that
-      # operator-gated apply. (This step carried the first `if:` excluding the
-      # PR path; the whole workflow now excludes it, so the guard is gone.)
-      - name: Weekly exercise-cadence drift (manifest vs live SSM)
-        id: cadence_drift
-        continue-on-error: true
-        run: python3 infrastructure/weekly_cadence_drift.py --check
-
       - name: EventBridge SF-ARN drift (codified vs live)
         id: eventbridge_arn_drift
         continue-on-error: true
         run: python3 infrastructure/eventbridge/check-drift.py
-
-      - name: SF LoggingConfiguration drift (codified vs live)
-        id: sf_logging_drift
-        continue-on-error: true
-        run: python3 infrastructure/step-functions/check-drift.py
-
-      # alpha-engine-config-I9702. The sibling above asks whether a referenced
-      # Lambda EXISTS; this asks whether the timeout this repo has codified for
-      # it is still the timeout it carries. Those timeouts are what
-      # tests/test_sf_lambda_timeout_ordering.py grades every stage's declared
-      # `TimeoutSeconds` against, and they are deployed from four other
-      # repositories — so the table drifts on someone else's merge and nothing
-      # here notices. The assertion existed as a test guarded by
-      # `SF_TIMEOUT_LIVE_CHECK`, set in no workflow anywhere, and had therefore
-      # never run. Belongs on this trigger set by this file's own criterion:
-      # it reads live AWS.
-      - name: Lambda timeout drift (codified table vs live)
-        id: lambda_timeout_drift
-        continue-on-error: true
-        run: python3 infrastructure/step-functions/check-lambda-timeout-drift.py
-
-      - name: SF lambda:invoke Lambda-existence check (codified vs live)
-        id: sf_lambda_existence
-        continue-on-error: true
-        run: python3 infrastructure/step-functions/check-lambda-existence.py
-
-      # The invariant here is "deployed truth == repo source", which only
-      # exists once the branch is pushed: on a PR that changes
-      # infrastructure/step_function*.json — the legitimate change mechanism —
-      # the diff IS the divergence, and the restamp happens at deploy,
-      # post-merge (config#2273). This check blocked the Director-terminal-
-      # failure PR through three escalation cycles before it was carved off
-      # the PR path (alpha-engine-config-I6591). Fleet-wide runs also happen
-      # on every merge via deploy-infrastructure.yml, right after the deploy.
-      - name: SF definition drift (codified vs live vs S3-staged)
-        id: sf_definition_drift
-        continue-on-error: true
-        run: python3 infrastructure/step-functions/check-definition-drift.py
 
       # alpha-engine-config-I5805. The out-of-band half of schedule coverage:
       # this catches what no merge can see — a rule disabled or retimed in the console, or one belonging to
@@ -302,56 +216,6 @@ jobs:
         continue-on-error: true
         if: github.event_name != 'push'
         run: python3 infrastructure/overseer/trigger_surface_drift.py
-
-      # alpha-engine-config-I10164 part 2. execution_digest.py's
-      # STATE_DURATION_FLOORS_SEC is a hand-typed table — the exact defect
-      # class this workflow's other ten checks already guard against, one
-      # level up: those compare codified infrastructure against live AWS;
-      # this compares a codified NUMBER against what live SF execution
-      # history says it should be. Two entries rotted silently in the same
-      # commit (config-I6857) before anyone measured either: one sat above
-      # the median of every healthy run (chronic false positive, caught only
-      # because it happened to fire), the other sat below every genuine run
-      # and missed a confirmed-broken execution (never caught at all). This
-      # step is the periodic re-derivation so a third entry cannot rot the
-      # same way without a daily, gated signal.
-      #
-      # boto3, not the `aws` CLI subprocess shape the other checks in this
-      # file use: floor_calibration.py shares its execution-history parsing
-      # (parse_task_state_durations, fetch_execution_history) with
-      # execution_digest.py itself — the Lambda's own runtime code — so the
-      # calibration math is checked against literally the same function the
-      # digest renders from, not a reimplementation that could drift from it.
-      - name: Install boto3 for the floor-calibration check
-        run: pip install --quiet boto3
-
-      # alpha-engine-config-I11792. The check samples every SUCCEEDED
-      # execution, and re-reading all of their full histories cost ~1,000
-      # GetExecutionHistory calls (billed Step Functions egress) on EVERY run.
-      # A SUCCEEDED execution's history never changes, so the per-execution
-      # numbers are cached across runs and only executions new since the last
-      # run are read. Restore by prefix (newest wins), save under a fresh
-      # run-scoped key because a cache key is immutable once written. A cache
-      # miss is a full re-read, never a different verdict. The file lives
-      # under the workspace because hashFiles() cannot see outside it.
-      - name: Restore the floor-calibration sample cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: .floor-calibration-cache/samples.json
-          key: floor-calibration-samples-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: floor-calibration-samples-
-
-      - name: Duration-floor calibration drift (STATE_DURATION_FLOORS_SEC vs live SF history)
-        id: floor_calibration_drift
-        continue-on-error: true
-        run: python3 infrastructure/lambdas/sf-telegram-notifier/floor_calibration.py --check --cache .floor-calibration-cache/samples.json
-
-      - name: Save the floor-calibration sample cache
-        if: always() && hashFiles('.floor-calibration-cache/samples.json') != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: .floor-calibration-cache/samples.json
-          key: floor-calibration-samples-${{ github.run_id }}-${{ github.run_attempt }}
 
       # ── THE GATE ────────────────────────────────────────────────────────────
       # alpha-engine-config-I9121. Every check above is INDEPENDENT — a
@@ -390,15 +254,9 @@ jobs:
           OUTCOMES: |
             pause_check=${{ steps.pause_check.outcome }}
             arming_check=${{ steps.arming_check.outcome }}
-            cadence_drift=${{ steps.cadence_drift.outcome }}
             eventbridge_arn_drift=${{ steps.eventbridge_arn_drift.outcome }}
-            sf_logging_drift=${{ steps.sf_logging_drift.outcome }}
-            sf_lambda_existence=${{ steps.sf_lambda_existence.outcome }}
-            lambda_timeout_drift=${{ steps.lambda_timeout_drift.outcome }}
-            sf_definition_drift=${{ steps.sf_definition_drift.outcome }}
             scheduler_rule_drift=${{ steps.scheduler_rule_drift.outcome }}
             trigger_surface_drift=${{ steps.trigger_surface_drift.outcome }}
-            floor_calibration_drift=${{ steps.floor_calibration_drift.outcome }}
         run: |
           failed=0
           echo "### Drift-check outcomes" >> "$GITHUB_STEP_SUMMARY"

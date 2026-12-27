@@ -48,10 +48,6 @@ def test_the_template_still_parses_to_resources():
     """Guards the guard: an empty parse would pass the check below vacuously."""
     resources = _resources()
     assert resources, "no Resources parsed from the orchestration template"
-    assert any(
-        isinstance(res, dict) and res.get("Type") == "AWS::StepFunctions::StateMachine"
-        for res in resources.values()
-    ), "the orchestration template parsed without its state machines"
 
 
 def test_the_stack_declares_no_cloudwatch_alarm():

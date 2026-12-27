@@ -31,14 +31,13 @@ WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 REQUIRED = {
     "test": ("ci.yml", "test"),
     "iam-policy-change-guard": ("iam-policy-change-guard.yml", "iam-policy-change-guard"),
-    "rehearsal-path-guard": ("rehearsal-path-guard.yml", "rehearsal-path-guard"),
     "guard / merge-group required-check guard": ("merge-group-required-check-guard.yml", "guard"),
 }
 
 # PR-scoped guards whose verdict depends on the PR's labels/body: on a queue
 # entry the payload has no `pull_request`, so they must resolve the PR from
 # `merge_group.head_ref` and fail closed when they cannot.
-PR_SCOPED = ("iam-policy-change-guard.yml", "rehearsal-path-guard.yml")
+PR_SCOPED = ("iam-policy-change-guard.yml",)
 
 
 def _load(name: str) -> dict:

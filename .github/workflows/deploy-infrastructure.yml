@@ -1,24 +1,14 @@
 name: Deploy Infrastructure
 
-# Stamp + deploy the orchestration SF + CF stack on every push to main so the
-# deploy-drift preflight never halts the weekday/Saturday pipelines on a stale
-# SHA. The drift probe's contract is "SF/CF stamp == origin/main HEAD" — any
-# commit to main that doesn't rebuild this stack breaks that contract.
-#
-# No path filter: every main commit restamps, regardless of whether the
-# commit touched infrastructure/. This is the deliberate trade-off. 30s of
-# no-op CF update-stack + SF update-state-machine per merge in exchange for
-# eliminating the entire drift class. Cost is ~nothing; benefit is the
-# pipeline never silently halts on stamp drift again.
-#
-# Template-content changes (adding an alarm, modifying a rule) still work
-# here because apply.sh in nous-ergon-ops/infrastructure/iam/ is the
-# source of truth for the GHA role's policy and will have been applied
-# before the PR merges.
+# Deploys the shared-parts stack when its template or script changes.
 
 on:
   push:
     branches: [main]
+    paths:
+      - 'infrastructure/cloudformation/alpha-engine-orchestration.yaml'
+      - 'infrastructure/deploy-infrastructure.sh'
+      - '.github/workflows/deploy-infrastructure.yml'
   workflow_dispatch:
 
 concurrency:
@@ -31,11 +21,9 @@ permissions:
 
 jobs:
   deploy-infrastructure:
-    name: Stamp SF + CF with main HEAD
+    name: Deploy the shared-parts stack
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    outputs:
-      blast_radius_message: ${{ steps.blast_radius.outputs.message }}
 
     steps:
       - name: Checkout
@@ -66,7 +54,7 @@ jobs:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/github-actions-cfn-sf-stack-deploy
           aws-region: us-east-1
 
-      - name: Deploy orchestration infrastructure
+      - name: Deploy the stack
         env:
           GITHUB_SHA: ${{ github.sha }}
         run: bash infrastructure/deploy-infrastructure.sh
@@ -78,21 +66,6 @@ jobs:
             --query "Stacks[0].[StackStatus,Tags[?Key=='git-sha'].Value|[0]]" \
             --output text
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: '3.11'
-
-      - name: Install drift-check alerting dependency
-        # Base package only (no [arcticdb,flow-doctor,rag,contracts] extras —
-        # those are for other subsystems; alerts.publish needs none of them).
-        # Same pin as requirements.txt so this step's nousergon_lib.alerts
-        # behavior never drifts from the rest of the repo's alerting.
-        run: pip install "nousergon-lib @ git+https://github.com/nousergon/nousergon-lib@v0.124.229"
-
-      - name: Verify SF definitions match live + S3-staged copies (config#2391)
-        run: python3 infrastructure/step-functions/check-definition-drift.py
-
       - name: Append to system-wide deploy changelog
         if: always()
         uses: nousergon/nousergon-docs/.github/actions/append-changelog@8a904b7a817901f2520dd87131ff307ed97fee02 # main
@@ -100,37 +73,10 @@ jobs:
           deploy_status: ${{ job.status == 'success' && 'success' || 'failure' }}
           deploy_workflow: deploy-infrastructure.yml
 
-      # alpha-engine-config-I7800: computed unconditionally (always()) so it
-      # runs on both a clean deploy (harmless, unused) and a failure (visible
-      # in this job's own log/output either way). Pure stdlib
-      # (datetime/zoneinfo) — no pip install, so it can't itself fail on a
-      # dependency problem and mask the real deploy failure this step exists
-      # to annotate. Threaded into notify-main-failure's Telegram alert below
-      # (alpha-engine-config-I7935) via `outputs.blast_radius_message`.
-      - name: Compute blast radius (I7800)
-        id: blast_radius
-        if: always()
-        run: |
-          MSG="$(python3 infrastructure/deploy_blast_radius.py --message-only)"
-          echo "message<<BLASTRADIUS_EOF" >> "$GITHUB_OUTPUT"
-          echo "$MSG" >> "$GITHUB_OUTPUT"
-          echo "BLASTRADIUS_EOF" >> "$GITHUB_OUTPUT"
-          echo "$MSG"
-
   # Alert (Telegram) on genuine post-merge failure of this workflow on the
   # default branch. Reusable workflow + transport in nousergon-lib. config#1128.
-  #
-  # alpha-engine-config-I7935: pinned to nousergon-lib-PR343's squash-merge
-  # commit on nousergon-lib@main (fe3fbbb5e1969b4eb4e767bb1a9e94ff9cd6ec33,
-  # verified 0 commits behind main — a real main commit, never a branch/PR
-  # commit that could be garbage-collected). That commit added the opt-in
-  # `blast_radius_message` input this job now threads through, naming the
-  # concrete downstream consequence (which scheduled pipeline halts, and
-  # when) in the fallback Telegram alert.
   notify-main-failure:
     needs: [deploy-infrastructure]
     if: ${{ always() && github.ref == 'refs/heads/main' && (failure() || (contains(needs.*.result, 'cancelled') && !cancelled())) }}
     uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@fe3fbbb5e1969b4eb4e767bb1a9e94ff9cd6ec33 # main
-    with:
-      blast_radius_message: ${{ needs.deploy-infrastructure.outputs.blast_radius_message }}
     secrets: inherit

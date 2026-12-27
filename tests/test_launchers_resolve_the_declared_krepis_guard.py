@@ -55,7 +55,6 @@ the spot, then restore both defaults — is `alpha-engine-config-I7383`.
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -184,68 +183,6 @@ def test_every_launcher_defaults_to_the_interpreter_its_host_has():
                     f"{CO_TENANT!r}, the venv that spot's own bootstrap builds, "
                     "until alpha-engine-config-I7383 installs the guard there."
                 )
-
-
-def test_spot_hosted_launchers_are_really_spot_hosted():
-    """SPOT_HOSTED_LAUNCHERS is an exemption from the strict guard rule, so its
-    membership is re-derived rather than trusted: a script named there must be
-    reachable from an SSM command array in `infrastructure/step_function.json`
-    that targets `$.ec2_instance_id`.
-
-    Without this, a dashboard-box launcher could be added to the set to silence
-    a failing assertion, which is the shape this test exists to prevent one
-    level up.
-    """
-    sf_path = _INFRA / "step_function.json"
-    data = json.loads(sf_path.read_text())
-
-    spot_targeted_text: list[str] = []
-
-    def walk(node):
-        if isinstance(node, dict):
-            for state in (node.get("States") or {}).values():
-                if not isinstance(state, dict):
-                    continue
-                params = state.get("Parameters")
-                if isinstance(params, dict) and params.get("InstanceIds.$") == "$.ec2_instance_id":
-                    spot_targeted_text.append(json.dumps(params))
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    walk(data)
-    assert spot_targeted_text, (
-        "no state in step_function.json targets $.ec2_instance_id — either the "
-        "definition's shape moved or the spot dispatch was removed; this "
-        "derivation must be fixed before its exemption can be trusted."
-    )
-    joined = "\n".join(spot_targeted_text)
-
-    # `_spot_common.sh` is never named in a command array — it is SOURCED by the
-    # spot_*.sh scripts that are. Treat it as spot-hosted iff at least one
-    # script that sources it is.
-    sourcing_common = {
-        p.name
-        for p in _shell_scripts()
-        if "_spot_common.sh" in p.read_text() and p.name != "_spot_common.sh"
-    }
-
-    for name in sorted(SPOT_HOSTED_LAUNCHERS):
-        if name == "_spot_common.sh":
-            reached = any(n in joined for n in sourcing_common)
-            detail = f"no script sourcing it appears in a spot-targeted command (checked {sorted(sourcing_common)})"
-        else:
-            reached = name in joined
-            detail = "it appears in no spot-targeted command array"
-        assert reached, (
-            f"{name} is exempted from the {GUARD!r} rule on the grounds that it "
-            f"runs on the ephemeral spot, but {detail}. Either it runs on the "
-            "dashboard box — in which case it must resolve the guard and the "
-            "exemption does not apply — or this derivation no longer matches "
-            "the definition's shape."
-        )
 
 
 def test_the_env_var_override_is_preserved():

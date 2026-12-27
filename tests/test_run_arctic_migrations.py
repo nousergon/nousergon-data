@@ -111,11 +111,11 @@ class _FakeSfn:
 
 
 def test_running_pipeline_executions_returns_running_names(mod, monkeypatch):
-    sfn = _FakeSfn(running=["ne-preopen-trading-pipeline"])
+    sfn = _FakeSfn(running=["ne-data-collection-morning"])
     monkeypatch.setattr(mod, "_stepfunctions_client", lambda region: sfn)
     out = mod.running_pipeline_executions(region="us-east-1")
-    assert out == ["ne-preopen-trading-pipeline"]
-    assert len(sfn.calls) == 3  # all three guarded pipelines probed
+    assert out == ["ne-data-collection-morning"]
+    assert len(sfn.calls) == len(mod.GUARDED_PIPELINES)  # every one is probed
 
 
 def test_running_pipeline_executions_none_running(mod, monkeypatch):
@@ -125,7 +125,7 @@ def test_running_pipeline_executions_none_running(mod, monkeypatch):
 
 
 def test_running_pipeline_executions_raises_mutex_probe_error_on_api_failure(mod, monkeypatch):
-    sfn = _FakeSfn(error_for="ne-weekly-freshness-pipeline")
+    sfn = _FakeSfn(error_for="ne-data-collection-weekly")
     monkeypatch.setattr(mod, "_stepfunctions_client", lambda region: sfn)
     with pytest.raises(mod.MutexProbeError):
         mod.running_pipeline_executions(region="us-east-1")
@@ -214,7 +214,7 @@ def _forbid_arctic_open(mod, monkeypatch):
 def test_run_refuses_cleanly_when_mutex_active_no_writes_attempted(mod, monkeypatch):
     recorded = _stub_side_effects(mod, monkeypatch)
     _forbid_arctic_open(mod, monkeypatch)
-    monkeypatch.setattr(mod, "running_pipeline_executions", lambda region: ["ne-preopen-trading-pipeline"])
+    monkeypatch.setattr(mod, "running_pipeline_executions", lambda region: ["ne-data-collection-morning"])
 
     rc = mod.run(_args(mod))
     assert rc == 0

@@ -28,11 +28,6 @@ _EXPECTED_LAUNCHERS = frozenset(
         "canary-replay-dispatcher",
         "alert-drain-dispatcher",
         "arctic-migration-dispatcher",
-        # nousergon-data#975 — per-execution ephemeral dispatch box for the
-        # weekly SF, retiring the always-on dashboard-box target. Carries
-        # terminate-on-failure coverage plus a 13h InstanceInitiatedShutdown
-        # watchdog sized past the SF's own 12h TimeoutSeconds.
-        "weekly-freshness-spot-dispatcher",
         # alpha-engine-config-I5208 / ARCHITECTURE §47 — daily Think Tank off
         # the 900s Lambda ceiling onto spot. Since alpha-engine-config-I11597
         # a SELF-STARTING launch: the job and its power-off ride the launch as

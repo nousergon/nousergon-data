@@ -4,12 +4,11 @@ name: Data-collection phase-exit metrics
 # (alpha-engine-config-I11058; producers landed CLI-only in
 # nousergon-data-PR1797 / alpha-engine-config-I11035, -I11036).
 #
-# `data_gate.producers.v1_data_stage` and `.executor_profile` are
+# `data_gate.producers.executor_profile` and its siblings are
 # `python -m` entry points with argparse mains. Until this workflow, nothing
-# in the fleet ever invoked them: the S3 keys `data.phase1.v1_data_stage_quiet`
-# and `data.phase2.executor_collection_writes_zero` read were never written,
-# and both clauses report UNMEASURABLE forever (`alpha-engine-config-I11035`,
-# `-I11036`).
+# in the fleet ever invoked them: the S3 key
+# that `data.phase2.executor_collection_writes_zero` reads was never written,
+# and the clause reported UNMEASURABLE forever.
 #
 # ── `cost_monthly` is a THIRD job here, not a separate workflow ─────────
 #
@@ -70,13 +69,11 @@ name: Data-collection phase-exit metrics
 # ── IAM: a NEW role, not yet applied ────────────────────────────────────
 #
 # `github-actions-data-collection-phase-exit-metrics` needs:
-#   states:ListExecutions, states:GetExecutionHistory on
-#     arn:aws:states:us-east-1:<account>:stateMachine:ne-weekly-freshness-pipeline
 #   s3:ListBucket, s3:GetObject on nousergon-fleet-cloudtrail-archive
 #     (prefix AWSLogs/<account>/CloudTrail/*)
 #   s3:PutObject on alpha-engine-research
-#     data_collection/metrics/{v1_data_stage,executor_profile}/* and
-#     data_collection/runs/{v1_data_stage,executor_profile}/*
+#     data_collection/metrics/executor_profile/* and
+#     data_collection/runs/executor_profile/*
 # Codified in `nous-ergon-ops` (out of this repo's tier — IAM is private),
 # tracked as `alpha-engine-config-I11061` (filed alongside this PR). Until
 # that stack is applied this job fails loud on the identity read-back below
@@ -115,48 +112,6 @@ env:
   PHASE_EXIT_ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/github-actions-data-collection-phase-exit-metrics
 
 jobs:
-  v1_data_stage:
-    name: v1_data_stage phase-exit metric
-    if: ${{ !inputs.drill_only }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write   # OIDC only; no long-lived AWS keys in this repository
-    steps:
-      - name: Repository variables are set
-        run: |
-          if [ -z "$AWS_ACCOUNT_ID" ]; then echo "::error::repository variable AWS_ACCOUNT_ID is not set - set it with: gh variable set AWS_ACCOUNT_ID --repo nousergon/nousergon-data --body '<12-digit-account-id>'"; exit 1; fi
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Mask the account id in this public log
-        run: echo "::add-mask::${{ vars.AWS_ACCOUNT_ID }}"
-
-      - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
-        with:
-          role-to-assume: ${{ env.PHASE_EXIT_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: python -m pip install --quiet -r requirements.txt
-
-      - name: Confirm the identity this job actually assumed
-        run: |
-          assumed="$(aws sts get-caller-identity --query Arn --output text)"
-          expected="${PHASE_EXIT_ROLE_ARN##*/}"
-          case "${assumed}" in *":assumed-role/${expected}/"*) echo "identity: ${assumed}" ;; *) echo "::error::this job assumed ${assumed}, not ${expected}. The role does not exist yet until the nous-ergon-ops stack granting it (alpha-engine-config-I11061) has been applied. That apply is OPERATOR-GATED as a security boundary, not automated — see the issue for the exact command. This job staying red until then is the detector, per pull-request-policy 4.2 form 3."; exit 1 ;; esac
-
-      - name: Run v1_data_stage producer
-        run: python -m data_gate.producers.v1_data_stage
-
   executor_profile:
     name: executor_profile phase-exit metric
     if: ${{ !inputs.drill_only }}
@@ -378,7 +333,7 @@ jobs:
   # tests/test_scheduled_workflow_reachability.py, by job NAME, with `needs:`
   # naming every other job and an `if` gated to the default branch.
   notify-main-failure:
-    needs: [v1_data_stage, executor_profile, cloudtrail_evidence, cost_monthly, trigger_observation]
+    needs: [executor_profile, cloudtrail_evidence, cost_monthly, trigger_observation]
     if: ${{ always() && github.ref == 'refs/heads/main' && (failure() || (contains(needs.*.result, 'cancelled') && !cancelled())) }}
     uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@5a434a599a4fba3e6201db43d6453c3ecffbba29 # main
     secrets: inherit
