@@ -76,12 +76,16 @@ Resources:
   # --------------------------------------------------------------------------
   AlertsTopic:
     Type: AWS::SNS::Topic
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TopicName: alpha-engine-alerts
       DisplayName: Alpha Engine Alerts
 
   AlertsSubscription:
     Type: AWS::SNS::Subscription
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TopicArn: !Ref AlertsTopic
       Protocol: email
@@ -110,6 +114,8 @@ Resources:
   # whichever comes first.
   AlertsMutedTopic:
     Type: AWS::SNS::Topic
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TopicName: alpha-engine-alerts-muted
       DisplayName: Alpha Engine Alerts (muted — crucible v2 build window)
@@ -159,6 +165,8 @@ Resources:
   # weekday/eod minute-bucket items remain permanent-but-benign as before.
   ExecutionMutexTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TableName: alpha-engine-sf-execution-mutex
       BillingMode: PAY_PER_REQUEST
@@ -568,6 +576,8 @@ Resources:
   # legitimate same-day workflow.
   StopTradingSchedule:
     Type: AWS::Scheduler::Schedule
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       Name: alpha-engine-stop-trading
       Description: Cost-guard backstop — stop trading EC2 at 10 PM PT if EOD SF didn't
@@ -724,6 +734,8 @@ Resources:
   # source that keeps the contract.
   AlertBusArchive:
     Type: AWS::Events::Archive
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       ArchiveName: nousergon-alerts-alert-v1
       Description: Every nousergon.alert.v1 event on nousergon-alerts, for replay (alpha-engine-config-I12323)
@@ -742,6 +754,8 @@ Resources:
   # every reader.
   AlertLogDeliveryStream:
     Type: AWS::KinesisFirehose::DeliveryStream
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       DeliveryStreamName: nousergon-alert-log
       DeliveryStreamType: DirectPut
@@ -764,6 +778,8 @@ Resources:
 
   AlertLogRule:
     Type: AWS::Events::Rule
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       Name: nousergon-alert-log
       Description: Every nousergon.alert.v1 event -> Firehose nousergon-alert-log -> s3 ops/alerts/v1/ (alpha-engine-config-I12323)
@@ -790,6 +806,8 @@ Resources:
   # (reason "Lifecycle Expiration") for thousands of noncurrent versions a day.
   ArcticDbObjectDeletedRule:
     Type: AWS::Events::Rule
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       Name: ne-arcticdb-object-deleted
       Description: S3 Object Deleted under alpha-engine-research/arcticdb/ (metric source for the delete alarm, config-I13040)
