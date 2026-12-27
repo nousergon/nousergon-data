@@ -3,10 +3,7 @@
 # nousergon-data-collection CloudFormation stack (alpha-engine-config-I10739).
 #
 # Run by .github/workflows/deploy-data-collection-stack.yml on every merge that
-# touches the stack, under github-actions-data-collection-stack-deploy. It is a
-# SEPARATE stack and a SEPARATE workflow from alpha-engine-orchestration /
-# deploy-infrastructure.yml on purpose: data collection is component 1 of 4 and
-# must not share a deploy path with the trading pipelines phase 4 tears down.
+# touches the stack, under github-actions-data-collection-stack-deploy.
 #
 # Usage:
 #   bash infrastructure/deploy-data-collection-stack.sh             # lint, stage, deploy, verify

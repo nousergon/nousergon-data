@@ -12,7 +12,6 @@ a v1 trigger can silently break the equivalence.
 from __future__ import annotations
 
 import datetime as dt
-import pathlib
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -20,8 +19,6 @@ import pytest
 from data_gate import cutover as cut
 
 ET = ZoneInfo("America/New_York")
-REPO = pathlib.Path(__file__).resolve().parent.parent
-ORCHESTRATION = REPO / "infrastructure" / "cloudformation" / "alpha-engine-orchestration.yaml"
 WINDOW_START = dt.time(18, 30)
 WINDOW_END = dt.time(23, 0)
 

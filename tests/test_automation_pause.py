@@ -18,14 +18,10 @@ tests assert the properties that make it findable and self-checking:
      a dated later ruling (``RULED_PAUSED_PIPELINE_TRIGGERS``). A pause that
      quietly swallowed the weekly SF trigger would read identically to a
      correct one in every other surface.
-  3. The four CloudFormation-owned rules that the manifest lists are ALSO pinned
-     ``State: DISABLED`` in the template. deploy-infrastructure.yml re-applies
-     the stack on every push to main, so a manifest entry alone would be undone
-     by the next merge — the exact silent-revert class this file exists for.
-  4. The check runs in CI, and it asserts the pause direction (paused ⇒
+  3. The check runs in CI, and it asserts the pause direction (paused ⇒
      DISABLED), which is the opposite of what check-schedule-drift.py asserts
      for everything else.
-  5. check-schedule-drift.py exempts paused schedules from its ``disabled``
+  4. check-schedule-drift.py exempts paused schedules from its ``disabled``
      finding by CONSULTING the manifest, not by a hardcoded list that would rot.
 """
 
@@ -44,7 +40,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 INFRA = REPO_ROOT / "infrastructure"
 MANIFEST_PATH = INFRA / "automation_pause.json"
 MODULE_PATH = INFRA / "automation_pause.py"
-CFN = INFRA / "cloudformation" / "alpha-engine-orchestration.yaml"
 DRIFT_CHECKER = INFRA / "scheduler" / "check-schedule-drift.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "sf-arn-drift-check.yml"
 
@@ -160,24 +155,6 @@ def test_paused_names_are_unique_across_surfaces(manifest, module):
         "EventBridge rules and Scheduler schedules are different APIs, not aliases"
     )
     assert len(module.paused_entries(manifest)) == len(events) + len(scheduler)
-
-
-def test_every_cfn_rule_flagged_in_the_manifest_is_actually_cfn_owned(manifest):
-    """The inverse: a rule pinned DISABLED in the template must be in the manifest."""
-    cfn_src = CFN.read_text(encoding="utf-8")
-    paused_events = set(manifest["paused"]["events_rules"])
-    for m in re.finditer(
-        r"^\s*Name: ([\w-]+)\s*$.*?^\s*State: (\w+)\s*$",
-        cfn_src,
-        re.MULTILINE | re.DOTALL,
-    ):
-        name, state = m.group(1), m.group(2)
-        if state == "DISABLED":
-            assert name in paused_events, (
-                f"{name} is DISABLED in the template but absent from "
-                "automation_pause.json — an undocumented disable is the thing "
-                "this manifest exists to prevent"
-            )
 
 
 def test_ci_runs_the_pause_check(module):

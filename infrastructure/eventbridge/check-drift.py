@@ -7,11 +7,7 @@ rename (config#1381: ``alpha-engine-{saturday,weekday}`` → ``ne-weekly-
 freshness-pipeline`` / ``ne-preopen-trading-pipeline``) silently orphaned
 several EventBridge rules that reference an SF ARN/name in their
 ``EventPattern`` — they kept matching the OLD name, so they simply stopped
-firing (no error, no alert). The two CFN-managed cron rules
-(``SaturdayTrigger`` / ``WeekdayPipelineSchedule`` in
-``infrastructure/cloudformation/alpha-engine-orchestration.yaml``) are safe
-from this because ``deploy-infrastructure.yml`` reconciles them on every
-push to main. The bitten rules were all managed OUTSIDE CloudFormation by
+firing (no error, no alert). The bitten rules were all managed by
 individual Lambda ``deploy.sh`` scripts under ``infrastructure/lambdas/*/``
 — those only reconcile the live rule when an OPERATOR manually re-runs
 ``deploy.sh`` (some only on ``--bootstrap``, i.e. never again after first

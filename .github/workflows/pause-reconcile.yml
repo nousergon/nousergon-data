@@ -126,8 +126,7 @@ jobs:
 
       # --publish writes the console row through the canonical envelope builder
       # rather than a second hand-rolled JSON shape (shared-code-policy: one
-      # shape, every call site). Same pin as requirements.txt, for the reason
-      # deploy-infrastructure.yml states.
+      # shape, every call site). Same pin as requirements.txt.
       - name: Install nousergon-lib (envelope builder for the console row)
         run: pip install "nousergon-lib @ git+https://github.com/nousergon/nousergon-lib@v0.124.229"
 

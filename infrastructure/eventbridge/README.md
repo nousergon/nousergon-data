@@ -16,12 +16,6 @@ comment for why). This script discovers them by scanning for an
 a new Lambda wiring this pattern is picked up automatically — no registry
 to maintain here.
 
-**Not covered:** the two CFN-managed cron rules (`SaturdayTrigger` /
-`WeekdayTrigger` in
-`infrastructure/cloudformation/alpha-engine-orchestration.yaml`). Those are
-reconciled on every push to `main` by `deploy-infrastructure.yml`, so they
-can't silently drift the way the script-managed rules did.
-
 ## Usage
 
 ```bash

@@ -14,11 +14,6 @@ image — the Dockerfile's hardcoded pin wins. The slim
 ``requirements-daily-news.txt`` (standalone daily-news collector on the
 dashboard box) carries its own copy of the pin and its header demands
 lockstep with ``requirements.txt`` — so it is guarded here too.
-``.github/workflows/deploy-infrastructure.yml`` also carries its own
-hardcoded ``pip install`` pin for its drift-check alerting step
-(``nousergon_lib.alerts``) and is guarded here for the same reason
-(alpha-engine-config#2999: this file drifted a full version behind
-``requirements.txt`` undetected until this test covered it).
 
 Some Lambdas have deliberate exemptions documented in their requirements.txt
 comments. These must move in lockstep within their exemption group (e.g., all
@@ -160,8 +155,8 @@ def test_requirements_and_dockerfile_pins_match():
     """Dockerfile dropped from this lockstep (alpha-engine-config-I10779): it
     was the root ``Dockerfile``, which built ONLY the now-deleted D15L
     (``alpha-engine-data-collector``) Lambda image — no other component built
-    from it. The remaining four surfaces (requirements.txt,
-    requirements-daily-news.txt, deploy-infrastructure.yml,
+    from it. The remaining three surfaces (requirements.txt,
+    requirements-daily-news.txt,
     pause-reconcile.yml) still carry independent copies of the pin and still
     need it asserted.
 

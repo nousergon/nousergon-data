@@ -28,8 +28,6 @@ on:
     paths:
       - 'infrastructure/eventbridge/**'
       - 'infrastructure/lambdas/**/deploy.sh'
-      - 'infrastructure/cloudformation/alpha-engine-orchestration.yaml'
-      - 'infrastructure/deploy-infrastructure.sh'
       - 'infrastructure/scheduler/**'
       - 'infrastructure/automation_pause.json'
       - 'infrastructure/automation_pause.py'

@@ -93,8 +93,8 @@ arcticdb>=6.28.3,<7
 #
 # Bumped on EVERY surface in lockstep (30 files) per
 # tests/test_lib_pin_lockstep.py — the Dockerfile's hardcoded pin wins over
-# requirements.txt, and requirements-daily-news.txt and
-# deploy-infrastructure.yml carry their own copies. A single-file bump has
+# requirements.txt, and requirements-daily-news.txt
+# carries its own copy. A single-file bump has
 # reached production as a canary ModuleNotFoundError three times.
 # (Superseded: alpha-engine-config-I7119 / nousergon-lib-PR310, merged as
 # v0.124.51, which registered RelaunchWeeklyFreshnessSpot.)

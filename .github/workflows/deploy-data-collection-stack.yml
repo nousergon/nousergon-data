@@ -11,10 +11,7 @@ name: Deploy data-collection stack
 #               console, deleted, or left behind by a failed apply is red on a
 #               schedule instead of discovered (the merged-but-unapplied class).
 #
-# A SEPARATE workflow and identity from deploy-infrastructure.yml: data
-# collection must not share a deploy path with alpha-engine-orchestration,
-# which Crucible v2 phase 4 tears down. github-actions-data-collection-stack-
-# deploy's trust pins this repo, refs/heads/main and THIS workflow file; it is
+# github-actions-data-collection-stack-deploy's trust pins this repo, refs/heads/main and THIS workflow file; it is
 # codified in nous-ergon-ops infrastructure/iam/ and holds no IAM write.
 
 on:

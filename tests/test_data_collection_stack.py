@@ -29,7 +29,6 @@ V1_PIPELINES = (
     "ne-postclose-trading-pipeline",
     "ne-preopen-trading-pipeline",
     "ne-weekly-freshness-pipeline",
-    "alpha-engine-orchestration",
 )
 
 

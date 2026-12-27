@@ -245,10 +245,6 @@
     "flow-doctor.yaml": {
       "bucket": 2
     },
-    "infrastructure/cloudformation/alpha-engine-orchestration.yaml": {
-      "account": 3,
-      "bucket": 5
-    },
     "infrastructure/cloudformation/nousergon-data-collection.yaml": {
       "bucket": 2
     },
@@ -256,9 +252,6 @@
       "account": 2
     },
     "infrastructure/data_collection_stack.py": {
-      "bucket": 1
-    },
-    "infrastructure/deploy-infrastructure.sh": {
       "bucket": 1
     },
     "infrastructure/eventbridge/check-drift.py": {
