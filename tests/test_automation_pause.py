@@ -1056,10 +1056,11 @@ def test_a_deadman_whose_trigger_returns_to_kept_must_be_rearmed(manifest, modul
 def test_a_paused_deadman_must_watch_its_own_trigger(manifest, module):
     """Seeded regression: a deadman paused on someone else's trigger is rejected."""
     seeded = json.loads(json.dumps(manifest))
-    entry = seeded["paused_alarms"].get("alpha-engine-pipeline-deadman-weekly-freshness")
-    if entry is None:
-        pytest.skip("weekly deadman is not paused in this manifest")
-    entry["watches"] = ["alpha-engine-alert-drain-0400utc"]
+    name = "alpha-engine-pipeline-deadman-weekly-freshness"
+    seeded["retired_alarms"].pop(name, None)
+    seeded["paused_alarms"][name] = {
+        "reason": "x", "watches": ["alpha-engine-alert-drain-0400utc"],
+        "issue": "example-repo-I1", "re_exam": "2099-01-01"}
     findings = deadman_findings(seeded, module)
     assert any("do not name its paused trigger" in f for f in findings), findings
 
