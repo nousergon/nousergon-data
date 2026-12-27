@@ -987,8 +987,13 @@ def deadman_findings(manifest: dict, module) -> list[str]:
     paused = {e["name"]: e for e in module.alarm_entries(manifest)}
     kept = module.kept_names(manifest)
     paused_triggers = module.paused_names(manifest)
+    retired = set(module.retired_alarm_names(manifest))
     out: list[str] = []
     for alarm, trigger in sorted(PIPELINE_DEADMEN.items()):
+        if alarm in retired:
+            if alarm in armed or alarm in paused:
+                out.append(f"{alarm}: declared retired and also armed or paused")
+            continue
         if trigger in kept:
             if alarm not in armed:
                 out.append(f"{alarm}: its trigger {trigger} is kept, but it is not in armed_alarms")
@@ -1014,6 +1019,18 @@ def test_every_pipeline_deadman_is_armed_iff_its_trigger_is_kept(manifest, modul
     assert deadman_findings(manifest, module) == []
 
 
+def test_a_retired_deadman_needs_no_armed_row_but_may_not_keep_one(manifest, module):
+    """Seeded regression: a deleted deadman is classified by its retired_alarms row
+    alone, and a stale armed row beside it is still a finding."""
+    seeded = json.loads(json.dumps(manifest))
+    name = "alpha-engine-pipeline-deadman-preopen-trading"
+    seeded["armed_alarms"].pop(name)
+    seeded["retired_alarms"][name] = {"reason": "x", "restore_from": "r", "issue": "example-repo-I1"}
+    assert not any(name in f for f in deadman_findings(seeded, module))
+    seeded["armed_alarms"][name] = {"reason": "stale"}
+    assert any(name in f and "retired" in f for f in deadman_findings(seeded, module))
+
+
 def test_a_kept_pipelines_deadman_declared_paused_is_rejected(manifest, module):
     """Seeded regression: the original pin's property still holds for a kept trigger."""
     seeded = json.loads(json.dumps(manifest))
@@ -1031,6 +1048,7 @@ def test_a_deadman_whose_trigger_returns_to_kept_must_be_rearmed(manifest, modul
     seeded = json.loads(json.dumps(manifest))
     seeded["paused"]["events_rules"].pop("alpha-engine-saturday", None)
     seeded["not_paused"]["alpha-engine-saturday"] = "kept again"
+    seeded["retired_alarms"].pop("alpha-engine-pipeline-deadman-weekly-freshness", None)
     findings = deadman_findings(seeded, module)
     assert any("weekly-freshness" in f and "is kept" in f for f in findings), findings
 
