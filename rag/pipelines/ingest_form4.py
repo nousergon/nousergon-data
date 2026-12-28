@@ -46,6 +46,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
+from types import ModuleType
 from typing import Any
 
 import pandas as pd
@@ -81,7 +82,7 @@ from rag.pipelines._cik_lookup import load_cik_map  # noqa: E402
 _CIK_CACHE: dict[str, str] = {}
 
 
-def _get_cik(ticker: str, *, http=requests) -> str | None:
+def _get_cik(ticker: str, *, http: ModuleType = requests) -> str | None:
     """Look up the EDGAR CIK for a ticker symbol. Cached per-process."""
     if ticker in _CIK_CACHE:
         return _CIK_CACHE[ticker]
@@ -363,7 +364,7 @@ def _search_form4_filings(
     ticker: str,
     *,
     lookback_days: int = 90,
-    http=requests,
+    http: ModuleType = requests,
 ) -> list[dict]:
     """List recent Form 4 filings for ``ticker`` via the EDGAR
     submissions API.
@@ -420,7 +421,7 @@ def _search_form4_filings(
     return results
 
 
-def _download_xml(url: str, *, http=requests) -> str | None:
+def _download_xml(url: str, *, http: ModuleType = requests) -> str | None:
     try:
         time.sleep(_INTER_REQUEST_SLEEP_SECONDS)
         resp = http.get(url, headers=_SEC_HEADERS, timeout=15)
@@ -507,7 +508,7 @@ def ingest_for_tickers(
     s3_client: Any,
     bucket: str = DEFAULT_S3_BUCKET,
     prefix: str = DEFAULT_S3_PREFIX,
-    http=requests,
+    http: ModuleType = requests,
     dry_run: bool = False,
 ) -> dict[str, int]:
     """End-to-end: for each ticker, fetch recent Form 4 filings,
@@ -603,7 +604,7 @@ def ingest_for_tickers(
 # ── CLI ────────────────────────────────────────────────────────────────
 
 
-def main():
+def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
@@ -618,7 +619,7 @@ def main():
     )
     grp.add_argument(
         "--from-signals", action="store_true",
-        help="Load tickers from the scanner decision set (universe-membership cuts.attractiveness_top_60).",
+        help="Load tickers from Crucible's current choice and the held names.",
     )
     parser.add_argument(
         "--lookback-days", type=int, default=90,
