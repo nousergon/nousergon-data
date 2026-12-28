@@ -279,7 +279,7 @@ CODIFIED_FUNCTION_TIMEOUTS_SEC: dict[str, int] = {
     "alpha-engine-weekly-freshness-spot-dispatcher": 600,
     "alpha-engine-weekly-preflight": 120,
     # ── Newly VISIBLE, not newly added (alpha-engine-config-I9702 arc,
-    # 2026-09-01). These three were invoked all along; the old parser reduced
+    # 2026-09-01). These were invoked all along; the old parser reduced
     # their full-ARN `FunctionName` to the literal "function" and the
     # completeness guard whitelisted that string, so no row was ever demanded
     # for them and no ordering assertion ever ran against them.
@@ -287,9 +287,6 @@ CODIFIED_FUNCTION_TIMEOUTS_SEC: dict[str, int] = {
     # MEASURED 2026-09-01, CloudWatch AWS/Lambda Duration, trailing 45 days:
     #   alpha-engine-ssm-liveness-poller       291 invocations, p95 357ms, max 410ms
     #   alpha-engine-substrate-health-gate      37 invocations, p95 3.55s,  max 3.57s
-    #   alpha-engine-scheduled-groom-dispatcher 2856 invocations, p95 22.2s,
-    #                                           p99 87.6s, max 195.8s
     "alpha-engine-ssm-liveness-poller": 30,
     "alpha-engine-substrate-health-gate": 90,
-    "alpha-engine-scheduled-groom-dispatcher": 300,
 }
