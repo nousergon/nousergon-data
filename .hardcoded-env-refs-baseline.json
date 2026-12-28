@@ -333,12 +333,6 @@
     "infrastructure/lambdas/arctic-migration-dispatcher/test_handler.py": {
       "account": 2
     },
-    "infrastructure/lambdas/backstop-telegram-notifier/deploy.sh": {
-      "account": 1
-    },
-    "infrastructure/lambdas/backstop-telegram-notifier/iam-policy.json": {
-      "account": 4
-    },
     "infrastructure/lambdas/canary-replay-dispatcher/deploy.sh": {
       "account": 1
     },
