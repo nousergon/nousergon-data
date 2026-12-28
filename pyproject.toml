@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 # What a host installs to run `collectors.daily_news` and `collectors.metron_market_data`. The weekly
 # jobs use requirements.txt.
 box = [
-  "boto3>=1.44.23",
+  "boto3>=1.45.9",
   "pandas>=2.3.3,<3",  # CI tests this repository on 2.x, because ArcticDB holds it there
   "pyarrow>=26.0.1",
   "numpy>=2.4.6,<2.6",  # <2.6: see requirements.txt
