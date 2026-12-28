@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 from rag.pipelines import assert_corpus_freshness as acf
 
 NOW = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+FEED_KEY = "crucible/universe/2026-07-31/members.json"
 SCOPE = ["AAA", "BBB", "CCC", "DDD", "EEE"]
 
 
@@ -24,16 +25,7 @@ def _s3(marks: dict, *, generated_at: str | None = None, scope: list | None = No
     scope = SCOPE if scope is None else scope
     s3 = MagicMock()
     payloads = {
-        "universe_membership/latest.json": {
-            "run_date": "2026-07-31",
-            "generated_at": generated_at,
-            "predictor_universe_cut": "attractiveness_top_20",
-            # config-I6630: the attractiveness RANK cut, not the gate cut.
-            "cuts": {
-                "attractiveness_top_60": {"size": len(scope), "tickers": scope},
-                "attractiveness_top_20": {"size": 1, "tickers": scope[:1]},
-            },
-        },
+        FEED_KEY: {"members": scope},
         "metron/holdings_universe.json": {"as_of": "2026-07-31", "tickers": []},
         "rag/watermarks/v1/news.json": {"marks": marks},
     }
@@ -44,6 +36,8 @@ def _s3(marks: dict, *, generated_at: str | None = None, scope: list | None = No
         return {"Body": BytesIO(json.dumps(payloads[Key]).encode())}
 
     s3.get_object.side_effect = _get
+    written = datetime.fromisoformat((generated_at or "2026-07-31T02:00:00Z").replace("Z", "+00:00"))
+    s3.list_objects_v2.return_value = {"Contents": [{"Key": FEED_KEY, "LastModified": written}]}
     return s3
 
 
