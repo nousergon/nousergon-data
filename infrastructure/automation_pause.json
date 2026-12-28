@@ -247,11 +247,15 @@
       "reason": "RETIRED 2026-12-27: deleted. Replaced by system-ops' nousergon-box-disk-critical on the rebuilt server.",
       "restore_from": "nous-ergon-ops@7978307ee7d368a698b9e4a98b47683a23cd2483:infrastructure/cloudwatch/alarms/alpha-engine-dashboard-box-disk-critical.json",
       "issue": "nousergon-data-I2702"
+    },
+    "nous-ergon-ops-alarm-age-check-dead": {
+      "reason": "RETIRED 2026-12-27: actions switched off by the owner on 2026-12-27; deleted from 2026-12-30. It watched the old server's daily alarm-age job, which ends with the server move of 2026-12-29, so its missing data would page a day later. Nothing else reads its metric.",
+      "restore_from": "nous-ergon-ops@7978307ee7d368a698b9e4a98b47683a23cd2483:infrastructure/cloudwatch/alarms/nous-ergon-ops-alarm-age-check-dead.json",
+      "issue": "nousergon-data-I2702"
     }
   },
   "armed_alarms": {
     "_why": "alpha-engine-config-I7023. The counterpart to `paused_alarms`, and the reason that block can be graded for COMPLETENESS rather than only for correctness. Every live CloudWatch alarm with treat_missing_data=breaching can latch ALARM purely from silence, so every one of them must be classified: either it is silent because a trigger is paused (`paused_alarms`) or it is watching something that is genuinely running and must stay armed (here). `--check` reports any breaching alarm in neither block, and not marked as declared in OpenTofu, as `alarm-undeclared`, so a new one cannot be born unclassified, and reports an entry here whose actions are live-disabled as `armed-but-silenced`, so a detector cannot be muted by hand without a declaration saying why. I7174 built `paused_alarms` from the alarms OBSERVED in ALARM on 2026-08-13; four of the class read OK at that moment and were therefore never listed, which is what kept paging Brian on 2026-08-14. A register built from symptoms is an incident log, not an audit - this block is what makes it an audit. Entries need only a reason; there is nothing to reconcile, because armed is the default state and `--enforce` never disables an alarm that is not justified by `paused_alarms`.",
-    "nous-ergon-ops-alarm-age-check-dead": {"reason": "alpha-engine-config-I9332. Deadman for the daily alarm-age check itself (NousErgonOps/Observability::AlarmAgeCheckRan heartbeat from nous-ergon-ops/.github/workflows/cloudwatch-alarm-age.yml); that workflow is running and absence IS this alarm's condition, so breaching is deliberate."},
     "alpha-engine-pipeline-deadman-preopen-trading": {
       "reason": "ExecutionsSucceeded deadman on ne-preopen-trading-pipeline - one of the three pipelines the 2026-08-07 ruling explicitly KEPT. Silencing this would silence a kept pipeline."
     },
