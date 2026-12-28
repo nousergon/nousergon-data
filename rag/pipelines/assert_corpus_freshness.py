@@ -46,6 +46,10 @@ import json
 import logging
 import sys
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from rag.pipelines._watermarks import WatermarkStore
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +96,7 @@ _CAUSE_TEXT = {
 }
 
 
-def _parse_ts(raw) -> datetime | None:
+def _parse_ts(raw: str | None) -> datetime | None:
     if not raw:
         return None
     try:
@@ -106,7 +110,7 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if dt else None
 
 
-def _last_ingest(store, doc_type: str) -> datetime | None:
+def _last_ingest(store: WatermarkStore, doc_type: str) -> datetime | None:
     """Newest confirmed mark for ``doc_type`` across the whole store.
 
     That is the last time the news ingest confirmed a run, whatever its fetch
@@ -138,10 +142,9 @@ def _not_fresh_cause(
 def assess(
     *,
     bucket: str,
-    run_date: str | None = None,
     max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
     min_coverage: float = DEFAULT_MIN_COVERAGE,
-    s3_client=None,
+    s3_client: object | None = None,
     now: datetime | None = None,
 ) -> dict:
     """Return the freshness verdict for the current decision set.
@@ -158,7 +161,7 @@ def assess(
     from rag.pipelines.run_news_pipeline import NEWS_DOC_TYPE, NEWS_SOURCE
 
     now = now or _utcnow()
-    scope = load_rag_scope(bucket=bucket, s3_client=s3_client, run_date=run_date)
+    scope = load_rag_scope(bucket=bucket, s3_client=s3_client, today=now.date())
     tickers = scope["tickers"]
 
     store = WatermarkStore(NEWS_SOURCE, bucket=bucket, s3_client=s3_client)
@@ -250,7 +253,6 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bucket", default="alpha-engine-research")
-    p.add_argument("--run-date", default=None)
     p.add_argument("--max-age-hours", type=int, default=DEFAULT_MAX_AGE_HOURS)
     p.add_argument("--min-coverage", type=float, default=DEFAULT_MIN_COVERAGE)
     p.add_argument(
@@ -262,7 +264,6 @@ def main() -> int:
     try:
         verdict = assess(
             bucket=args.bucket,
-            run_date=args.run_date,
             max_age_hours=args.max_age_hours,
             min_coverage=args.min_coverage,
         )
