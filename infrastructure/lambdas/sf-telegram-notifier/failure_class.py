@@ -70,8 +70,8 @@ _LINES = {
         "agent through the recovery dispatcher outside market hours."
     ),
     UNKNOWN: (
-        "Auto-fix: none. Unclassified failure; the nightly sweep triages it from "
-        "the alert intake."
+        "Auto-fix: none. Unclassified failure; it waits on the alert intake "
+        "until someone triages it."
     ),
 }
 

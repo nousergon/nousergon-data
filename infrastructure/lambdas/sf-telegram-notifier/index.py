@@ -605,6 +605,13 @@ _DAY_WINDOW_S = 20 * 3600
 # runs a page). Exhausting it inside the window reads UNREADABLE, never absent.
 _DAY_LIST_MAX_PAGES = 5
 _PIPELINES_URL = "https://console.nousergon.ai/component"
+#: The old system's two weekday pipelines. Crucible v2 trades without them;
+#: they still run only until the end-of-day collection retries itself, then
+#: they go off together (strategy#383). Their failure is said as such and does
+#: not turn the day red. Delete this with the pipelines.
+_RETIRING: frozenset[str] = frozenset({"Pre-open Trading SF", "Post-close Reconcile SF"})
+_RETIRING_NOTE = ("old system, trading is not affected; they are switched off "
+                  "about 2027-01-07")
 
 
 #: Shared flow-doctor DynamoDB table (``build_flow_doctor_config``'s store),
@@ -831,13 +838,24 @@ def day_message(run_date: str | None, outcomes: list[tuple[str, str]]) -> str:
     """The one pipelines message for the day. Pure."""
     day = run_date or "today"
     ok = [label for label, status in outcomes if status == "SUCCEEDED"]
-    bad = [f"{label} ({status.lower()})" for label, status in outcomes if status != "SUCCEEDED"]
-    if not bad:
-        head = f"✅ Pipelines {day}: all {len(ok)} succeeded."
-    else:
+    bad = [f"{label} ({status.lower()})" for label, status in outcomes
+           if status != "SUCCEEDED" and label not in _RETIRING]
+    old = [f"{label} ({status.lower()})" for label, status in outcomes
+           if status != "SUCCEEDED" and label in _RETIRING]
+    old_line = f" Old pipelines failed: {', '.join(old)} ({_RETIRING_NOTE})." if old else ""
+    if bad:
         head = (f"\U0001f534 Pipelines {day}: {len(ok)} of {len(outcomes)} succeeded. "
-                f"Failed: {', '.join(bad)}. Tonight's sweep fixes them; nothing for you.")
+                f"Failed: {', '.join(bad)}.{old_line}")
+    elif old:
+        head = f"⚪ Pipelines {day}: {len(ok)} of {len(outcomes)} succeeded.{old_line}"
+    else:
+        head = f"✅ Pipelines {day}: all {len(ok)} succeeded."
     return f"{head}\n{_PIPELINES_URL}"
+
+
+def day_failed(outcomes: list[tuple[str, str]]) -> bool:
+    """A failure that is not one of the retiring old pipelines. Pure."""
+    return any(st != "SUCCEEDED" and label not in _RETIRING for label, st in outcomes)
 
 
 def _record(text: str, *, silent: bool, severity: str, dedup_key: str) -> bool:
@@ -902,7 +920,7 @@ def _send_day_message(detail: dict[str, object], *, closer_concern: str | None =
             now_s=now.timestamp(),
             concerns={execution_arn: closer_concern} if execution_arn and closer_concern else None,
         )
-        failed = any(st != "SUCCEEDED" for _, st in outcomes)
+        failed = day_failed(outcomes)
         sent = notify_via_flow_doctor(
             day_message(run_date, outcomes),
             silent=False,

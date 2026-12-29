@@ -141,6 +141,25 @@ def test_day_message_all_green_and_unreadable_never_reads_clean(mod):
     assert "0 of 1 succeeded" in mod.day_message("d", [("A", "UNREADABLE")])
 
 
+def test_old_pipelines_failing_say_so_and_do_not_turn_the_day_red(mod):
+    """Every weekday from 12-05 the two old pipelines failed and the message
+    said red, "Tonight's sweep fixes them", which nothing did."""
+    outcomes = [("Pre-open Trading SF", "FAILED"), ("Post-close Reconcile SF", "FAILED")]
+    text = mod.day_message("2026-12-28", outcomes)
+    assert text.startswith("⚪ Pipelines 2026-12-28: 0 of 2 succeeded.")
+    assert "old system, trading is not affected" in text and "2027-01-07" in text
+    assert "sweep" not in text
+    assert mod.day_failed(outcomes) is False
+
+
+def test_any_other_failure_still_turns_the_day_red(mod):
+    outcomes = [("Pre-open Trading SF", "FAILED"), ("Weekly Freshness Preflight SF", "FAILED")]
+    text = mod.day_message("d", outcomes)
+    assert text.startswith("\U0001f534 Pipelines d: 0 of 2 succeeded. Failed: Weekly Freshness Preflight SF (failed).")
+    assert "Old pipelines failed: Pre-open Trading SF (failed)" in text
+    assert mod.day_failed(outcomes) is True
+
+
 def test_runs_outside_the_window_and_preflights_are_not_counted(mod):
     now = datetime.now(timezone.utc).timestamp()
     old = datetime.fromtimestamp(now - 30 * 3600, tz=timezone.utc)
@@ -210,7 +229,9 @@ def test_a_reconcile_that_succeeded_without_its_artifacts_is_not_clean(mod, monk
     assert "all 2 succeeded" not in text
     assert "1 of 2 succeeded" in text
     assert "Post-close Reconcile SF (succeeded, eod artifacts missing)" in text
-    assert mod._sent[0]["severity"] == "warning"
+    # The reconcile is one of the retiring old pipelines: said, not red.
+    assert "old system, trading is not affected" in text
+    assert mod._sent[0]["severity"] == "info"
 
 
 def test_an_earlier_hollow_success_is_not_clean_on_the_day(mod, monkeypatch):
