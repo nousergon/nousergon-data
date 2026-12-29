@@ -989,9 +989,7 @@ def deadman_findings(manifest: dict, module) -> list[str]:
     retired = set(module.retired_alarm_names(manifest))
     out: list[str] = []
     for alarm, trigger in sorted(PIPELINE_DEADMEN.items()):
-        if alarm in retired:
-            if alarm in armed or alarm in paused:
-                out.append(f"{alarm}: declared retired and also armed or paused")
+        if alarm in retired:  # overlap with armed/paused: module.retirement_findings
             continue
         if trigger in kept:
             if alarm not in armed:
@@ -1027,7 +1025,8 @@ def test_a_retired_deadman_needs_no_armed_row_but_may_not_keep_one(manifest, mod
     seeded["retired_alarms"][name] = {"reason": "x", "restore_from": "r", "issue": "example-repo-I1"}
     assert not any(name in f for f in deadman_findings(seeded, module))
     seeded["armed_alarms"][name] = {"reason": "stale"}
-    assert any(name in f and "retired" in f for f in deadman_findings(seeded, module))
+    kinds = {(f["trigger"], f["kind"]) for f in module.retirement_findings(seeded)}
+    assert (name, "alarm-declared-twice") in kinds, kinds
 
 
 def test_a_kept_pipelines_deadman_declared_paused_is_rejected(manifest, module):
