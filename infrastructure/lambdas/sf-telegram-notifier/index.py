@@ -692,13 +692,17 @@ def _read_verdict(execution_arn: str) -> str | None:
 def _run_concern(
     status: str, *, hollow_suspect: bool, needs_triage: bool, artifact_concern: str | None,
 ) -> str | None:
-    """What a run's own report flagged that its raw ``status`` does not say."""
-    if status != "SUCCEEDED":
-        return None
+    """What a run's own report flagged that its raw ``status`` does not say.
+
+    The artifact concern stands whatever the status: the reconcile's
+    deliberate ``DegradedRun`` terminal is FAILED and still has its artifacts
+    checked, and that finding must reach the day message, never read as a
+    plain failure."""
+    succeeded = status == "SUCCEEDED"
     concerns = [c for c in (
         artifact_concern,
-        "hollow-suspect" if hollow_suspect else None,
-        "needs triage" if needs_triage else None,
+        "hollow-suspect" if hollow_suspect and succeeded else None,
+        "needs triage" if needs_triage and succeeded else None,
     ) if c]
     return ", ".join(concerns) or None
 
@@ -739,10 +743,9 @@ def _release_day(key: str, *, now_s: float) -> None:
         logger.warning("day-message claim not released for %s: %s", key, type(exc).__name__)
 
 
-def _is_counted_run(machine_arn: str, execution_arn: str) -> bool:
+def _is_counted_run(machine_arn: str, describe_resp: dict[str, object]) -> bool:
     """A run the day message counts: not a preflight shell, not a narrowed
     partial run. The same tests ``_closes_day`` applies to the closer."""
-    describe_resp = cast("dict[str, object] | None", _describe_execution(execution_arn))
     return not _is_preflight_execution(describe_resp) and not _is_partial_execution(
         machine_arn, describe_resp)[0]
 
@@ -813,14 +816,16 @@ def _latest_counted_status(
         )
         for run in runs:
             execution_arn = str(run.get("executionArn") or "")
-            if not _is_counted_run(machine_arn, execution_arn):
+            describe_resp = cast("dict[str, object] | None", _describe_execution(execution_arn))
+            if describe_resp is None:
+                # Neither counted nor skipped can be shown, so neither is
+                # assumed: the pipeline reads UNREADABLE.
+                return "UNREADABLE"
+            if not _is_counted_run(machine_arn, describe_resp):
                 continue
             status = str(run.get("status", "UNKNOWN"))
-            if status == "SUCCEEDED":
-                concern = known.get(execution_arn) or _read_verdict(execution_arn)
-                if concern:
-                    status = f"SUCCEEDED, {concern}"
-            return status
+            concern = known.get(execution_arn) or _read_verdict(execution_arn)
+            return f"{status}, {concern}" if concern else status
         token = resp.get("nextToken")
         if not token or len(in_window) < len(page):
             return None  # listing ended, or this page already reached past the window

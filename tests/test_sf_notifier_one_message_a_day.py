@@ -161,11 +161,38 @@ def test_any_other_pipeline_failing_still_turns_the_day_red(mod, label):
     assert mod.day_failed(outcomes) is True
 
 
-@pytest.mark.parametrize("status", ["UNREADABLE", "UNKNOWN", "RUNNING", "SUCCEEDED, eod artifacts missing"])
+@pytest.mark.parametrize("status", [
+    "UNREADABLE", "UNKNOWN", "RUNNING", "SUCCEEDED, eod artifacts missing",
+    "FAILED, eod artifacts missing", "FAILED, eod artifacts unverified"])
 def test_an_old_pipeline_that_cannot_be_read_or_is_unfinished_still_warns(mod, status):
     outcomes = [("Post-close Reconcile SF", status)]
     assert mod.day_failed(outcomes) is True
     assert mod.day_message("d", outcomes).startswith("\U0001f534")
+
+
+def test_a_degraded_reconcile_keeps_its_artifact_finding_and_warns(mod):
+    """Review of nousergon-data#2719: the reconcile's DegradedRun terminal is
+    FAILED, and its artifact check must not be dropped as a plain failure."""
+    assert mod._run_concern("FAILED", hollow_suspect=True, needs_triage=True,
+                            artifact_concern="eod artifacts missing") == "eod artifacts missing"
+    now = datetime.now(timezone.utc).timestamp()
+    run = _run(_RECONCILE, "FAILED", datetime.fromtimestamp(now - 60, tz=timezone.utc))
+    outcomes = mod._day_outcomes(ARN + _RECONCILE, sf_client=_SF({_RECONCILE: [run]}), now_s=now,
+                                 concerns={run["executionArn"]: "eod artifacts missing"})
+    assert outcomes == [("Post-close Reconcile SF", "FAILED, eod artifacts missing")]
+    assert mod.day_failed(outcomes) is True
+
+
+def test_an_old_pipeline_failure_whose_run_cannot_be_described_warns(mod):
+    """Review of nousergon-data#2719: an unreadable description is never
+    taken for a plain, counted failure."""
+    now = datetime.now(timezone.utc).timestamp()
+    name = "ne-preopen-trading-pipeline"
+    run = _run(name, "FAILED", datetime.fromtimestamp(now - 60, tz=timezone.utc))
+    mod._describes[run["executionArn"]] = None
+    outcomes = mod._day_outcomes(ARN + _RECONCILE, sf_client=_SF({name: [run]}), now_s=now)
+    assert outcomes == [("Pre-open Trading SF", "UNREADABLE")]
+    assert mod.day_failed(outcomes) is True
 
 
 def test_runs_outside_the_window_and_preflights_are_not_counted(mod):
