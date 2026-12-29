@@ -46,7 +46,7 @@ BACKSTOP_TOPIC_ARN="arn:aws:sns:${REGION}:${ACCOUNT_ID}:${BACKSTOP_TOPIC_NAME}"
 BACKSTOP_ALERT_EMAIL="${BACKSTOP_ALERT_EMAIL:-cipher813@gmail.com}"
 
 # The backstop Telegram forwarder Lambda — deploys together with the forwarder
-# at infrastructure/lambdas/backstop-telegram-notifier/deploy.sh. MUST be
+# in system-ops (aws/prod/backstop-telegram.tf). MUST be
 # bootstrapped before this script's Telegram subscription can succeed.
 FORWARDER_FUNCTION_NAME="alpha-engine-backstop-telegram-notifier"
 FORWARDER_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FORWARDER_FUNCTION_NAME}"
@@ -122,9 +122,8 @@ if aws lambda get-function --function-name "${FORWARDER_FUNCTION_NAME}" --region
   fi
 else
   echo "  WARNING: ${FORWARDER_FUNCTION_NAME} Lambda does not exist — skipping"
-  echo "  Telegram subscription. Run the following to deploy it:"
-  echo "    bash infrastructure/lambdas/backstop-telegram-notifier/deploy.sh --bootstrap"
-  echo "  Then re-run this script to wire the subscription."
+  echo "  Telegram subscription. It is declared in system-ops (aws/prod/backstop-telegram.tf);"
+  echo "  apply that, then re-run this script to wire the subscription."
 fi
 
 echo ""

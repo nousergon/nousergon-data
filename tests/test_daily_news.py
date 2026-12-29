@@ -16,6 +16,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from collectors import daily_news
 
 
+# Today, so the fixture never grows too old for the resolver.
+FEED_KEY = f"crucible/universe/{datetime.now(timezone.utc).date()}/members.json"
+
+
 def _mock_s3(holdings=None, signals_universe=None, yf_symbols=None):
     """S3 mock serving the Metron holdings_universe.json key and a signals.json.
 
@@ -27,7 +31,7 @@ def _mock_s3(holdings=None, signals_universe=None, yf_symbols=None):
     """
     s3 = MagicMock()
     s3.list_objects_v2.return_value = {
-        "CommonPrefixes": [{"Prefix": "signals/2026-06-05/"}],
+        "Contents": [{"Key": FEED_KEY, "LastModified": datetime(2026, 12, 26, tzinfo=timezone.utc)}],
     }
 
     def _get_object(Bucket, Key):
@@ -47,28 +51,8 @@ def _mock_s3(holdings=None, signals_universe=None, yf_symbols=None):
                 "tickers": holdings,
             }
             return {"Body": BytesIO(json.dumps(payload).encode())}
-        # config-I5700: the AE slice is now the scanner DECISION SET from the
-        # universe-membership artifact, not signals.json::universe (a 903-row
-        # sizing envelope). Same fixture arg, new source of truth.
-        if Key == "universe_membership/latest.json":
-            return {"Body": BytesIO(json.dumps({
-                "run_date": "2026-07-29",
-                "predictor_universe_cut": "attractiveness_top_20",
-                "cuts": {
-                    # config-I6630: the attractiveness RANK cut, not the
-                    # tech_score momentum gate cut.
-                    "attractiveness_top_60": {
-                        "basis": "attractiveness_rank",
-                        "size": len(signals_universe or []),
-                        "tickers": list(signals_universe or []),
-                    },
-                    "attractiveness_top_20": {
-                        "basis": "attractiveness_rank",
-                        "size": len(signals_universe or []),
-                        "tickers": list(signals_universe or []),
-                    },
-                },
-            }).encode())}
+        if Key == FEED_KEY:
+            return {"Body": BytesIO(json.dumps({"members": list(signals_universe or [])}).encode())}
         raise RuntimeError(f"unexpected key {Key}")
 
     s3.get_object.side_effect = _get_object
@@ -83,7 +67,7 @@ def test_holdings_universe_key_points_at_metron():
 
 def test_assemble_universe_unions_dedupes_sorts():
     s3 = _mock_s3(holdings=["AAPL", "tsla"], signals_universe=["AAPL", "MSFT"])
-    assert daily_news.assemble_universe("b", s3) == ["AAPL", "MSFT", "TSLA"]
+    assert daily_news.assemble_universe("b", s3) == (["AAPL", "MSFT", "TSLA"], None)
 
 
 def test_load_holdings_reads_tickers_slice_of_metron_payload():
@@ -105,17 +89,17 @@ def test_load_holdings_drops_symbols_held_only_on_a_foreign_exchange():
     assert daily_news._load_holdings_universe("b", s3) == ["AAPL"]
 
 
-def test_assemble_universe_keeps_a_foreign_held_symbol_the_decision_set_carries():
-    # Held only as SU.PA, but the scanner's own cut carries SU (Suncor, a US
-    # listing): the AE slice keeps it — only the HELD slice's bare symbol is wrong.
+def test_assemble_universe_keeps_a_foreign_held_symbol_the_scope_carries():
+    # Held only as SU.PA, but Crucible's list carries SU (Suncor, a US
+    # listing): the scope keeps it — only the HELD slice's bare symbol is wrong.
     s3 = _mock_s3(holdings=["SU"], yf_symbols=["SU.PA"], signals_universe=["SU"])
-    assert daily_news.assemble_universe("b", s3) == ["SU"]
+    assert daily_news.assemble_universe("b", s3) == (["SU"], None)
 
 
 def test_assemble_universe_fail_soft_no_holdings():
-    # Missing holdings_universe.json → AE signals universe only (not an error).
+    # Missing holdings_universe.json → the corpus scope only (not an error).
     s3 = _mock_s3(holdings=None, signals_universe=["MSFT", "NVDA"])
-    assert daily_news.assemble_universe("b", s3) == ["MSFT", "NVDA"]
+    assert daily_news.assemble_universe("b", s3) == (["MSFT", "NVDA"], None)
 
 
 def test_collect_skips_on_empty_universe():
@@ -458,6 +442,12 @@ def test_require_digest_passes_when_digest_nonempty(
 
     assert out["status"] == "ok"
     assert out["digest_total"] == 2
+
+    # The company list's writer stopped: the held names' news still lands, and the run turns red.
+    s3.list_objects_v2.return_value = {}
+    out = daily_news.collect("b", s3_client=s3, require_digest=True)
+    assert (out["status"], out["rows"]) == ("error", 7)
+    assert "has stopped" in out["scope_error"]
 
 
 @patch("collectors.daily_news.ensure_lm_master_dict")

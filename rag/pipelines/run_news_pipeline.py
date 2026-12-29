@@ -36,6 +36,13 @@ import argparse
 import logging
 import sys
 from datetime import date, datetime, timezone
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from collectors.news_aggregator import AggregatedNewsArticle
+    from collectors.nlp.pipeline import NewsNLPOutput
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +91,7 @@ def main() -> int:
     )
     grp.add_argument(
         "--from-signals", action="store_true",
-        help="Load tickers from the scanner decision set (universe-membership cuts.attractiveness_top_60)",
+        help="Load tickers from Crucible's current choice and the held names",
     )
     parser.add_argument(
         "--hours", type=int, default=168,
@@ -311,7 +318,7 @@ def main() -> int:
     return 0
 
 
-def _run_nlp(articles):
+def _run_nlp(articles: Sequence[AggregatedNewsArticle]) -> NewsNLPOutput:
     """Instantiate the default NLP pipeline (LM sentiment + rule-based
     event extraction) and run over the article set.
 

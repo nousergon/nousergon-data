@@ -37,7 +37,6 @@ _SF_PATHS = [
     _REPO_ROOT / "infrastructure" / "step_function.json",
     _REPO_ROOT / "infrastructure" / "step_function_daily.json",
     _REPO_ROOT / "infrastructure" / "step_function_eod.json",
-    _REPO_ROOT / "infrastructure" / "step_function_groom.json",
 ]
 
 # `python -m <module> run --slug ...` as embedded in SF command strings.

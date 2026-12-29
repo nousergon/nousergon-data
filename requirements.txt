@@ -17,7 +17,11 @@ setuptools>=84.2.1
 # (collectors/crypto_balances.py). Pure-Python-capable (ships a prebuilt linux libsecp256k1
 # + a pure fallback) → Lambda-safe, no platform wheels. metron-ops#111.
 embit>=0.8.0
-numpy>=2.4.6
+# <2.6: NumPy 2.6.0 (released 2026-12-28) changed its type stubs, and the strict type check
+# then reports 80 new errors in unchanged code (contracts/daily_panel.py alone: 9 with 2.6.0,
+# 0 with 2.5.5). This collector retires with its readers, so the cap stays until then rather
+# than retyping code that is being deleted.
+numpy>=2.4.6,<2.6
 feedparser>=6.0.14
 beautifulsoup4>=4.15.0
 lxml>=6.2.1

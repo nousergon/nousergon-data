@@ -41,8 +41,11 @@ def _raw_senders() -> list[Path]:
 
 
 def test_guard_finds_the_known_senders():
-    # A scan that finds nothing is a broken scan, not a clean repo.
-    assert len(_raw_senders()) >= 2
+    # A scan that finds nothing is a broken scan, not a clean repo. Name a
+    # sender known to exist, so the check fails on a broken scan rather than
+    # on a sender being retired.
+    found = {p.relative_to(ROOT).as_posix() for p in _raw_senders()}
+    assert "infrastructure/lambdas/overseer-backstop-responder/index.py" in found
 
 
 def test_every_raw_telegram_sender_carries_an_auto_fix_line():

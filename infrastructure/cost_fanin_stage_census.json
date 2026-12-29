@@ -160,7 +160,7 @@
     },
     "DispatchEvalJudgeSpot": {
       "disposition": "exempt",
-      "substrate": "nousergon-data infrastructure/lambdas/eval-judge-spot-dispatcher",
+      "substrate": "nousergon-data Lambda alpha-engine-research-eval-judge-spot-dispatcher (repository code deleted; v1 path)",
       "reason": "Boots the judge spot instance and returns. The judge's spend is declared under EvalJudgeProcess, the stage that runs on it."
     },
     "WaitForCollectionManifests": {

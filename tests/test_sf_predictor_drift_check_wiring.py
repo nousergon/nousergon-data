@@ -86,18 +86,17 @@ class TestReHomedOntoDirectEventBridgeTriggers:
         assert "alpha-engine-predictor-health-check:live" in cfn_text
         assert '"action": "check"' in cfn_text
 
-    def test_predictor_drift_check_trigger_present(self, cfn_text):
-        assert "PredictorDriftCheckTrigger:" in cfn_text
-        assert '"action": "check_drift"' in cfn_text
+    def test_predictor_drift_check_trigger_retired(self, cfn_text):
+        # The drift-check rule (disabled since 2026-08-07) was deleted.
+        assert "PredictorDriftCheckTrigger" not in cfn_text
 
-    def test_both_triggers_fire_after_preopen_p99(self, cfn_text):
+    def test_health_check_trigger_fires_after_preopen_p99(self, cfn_text):
         # 14:40 UTC — after the preopen SF (05:15 America/Los_Angeles,
         # i.e. 12:15Z PDT / 13:15Z PST, 15-50 min) has finished in BOTH
-        # DST regimes, so both checks observe the same trading_day
-        # artifacts they used to score inside the SF.
-        assert cfn_text.count("cron(40 14 ? * MON-FRI *)") == 2
+        # DST regimes, so the check observes the same trading_day
+        # artifacts it used to score inside the SF.
+        assert cfn_text.count("cron(40 14 ? * MON-FRI *)") == 1
         assert "cron(40 13 ? * MON-FRI *)" not in cfn_text
 
-    def test_both_triggers_grant_lambda_permission(self, cfn_text):
+    def test_health_check_trigger_grants_lambda_permission(self, cfn_text):
         assert "PredictorHealthCheckTriggerPermission:" in cfn_text
-        assert "PredictorDriftCheckTriggerPermission:" in cfn_text
