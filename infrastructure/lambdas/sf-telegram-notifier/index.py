@@ -376,8 +376,8 @@ def _build_message(
 
     ``needs_triage`` is True when a weekly terminal carries issue bullets or a
     non-green Director verdict (see weekly_run_report.py). The handler then
-    sends at warning severity so the report reaches the alert intake the
-    nightly sweep reads, which is what its ``Auto-fix:`` lines promise.
+    sends at warning severity so the report reaches the alert intake, where it
+    waits until someone triages it, as its ``Auto-fix:`` lines say.
 
     ``text`` may render the raw AWS ``FAILED`` status as ``DEGRADED`` (the
     eod SF's deliberate ``DegradedRun`` Fail terminal) — the returned tuple's
@@ -568,8 +568,8 @@ def terminal_resolution_line(sm_name: str, status: str) -> str | None:
     alpha-engine-config-I13257: flow-doctor >= 0.19.7 moves a sender's own
     ``Resolution:`` line into the footer in place of "none tracked yet". The
     key is ``terminal:<state machine>:<status>``, matched (fnmatch, first wins)
-    against the same registry the weekly report reads: the S3 overlay the
-    nightly sweep keeps current, then the bundled seed. No match, no line: the
+    against the same registry the weekly report reads: the S3 overlay (kept
+    current by hand), then the bundled seed. No match, no line: the
     footer's default stands, and a number is never invented.
     """
     key = f"terminal:{sm_name}:{status}"
@@ -940,7 +940,7 @@ def _send_day_message(detail: dict[str, object], *, closer_concern: str | None =
 
 def _record_run(event: dict) -> dict[str, object]:
     """The per-run report, built exactly as before 2026-11-06 and RECORDED
-    (alert bus, tracked-only: /page/incidents and the nightly sweep), never
+    (alert bus, tracked-only: /page/incidents), never
     sent to the chat (observability-policy §7.2b)."""
     detail = event.get("detail") or {}
     status = detail.get("status", "UNKNOWN")

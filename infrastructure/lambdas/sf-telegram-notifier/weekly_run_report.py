@@ -48,7 +48,7 @@ WEEKLY_PIPELINE_NAME = "ne-weekly-freshness-pipeline"
 #: The report itself is sent at warning severity when it carries any bullet
 #: (see index.handler), so it lands on the alert intake. Nothing triages that
 #: intake on a schedule, so the line promises nothing more.
-AUTO_FIX_SWEEP = "none automatic; it waits on the alert intake until someone triages it."
+AUTO_FIX_INTAKE = "none automatic; it waits on the alert intake until someone triages it."
 AUTO_FIX_DECLARED_SKIP = "none needed; skipped on purpose by the run input."
 #: validators/stage_output_sweep.py publishes its verdict on the alert bus;
 #: overseer/playbooks.yaml registers class data_stage_output_sweep with
@@ -314,7 +314,7 @@ def issues_from_execution(exec_input: Mapping[str, Any], exec_output: Mapping[st
 
     for flag, step in _DEGRADED_FLAGS:
         if exec_output.get(flag) is True:
-            issues.append(Issue(step=step, problem=f"degraded on this run (`{flag}`)", auto_fix=AUTO_FIX_SWEEP,
+            issues.append(Issue(step=step, problem=f"degraded on this run (`{flag}`)", auto_fix=AUTO_FIX_INTAKE,
                                 keys=(f"degraded:{flag}",)))
 
     reasons = (exec_output.get("degraded_summary") or {}).get("reasons") if isinstance(
@@ -324,21 +324,21 @@ def issues_from_execution(exec_input: Mapping[str, Any], exec_output: Mapping[st
         for family, reason in sorted(reasons.items()):
             if family in flagged:
                 continue
-            issues.append(Issue(step=f"Degraded: {family}", problem=md_escape(str(reason)), auto_fix=AUTO_FIX_SWEEP,
+            issues.append(Issue(step=f"Degraded: {family}", problem=md_escape(str(reason)), auto_fix=AUTO_FIX_INTAKE,
                                 keys=(f"degraded_reason:{family}",)))
 
     if exec_output.get("model_zoo_unservable") is True:
         issues.append(Issue(
             step="Model zoo",
             problem="model-zoo selection produced no servable model this week (`model_zoo_unservable`)",
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=("model_zoo_unservable",),
         ))
     if exec_output.get("director_retro_refused") is True:
-        issues.append(Issue(step="Director", problem="retro was refused (`director_retro_refused`)", auto_fix=AUTO_FIX_SWEEP,
+        issues.append(Issue(step="Director", problem="retro was refused (`director_retro_refused`)", auto_fix=AUTO_FIX_INTAKE,
                             keys=("director_retro_refused",)))
     if exec_output.get("cost_coverage_gap") is True:
-        issues.append(Issue(step="Cost aggregation", problem="cost coverage gap on this run (`cost_coverage_gap`)", auto_fix=AUTO_FIX_SWEEP,
+        issues.append(Issue(step="Cost aggregation", problem="cost coverage gap on this run (`cost_coverage_gap`)", auto_fix=AUTO_FIX_INTAKE,
                             keys=("cost_coverage_gap",)))
     blind = exec_output.get("weekly_preflight_blind_spot")
     if isinstance(blind, dict) and blind.get("present") is True:
@@ -346,7 +346,7 @@ def issues_from_execution(exec_input: Mapping[str, Any], exec_output: Mapping[st
         issues.append(Issue(
             step="Preflight",
             problem=f"{blind.get('required_skip_count', '?')} required check(s) never ran anywhere: {names}",
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=("preflight_blind_spot",),
         ))
     relaunches = exec_output.get("substrate_relaunch_attempts")
@@ -354,11 +354,11 @@ def issues_from_execution(exec_input: Mapping[str, Any], exec_output: Mapping[st
         issues.append(Issue(
             step="Spot box",
             problem=f"the weekly spot box was relaunched {relaunches} time(s) mid-run",
-            auto_fix="the pipeline's own relaunch already ran; nothing more is automatic. " + AUTO_FIX_SWEEP,
+            auto_fix="the pipeline's own relaunch already ran; nothing more is automatic. " + AUTO_FIX_INTAKE,
             keys=("spot_relaunch",),
         ))
     if exec_output.get("notify_error"):
-        issues.append(Issue(step="Completion email", problem="the SNS completion notice failed to publish", auto_fix=AUTO_FIX_SWEEP,
+        issues.append(Issue(step="Completion email", problem="the SNS completion notice failed to publish", auto_fix=AUTO_FIX_INTAKE,
                             keys=("completion_notify_failed",)))
     return issues
 
@@ -372,7 +372,7 @@ def issues_from_stage_outputs(reader: _Reader, run_date: str, execution_arn: str
         return []
     issues: List[Issue] = []
     # Only `defects` and `unmeasured`. Its "skipped" verdicts are not used:
-    # the sweep runs before the pipeline's last stages, so it reports them as
+    # the stage-output check runs before the pipeline's last stages, so it reports them as
     # "did not enter" on every run (measured 2026-10-24: ReportCard and
     # Director, both of which ran).
     for row in list(doc.get("defects") or []) + list(doc.get("unmeasured") or []):
@@ -407,7 +407,7 @@ def issues_from_stage_coverage(reader: _Reader, run_date: str) -> List[Issue]:
         issues.append(Issue(
             step=str(rec.get("stage") or key.rsplit("/", 1)[-1][:-5]),
             problem=md_escape(_clip("; ".join(parts), _PROBLEM_MAX_CHARS)),
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=(f"coverage:{rec.get('stage')}:{status}",),
         ))
     return issues
@@ -421,12 +421,12 @@ def issues_from_backtest(reader: _Reader, run_date: str) -> List[Issue]:
             step="Backtester",
             problem=md_escape(_clip(
                 f"walk-forward stability {wf.get('status')}: {wf.get('reason') or ''}", _PROBLEM_MAX_CHARS)),
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=(f"walk_forward:{wf.get('status')}",),
         ))
     st = reader.get_json(f"backtest/{run_date}/self_test.json", optional=True)
     if isinstance(st, dict) and str(st.get("verdict") or "").upper() not in ("PASS", ""):
-        issues.append(Issue(step="Backtester", problem=f"self-test verdict {md_escape(str(st.get('verdict')))}", auto_fix=AUTO_FIX_SWEEP,
+        issues.append(Issue(step="Backtester", problem=f"self-test verdict {md_escape(str(st.get('verdict')))}", auto_fix=AUTO_FIX_INTAKE,
                             keys=("backtest_self_test",)))
     return issues
 
@@ -456,7 +456,7 @@ def issues_from_health(reader: _Reader, execution_start: datetime) -> List[Issue
             issues.append(Issue(
                 step=str(doc.get("module") or key.rsplit("/", 1)[-1][:-5]),
                 problem=md_escape(_clip("; ".join(problems), _PROBLEM_MAX_CHARS)),
-                auto_fix=AUTO_FIX_SWEEP,
+                auto_fix=AUTO_FIX_INTAKE,
                 keys=(f"health:{doc.get('module') or key.rsplit('/', 1)[-1][:-5]}",),
             ))
     return issues
@@ -477,26 +477,26 @@ def director_from_plan(plan: Mapping[str, Any], key: str) -> Tuple[DirectorSumma
         issues.append(Issue(
             step="Report card",
             problem=f"look-ahead contamination verdict {contamination or 'missing'}; this run is not proven look-ahead-free",
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=(f"contamination:{contamination or 'MISSING'}",),
         ))
     for half in ("arithmetic_verdict", "evaluator_verdict", "backtester_verdict", "evaluator_stage_verdict"):
         val = str(att.get(half) or "").upper()
         if att and val and val != "PASS":
-            issues.append(Issue(step="Report card", problem=f"attestation `{half}` {val}", auto_fix=AUTO_FIX_SWEEP,
+            issues.append(Issue(step="Report card", problem=f"attestation `{half}` {val}", auto_fix=AUTO_FIX_INTAKE,
                                 keys=(f"attestation:{half}",)))
     if att.get("promotion_withheld") is True:
-        issues.append(Issue(step="Report card", problem="promotion withheld by the attestation", auto_fix=AUTO_FIX_SWEEP,
+        issues.append(Issue(step="Report card", problem="promotion withheld by the attestation", auto_fix=AUTO_FIX_INTAKE,
                             keys=("promotion_withheld",)))
     if plan.get("route_degraded") is True:
         issues.append(Issue(
             step="Director",
             problem=md_escape(_clip(f"plan ran on a degraded model route: {plan.get('route_degraded_reason') or ''}", _PROBLEM_MAX_CHARS)),
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=("director_route_degraded",),
         ))
     if plan.get("advisory_unverified") is True:
-        issues.append(Issue(step="Director", problem="plan is advisory-unverified", auto_fix=AUTO_FIX_SWEEP,
+        issues.append(Issue(step="Director", problem="plan is advisory-unverified", auto_fix=AUTO_FIX_INTAKE,
                             keys=("director_advisory_unverified",)))
     tel = plan.get("plan_call_telemetry") if isinstance(plan.get("plan_call_telemetry"), dict) else {}
     omitted = tel.get("DirectorPlanCarryoverOmitted")
@@ -511,14 +511,14 @@ def director_from_plan(plan: Mapping[str, Any], key: str) -> Tuple[DirectorSumma
                 f"{int(omitted)} more active carryover items were elided by the prompt cap "
                 f"({int(tel.get('DirectorPlanCarryoverItems') or 0)} shown in full; the elided rows stay open in the ledger)"
             ),
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=("director_carryover_omitted",),
         ))
     if tel.get("DirectorPlanLatencyAmber") == 1:
         issues.append(Issue(
             step="Director",
             problem=f"plan call slow: {tel.get('DirectorPlanLatencySeconds')}s (amber at {tel.get('DirectorPlanAmberSeconds')}s)",
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=("director_plan_latency",),
         ))
     planned = tuple(
@@ -569,7 +569,7 @@ def issues_from_retro(retro: Mapping[str, Any]) -> List[Issue]:
                 f"judge call slow: {tel.get('RetroJudgeLatencySeconds')}s against a "
                 f"{tel.get('RetroJudgeCeilingSeconds')}s ceiling"
             ),
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=("director_retro_latency",),
         )]
     return []
@@ -600,7 +600,7 @@ def build_weekly_report(
         exec_issues.append(Issue(
             step="Report",
             problem="run date unknown, so stage outputs and the Director report could not be read",
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=("no_run_date",),
         ))
         return WeeklyReport(issues=exec_issues, director=None, resolutions=bundled)
@@ -617,7 +617,7 @@ def build_weekly_report(
         if director.planned:
             director = _with_ledger_issues(director, reader.get_json(DIRECTOR_LEDGER_KEY, optional=True))
     elif plan is None and not any(k == plan_key for k, _ in reader.unreadable):
-        issues.append(Issue(step="Director", problem="no action plan was written for this run", auto_fix=AUTO_FIX_SWEEP,
+        issues.append(Issue(step="Director", problem="no action plan was written for this run", auto_fix=AUTO_FIX_INTAKE,
                             keys=("director_no_plan",)))
     retro = reader.get_json(f"director/{run_date}/retro.json", optional=True)
     if isinstance(retro, dict):
@@ -641,7 +641,7 @@ def build_weekly_report(
             step="Report",
             problem=md_escape(_clip(
                 f"could not read {shown} ({reason}); missing from this list", _PROBLEM_MAX_CHARS + 60)),
-            auto_fix=AUTO_FIX_SWEEP,
+            auto_fix=AUTO_FIX_INTAKE,
             keys=(f"unreadable:{reason}",),
         ))
     return WeeklyReport(issues=exec_issues + unreadable + issues, director=director, resolutions=resolutions)
@@ -718,5 +718,5 @@ def report_needs_triage(report: WeeklyReport) -> bool:
 
 def overall_auto_fix_line(report: WeeklyReport) -> str:
     if report_needs_triage(report):
-        return f"Auto-fix: {AUTO_FIX_SWEEP}"
+        return f"Auto-fix: {AUTO_FIX_INTAKE}"
     return "Auto-fix: none needed (clean run)."
