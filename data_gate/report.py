@@ -132,7 +132,7 @@ DELIVERY_SOURCE = f"data-collection/{REPORT_JOB}"
 #: `report.morning` uses; an Actions token cannot reach a different private
 #: repository at all.
 ROLLING_ISSUE_TITLE = "[data collection] daily update"
-TRACKER_REPO = "nousergon/alpha-engine-config"
+TRACKER_REPO = "nousergon/system-ops"
 TRACKER_TOKEN_VAR = "DATA_TRACKER_TOKEN"
 TRACKER_APP_SSM_PREFIX_VAR = "DATA_TRACKER_APP_SSM_PREFIX"
 

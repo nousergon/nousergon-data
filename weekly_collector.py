@@ -356,7 +356,7 @@ def _describe_degraded_defects(results: _ResultDict) -> str:
         else:
             lines.append(
                 f"{name}: {what} tracked=UNTRACKED — file an "
-                "alpha-engine-config issue and add a "
+                "nousergon/system-ops issue and add a "
                 "_DEGRADED_DEFECT_REGISTRY entry for this collector"
             )
     return " | ".join(lines) or "no detail available"
