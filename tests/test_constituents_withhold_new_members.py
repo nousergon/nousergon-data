@@ -21,7 +21,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from collectors import constituents
-from sf_preflight import PreflightContext, check_constituents_fetch
 
 # The real loader, taken before conftest's autouse stub replaces it.
 _REAL_LOAD_PREVIOUS = constituents._load_previous_snapshot
@@ -192,23 +191,3 @@ def test_loader_returns_none_when_s3_fails() -> None:
 
 
 # ── the preflight predicts the same outcome ──────────────────────────────────
-
-
-def test_preflight_passes_and_excludes_a_member_collect_will_withhold() -> None:
-    tickers = [f"T{i}" for i in range(901)] + ["VYLR", "HUBS"]
-    sectors = {t: "Industrials" for t in tickers[:901]}
-    etfs = {t: "XLI" for t in sectors}
-    fetched = (tickers, sectors, etfs, {}, 503, 400, constituents.SsgaWeights())
-    previous = {"date": "2026-09-30", "tickers": tickers[:901] + ["HUBS"],
-                "sector_map": dict(sectors, HUBS="Information Technology")}
-    ctx = PreflightContext(bucket="any", today="2026-10-01", prior_trading_day="2026-09-30")
-    with patch("collectors.constituents._fetch_constituents", return_value=fetched), \
-         patch("collectors.constituents._yfinance_classification", return_value=_YF_BLANK), \
-         patch("collectors.constituents._load_previous_snapshot", return_value=previous), \
-         patch.dict("collectors.constituents._SECTOR_OVERRIDES", {}, clear=True):
-        result = check_constituents_fetch(ctx)
-    assert result.status == "ok", result.message
-    assert "VYLR" not in ctx.fresh_constituents
-    assert "HUBS" in ctx.fresh_constituents
-    assert set(result.details["withheld_members"]) == {"VYLR"}
-    assert "withhold" in result.message

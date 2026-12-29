@@ -29,7 +29,6 @@ V1_PIPELINES = (
     "ne-postclose-trading-pipeline",
     "ne-preopen-trading-pipeline",
     "ne-weekly-freshness-pipeline",
-    "alpha-engine-orchestration",
 )
 
 
@@ -881,7 +880,6 @@ def test_daily_heal_runs_on_trading_days_only(stack, tpl):
 # after the reconcile's trigger already has.
 
 _EOD_BACKSTOP_DEPLOY = REPO / "infrastructure" / "lambdas" / "eod-backstop" / "deploy.sh"
-_EOD_RECONCILE_SF = REPO / "infrastructure" / "step_function_eod_reconcile.json"
 
 
 def _machine_names(tpl) -> dict[str, str]:
@@ -906,9 +904,6 @@ def test_the_reconcile_trigger_chain_cannot_include_the_panel(stack, tpl):
         if s["target_ref"] == eod_machine:
             assert "daily-panel" not in s["input"]["workloads"], s["name"]
             assert "D51" not in s["input"]["verify_units"], s["name"]
-    heal = json.loads(_EOD_RECONCILE_SF.read_text(encoding="utf-8"))["States"]["HealStartCollection"]
-    assert "daily-panel" not in heal["Parameters"]["Input"]["workloads"]
-    assert "D51" not in heal["Parameters"]["Input"]["verify_units"]
     # 3. The panel runs only where its outcome cannot reach that trigger: on its
     #    own machine, started by the EOD machine's SUCCEEDED and nothing else.
     panel_runners = [

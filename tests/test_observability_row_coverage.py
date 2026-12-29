@@ -225,7 +225,7 @@ def test_step_function_units_name_their_state_machine():
         expected = str(trigger.get("owner") or "").split(":", 1)[0]
         if parent != expected:
             problems.append(f"{unit.unit_id}: parent_component {parent!r}, expected {expected!r}")
-        elif parent not in machines:
+        elif parent not in machines and unit.raw.get("lifecycle") != "retired":
             problems.append(f"{unit.unit_id}: parent {parent!r} is not a declared StateMachineName")
         elif not row.get("parent_component_reason"):
             problems.append(f"{unit.unit_id}: parent_component carries no reason")

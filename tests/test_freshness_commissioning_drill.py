@@ -317,7 +317,7 @@ def test_the_drill_rides_an_existing_scheduled_job():
 
 
 #: The four producers that are not the drill's host job.
-_OTHER_PRODUCER_JOBS = ("v1_data_stage", "executor_profile", "cloudtrail_evidence", "cost_monthly")
+_OTHER_PRODUCER_JOBS = ("executor_profile", "cloudtrail_evidence", "cost_monthly")
 
 
 def test_a_drill_only_dispatch_runs_the_drill_and_nothing_else():

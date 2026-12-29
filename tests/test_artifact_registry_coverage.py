@@ -43,7 +43,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -79,21 +78,9 @@ EXPECTED_PER_FILE_PUT_COUNTS: dict[str, int] = {
     # version — so it needs a `data_collection/parity_adjudication/`
     # grandfathered_paths entry in ARTIFACT_REGISTRY.yaml, not a registered row.
     "data_gate/parity_evidence.py": 1,
-    # alpha-engine-config-I11035 / -I11036, SCHEDULED as of -I11058 — the two
-    # phase-exit metric producers, one metric-document PUT each:
-    #   metrics/v1_data_stage/executions_since_cutover.json
+    # The executor's phase-exit metric, one PUT a day to
     #   metrics/executor_profile/collection_writes/latest.json
-    # both under s3://alpha-engine-research/data_collection/, read by
-    # `data.phase1.v1_data_stage_quiet` and
-    # `data.phase2.executor_collection_writes_zero`. Each now has a
-    # REGISTERED ARTIFACT_REGISTRY.yaml row — `data_collection_v1_data_stage_
-    # quiet_metric` and `data_collection_executor_collection_writes_metric` —
-    # landed together with `.github/workflows/phase-exit-metrics.yml`, which
-    # runs both daily at 22:00 UTC (90 min before data-gate.yml's 23:30 UTC
-    # ladder read; same daily cadence as the rest of the collector's metric
-    # documents). This comment used to say "no row yet, deliberately" — that
-    # is no longer true; a cadence now runs both producers.
-    "data_gate/producers/v1_data_stage.py": 1,
+    # by .github/workflows/phase-exit-metrics.yml (registered row).
     # 2 since alpha-engine-config-I11063: the same run also PUTs the
     # executor's observed write set to
     # metrics/executor_profile/write_set/latest.json (evidence for the
@@ -169,7 +156,6 @@ EXPECTED_PER_FILE_PUT_COUNTS: dict[str, int] = {
     # health/weekly_preflight_on_spot/<run_date>/<execution>.json. GRANDFATHERED
     # in alpha-engine-config/private-docs/ARTIFACT_REGISTRY.yaml (variable
     # cardinality); re-evaluate for a REGISTERED row at promotion to halting.
-    "sf_preflight_on_spot.py": 1,
     # alpha-engine-config-I10780 (data-collector plan P-13) — the EOD-spine
     # cardinality guard's single daily reading,
     # s3://alpha-engine-research/data_collection/metrics/eod_completeness/{trading_day}.json
@@ -246,7 +232,6 @@ EXPECTED_PER_FILE_PUT_COUNTS: dict[str, int] = {
     # 2 = the put_json/put_text call sites the scanner counts, not the number
     # of objects a run writes: emit() loops one put_json over the per-stage
     # console rows, and the report/latest/last_clean writes share a call site.
-    "infrastructure/preflight_sweep.py": 2,
     "builders/_price_cache_writeboth.py": 2,
     # alpha-engine-config-I13044: per-ticker hold records under
     # data_quality/ticker_holds/{TICKER}.json, opened by daily_append on an
@@ -565,13 +550,11 @@ EXPECTED_PER_FILE_PUT_COUNTS: dict[str, int] = {
     # ARTIFACT_REGISTRY.yaml and point a console descriptor at it (per
     # policy-observability: modules log their metrics, the console points
     # at the source — Brian ruling 2026-08-03).
-    "scripts/weekly_sf_recovery_metric.py": 1,
     # alpha-engine-config-I11984 — the operator-run stored-row sweep. Its one
     # PUT rewrites an existing backtest/{run_date}/run_scope.json, already
     # registered as the `weekly_run_scope` ARTIFACT_REGISTRY row (produced by
     # the weekly SF's RunScope stage). Only with --apply, conditional on the
     # ETag it read; it creates no new artifact.
-    "scripts/sweep_run_scope_rows.py": 1,
     # alpha-engine-config-I12359 — the operator-run PSKY phantom-split
     # restatement (red line 4, Brian runs it with --apply). Two PUTs, both only
     # with --apply: (1) rewrites an existing staging/daily_closes/{date}.parquet

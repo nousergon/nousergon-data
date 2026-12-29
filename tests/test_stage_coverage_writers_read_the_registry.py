@@ -124,32 +124,3 @@ def test_the_read_is_paired_with_a_listbucket_on_the_prefix(name, policy):
         f"{BUCKET_ARN}, so a missing artifact and a denied one return the same "
         f"error and its verdict cannot distinguish them."
     )
-
-
-def test_the_dispatchers_listbucket_is_prefix_scoped():
-    """The grant this issue added is narrow, and stays narrow.
-
-    A bare `ListBucket` on the bucket would enumerate every prefix in
-    alpha-engine-research. The dispatcher needs exactly one.
-    """
-    policy = json.loads(
-        (LAMBDAS_DIR / "weekly-freshness-spot-dispatcher" / "iam-policy.json")
-        .read_text(encoding="utf-8")
-    )
-    lists = [
-        s for s in _statements(policy)
-        if s.get("Effect") == "Allow" and "s3:ListBucket" in _actions(s)
-    ]
-    assert lists, "the dispatcher's ListBucket grant is gone"
-    for stmt in lists:
-        prefixes = (
-            (stmt.get("Condition") or {}).get("StringLike", {}).get("s3:prefix")
-        )
-        assert prefixes, (
-            "the dispatcher's s3:ListBucket carries no s3:prefix condition — "
-            "that grants a listing of the whole bucket"
-        )
-        assert all(p.startswith("_freshness_monitor/") for p in prefixes), (
-            f"the dispatcher's ListBucket prefixes are {prefixes}; it reads one "
-            f"registry and needs no other prefix"
-        )

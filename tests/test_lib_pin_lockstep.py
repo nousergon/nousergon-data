@@ -14,11 +14,6 @@ image — the Dockerfile's hardcoded pin wins. The slim
 ``requirements-daily-news.txt`` (standalone daily-news collector on the
 dashboard box) carries its own copy of the pin and its header demands
 lockstep with ``requirements.txt`` — so it is guarded here too.
-``.github/workflows/deploy-infrastructure.yml`` also carries its own
-hardcoded ``pip install`` pin for its drift-check alerting step
-(``nousergon_lib.alerts``) and is guarded here for the same reason
-(alpha-engine-config#2999: this file drifted a full version behind
-``requirements.txt`` undetected until this test covered it).
 
 Some Lambdas have deliberate exemptions documented in their requirements.txt
 comments. These must move in lockstep within their exemption group (e.g., all
@@ -160,8 +155,8 @@ def test_requirements_and_dockerfile_pins_match():
     """Dockerfile dropped from this lockstep (alpha-engine-config-I10779): it
     was the root ``Dockerfile``, which built ONLY the now-deleted D15L
     (``alpha-engine-data-collector``) Lambda image — no other component built
-    from it. The remaining four surfaces (requirements.txt,
-    requirements-daily-news.txt, deploy-infrastructure.yml,
+    from it. The remaining three surfaces (requirements.txt,
+    requirements-daily-news.txt,
     pause-reconcile.yml) still carry independent copies of the pin and still
     need it asserted.
 
@@ -182,9 +177,6 @@ def test_requirements_and_dockerfile_pins_match():
     trading_pin = _read_pin(
         "infrastructure/data-trading-requirements.txt", _REQUIREMENTS_PIN_RE
     )
-    deploy_infra_pin = _read_pin(
-        ".github/workflows/deploy-infrastructure.yml", _LAMBDA_PIN_RE
-    )
     pause_reconcile_pin = _read_pin(
         ".github/workflows/pause-reconcile.yml", _LAMBDA_PIN_RE
     )
@@ -192,18 +184,15 @@ def test_requirements_and_dockerfile_pins_match():
         req_pin
         == daily_news_pin
         == trading_pin
-        == deploy_infra_pin
         == pause_reconcile_pin
     ), (
         f"nousergon-lib pin drift: requirements.txt={req_pin!r}, "
         f"requirements-daily-news.txt={daily_news_pin!r}, "
         f"infrastructure/data-trading-requirements.txt={trading_pin!r}, "
-        f".github/workflows/deploy-infrastructure.yml={deploy_infra_pin!r}, "
         f".github/workflows/pause-reconcile.yml={pause_reconcile_pin!r}. "
-        f"All five must move in lockstep — the slim daily-news and "
+        f"All four must move in lockstep — the slim daily-news and "
         f"trading-box files carry independent copies of the pin, and the "
-        f"deploy-infrastructure "
-        f"and pause-reconcile workflows each install their own copy directly."
+        f"pause-reconcile workflow installs its own copy directly."
     )
 
 
@@ -459,7 +448,6 @@ def test_the_sweep_sees_the_surfaces_the_named_tests_check():
     for named in (
         "requirements.txt",
         "requirements-daily-news.txt",
-        ".github/workflows/deploy-infrastructure.yml",
         ".github/workflows/pause-reconcile.yml",
         _COST_GATE_WORKFLOW,
     ):

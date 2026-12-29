@@ -33,57 +33,16 @@ RAGIngestion path.
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
 from collectors.news_sources.fetch_budget import (
     WEEKLY_RAG_EXECUTION_TIMEOUT_SECONDS,
-    weekly_news_max_fetch_seconds,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_SF = _REPO_ROOT / "infrastructure" / "step_function.json"
 _SCRIPT = _REPO_ROOT / "infrastructure" / "spot_data_weekly.sh"  # rollback path only
 _RAG_SCRIPT = _REPO_ROOT / "infrastructure" / "spot_rag_ingestion.sh"  # live path
-
-
-def _find_state(node, name):
-    if isinstance(node, dict):
-        for k, v in node.items():
-            if k == name and isinstance(v, dict) and v.get("Type"):
-                return v
-            found = _find_state(v, name)
-            if found is not None:
-                return found
-    elif isinstance(node, list):
-        for x in node:
-            found = _find_state(x, name)
-            if found is not None:
-                return found
-    return None
-
-
-def _rag_execution_timeout() -> int:
-    sf = json.loads(_SF.read_text())
-    state = _find_state(sf, "RAGIngestion")
-    assert state is not None, "RAGIngestion state not found in step_function.json"
-    et = state["Parameters"]["Parameters"]["executionTimeout"]
-    assert isinstance(et, list) and len(et) == 1, f"unexpected executionTimeout shape: {et!r}"
-    return int(et[0])
-
-
-def test_rag_execution_timeout_matches_4h_cap():
-    # The SIGKILL boundary that fired on 2026-07-18 (was 3600s).
-    assert _rag_execution_timeout() == WEEKLY_RAG_EXECUTION_TIMEOUT_SECONDS
-
-
-def test_rag_execution_timeout_holds_full_universe_sweep():
-    # ruling 1: the outer cap must strictly exceed the runtime Polygon budget
-    # for any universe, so the fetch + the rest of the step fit inside it.
-    et = _rag_execution_timeout()
-    for n in (944, 2000, 100_000):
-        assert weekly_news_max_fetch_seconds(n) < et
 
 
 def test_inner_run_ssm_rag_ingestion_timeout_in_lockstep():

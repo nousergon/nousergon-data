@@ -47,7 +47,6 @@ _KREPIS_PIN_RE = re.compile(r"^krepis>=([0-9]+\.[0-9]+\.[0-9]+)\s*$", re.MULTILI
 # scope note for why the rest of the flow-doctor group isn't enforced here yet.
 _KREPIS_FLOOR_REQUIRED = (
     "sf-telegram-notifier",
-    "pipeline-watchdog",
     "freshness-monitor",
 )
 

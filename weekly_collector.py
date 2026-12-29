@@ -92,6 +92,7 @@ from shadow.run_state import RunStatePhaseRegistry
 # lift of the five inline _find_config / load_config / config_loader copies into
 # the shared-lib chokepoint. load_config below delegates to it.
 from nousergon_lib.config import resolve_experiment_config
+from krepis.trading_calendar import previous_trading_day
 from nousergon_lib.yfinance_quiet import quiet_yfinance
 _FLOW_DOCTOR_EXCLUDE_PATTERNS: list[str] = []
 _FLOW_DOCTOR_YAML = str(Path(__file__).parent / "flow-doctor.yaml")
@@ -2742,33 +2743,6 @@ def _write_alternative_scope_baseline(
     )
 
 
-def _previous_trading_day(reference: datetime | None = None) -> str:
-    """Find the most recent NYSE trading day strictly before TODAY IN NEW YORK
-    at ``reference`` (an aware instant; defaults to now).
-
-    Used by --morning-enrich (and the append/heal paths that follow it) to
-    determine which date polygon's grouped-daily should be fetched for. Free
-    tier won't serve today's data, so we always enrich the prior session.
-
-    Delegates to ``sf_preflight._previous_trading_day_str`` so the fleet has
-    ONE New-York-date prior-day resolver, not two (alpha-engine-config-I12294,
-    the sibling of nousergon-data#2146 / I12286). "Today" used to be
-    ``reference.date()`` in whatever zone the caller passed: UTC by default
-    (between UTC midnight and ET midnight that is a day ahead, so the "prior"
-    day is the current ET day and Polygon answers 403 "Attempted to request
-    today's data before end of day"), and Pacific at the four call sites (a
-    day BEHIND New York from 00:00 to 03:00 ET, so a launch just after ET
-    midnight targeted the session before last). The instant is what matters;
-    its zone no longer does. Walks back at most 10 calendar days as a runaway
-    guard against a broken trading-calendar implementation.
-    """
-    # sf_preflight's module scope is stdlib-only, so this import is cheap and
-    # cannot cycle (sf_preflight deliberately never imports this module).
-    from sf_preflight import _previous_trading_day_str
-
-    return _previous_trading_day_str(reference)
-
-
 def _arctic_spy_last_date(bucket: str) -> "date | None":
     """Return SPY's last-indexed date in ArcticDB macro lib, or None on read failure.
 
@@ -3509,7 +3483,7 @@ def _run_morning_enrich(config: _ResultDict, args: argparse.Namespace) -> _Resul
     # "previous trading day" to today ET — the original 403 trap the
     # wall-clock guard worked around (I12294).
     if args.date is None:
-        target_date = _previous_trading_day()
+        target_date = previous_trading_day().isoformat()
     else:
         target_date = args.date
 
@@ -4424,7 +4398,7 @@ def _run_daily_heal(config: _ResultDict, args: argparse.Namespace) -> _ResultDic
     # Same New-York-date target-date resolution as MorningEnrich/MorningArcticAppend
     # (the day being healed is the prior trading day relative to this run).
     if args.date is None:
-        target_date = _previous_trading_day()
+        target_date = previous_trading_day().isoformat()
     else:
         target_date = args.date
 
@@ -4592,7 +4566,7 @@ def _run_morning_arctic_append(config: _ResultDict, args: argparse.Namespace) ->
     # Same New-York-date target-date resolution as MorningEnrich, so the append
     # targets the prior trading day MorningEnrich just fetched.
     if args.date is None:
-        target_date = _previous_trading_day()
+        target_date = previous_trading_day().isoformat()
     else:
         target_date = args.date
 
@@ -4761,7 +4735,7 @@ def _run_chronic_gap_heal(config: _ResultDict, args: argparse.Namespace) -> _Res
     # Mirror _run_morning_enrich's New-York-date target-date resolution so the heal
     # targets the same trading day the enrich just wrote.
     if args.date is None:
-        target_date = _previous_trading_day()
+        target_date = previous_trading_day().isoformat()
     else:
         target_date = args.date
 

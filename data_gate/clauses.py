@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from nousergon_lib.gates import Clause, clause_member_status, contain_clause_exceptions, unmeasurable
 
@@ -46,6 +47,10 @@ from data_gate import standalone
 from data_gate import trigger_reconcile as tr
 from data_gate.descriptors import AUDIT_COLUMNS, GUARD_CLASSES, OPTIONAL_GUARD_CLASSES, Unit
 from data_gate.inventory import scan
+
+if TYPE_CHECKING:
+    from data_gate.cadence import Cadence
+    from data_gate.read import DataPhase
 
 __all__ = [
     "BOARD_CLAUSES",
@@ -115,7 +120,6 @@ EXIT_CRITERION_CLAUSES: tuple[str, ...] = (
     "data.phase1.consecutive_eod_cycles",
     "data.phase1.consecutive_morning_cycles",
     "data.phase1.consecutive_weekly_cycles",
-    "data.phase1.v1_data_stage_quiet",
     "data.phase1.triggers_reconciled",
     "data.phase1.cost_baseline_measured",
     "data.phase2.eod_universe_covered",
@@ -738,7 +742,7 @@ def _clause_phase(unit: Unit, column: str) -> str:
     return f"data-phase{declared}"
 
 
-def _disabled_trigger_cadence(unit: Unit):
+def _disabled_trigger_cadence(unit: Unit) -> Cadence | None:
     """The unit's cadence when its descriptor declares the trigger DISABLED.
 
     Returns ``None`` for every other unit, so the ordinary grading path is
@@ -1242,7 +1246,7 @@ def _clause_board_cells_reconciled(store: ev.GateStore, units: list[Unit]) -> Cl
     )
 
 
-def _clause_board_phase_trackers_declared(store: ev.GateStore, phases) -> Clause:
+def _clause_board_phase_trackers_declared(store: ev.GateStore, phases: list[DataPhase]) -> Clause:
     """Every rung of the ladder names its OWN tracker issue.
 
     Plan item P-26. A rung pointed at the parent KEY issue renders a ladder that
@@ -1758,18 +1762,6 @@ def _clause_board_collector_code_identity(cycles: xc.CycleSet) -> Clause:
     )
 
 
-def _clause_phase1_v1_data_stage_quiet(store: ev.GateStore) -> Clause:
-    return _exit_clause(
-        "data.phase1.v1_data_stage_quiet",
-        (
-            "v1 Step Functions data-stage executions since the cutover = 0 — the collector is "
-            "not running twice (plan §6 phase-1 exit)"
-        ),
-        xc.read_v1_data_stage_quiet(store),
-        phase="data-phase1",
-    )
-
-
 def _clause_phase1_triggers_reconciled(
     store: ev.GateStore, units: list[Unit], *, trading_day: dt.date
 ) -> Clause:
@@ -2037,7 +2029,7 @@ def _clause_phase3_daily_panel_adopted(store: ev.GateStore, *, trading_day: dt.d
 contain_clause_exceptions(globals())
 
 
-def generate(store: ev.GateStore, units: list[Unit], phases, *, trading_day: dt.date) -> list[Clause]:
+def generate(store: ev.GateStore, units: list[Unit], phases: list[DataPhase], *, trading_day: dt.date) -> list[Clause]:
     """Every clause of the data board, in a stable order.
 
     Order is (board, base, guard, cutover-ready, objective) and within each,
@@ -2113,7 +2105,6 @@ def generate(store: ev.GateStore, units: list[Unit], phases, *, trading_day: dt.
     clauses.append(_clause_reliability_morning_streak(morning))
     clauses.append(_clause_reliability_weekly_streak(weekly))
     clauses.append(_clause_board_collector_code_identity(weekly))
-    clauses.append(_clause_phase1_v1_data_stage_quiet(store))
     clauses.append(_clause_phase1_triggers_reconciled(store, units, trading_day=trading_day))
     clauses.append(_clause_phase1_cost_baseline_measured(store))
     clauses.append(_clause_phase2_eod_universe_covered(store, trading_day=trading_day, units=units))

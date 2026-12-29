@@ -34,7 +34,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUN_WEEKLY = REPO_ROOT / "rag" / "pipelines" / "run_weekly_ingestion.sh"
 SPOT_RAG = REPO_ROOT / "infrastructure" / "spot_rag_ingestion.sh"
-STEP_FUNCTION = REPO_ROOT / "infrastructure" / "step_function.json"
 
 CYCLE_DATE = "2026-09-18"
 
@@ -222,30 +221,6 @@ def test_script_passes_run_date_to_every_dated_writer(module):
 
 
 # ─────────────────────────── the SF → launcher carrier ───────────────────────
-
-
-def _rag_ingestion_state() -> dict:
-    sf = json.loads(STEP_FUNCTION.read_text())
-
-    def walk(states):
-        for name, state in states.items():
-            if name == "RAGIngestion":
-                return state
-            for branch in state.get("Branches", []):
-                found = walk(branch["States"])
-                if found:
-                    return found
-        return None
-
-    state = walk(sf["States"])
-    assert state is not None, "RAGIngestion state not found"
-    return state
-
-
-def test_sf_rag_ingestion_exports_the_cycle_date_to_the_launcher():
-    commands = _rag_ingestion_state()["Parameters"]["Parameters"]["commands.$"]
-    assert "export EXECUTION_RUN_DATE" in commands and "$.run_date" in commands
-    assert commands.index("EXECUTION_RUN_DATE") < commands.index("spot_rag_ingestion.sh")
 
 
 def test_launcher_passes_execution_run_date_to_the_ingestion_script():

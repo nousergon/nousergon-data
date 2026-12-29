@@ -68,18 +68,10 @@ _REGISTER = {
     "infrastructure/lambdas/overseer-backstop-responder/deploy.sh",
     "infrastructure/lambdas/overseer-dispatcher/deploy.sh",
     "infrastructure/lambdas/overseer-liveness-probe/deploy.sh",
-    "infrastructure/lambdas/pipeline-watchdog/deploy.sh",
-    "infrastructure/lambdas/preflight-sweep-dispatcher/deploy.sh",
-    "infrastructure/lambdas/preopen-deploy-readiness-probe/deploy.sh",
     "infrastructure/lambdas/sf-telegram-notifier/deploy.sh",
     "infrastructure/lambdas/sf-watch-spot-dispatcher/deploy.sh",
     "infrastructure/lambdas/spot-interruption-recorder/deploy.sh",
     "infrastructure/lambdas/spot-orphan-reaper/deploy.sh",
-    "infrastructure/lambdas/ssm-liveness-poller/deploy.sh",
-    "infrastructure/lambdas/substrate-health-gate/deploy.sh",
-    "infrastructure/lambdas/weekly-freshness-spot-dispatcher/deploy.sh",
-    "infrastructure/lambdas/weekly-preflight/deploy.sh",
-    "infrastructure/run_weekly_offcycle.sh",
     "infrastructure/setup_overseer_intake.sh",
 }
 
@@ -249,7 +241,6 @@ _OPERATOR_ONLY_WITH_UNGATED_IAM = {
     # Run on the EC2 box / by an operator. Named in two workflows' PATH FILTERS
     # only, never executed by one — which is why the assertion below tests for
     # execution rather than for mention.
-    "infrastructure/run_weekly_offcycle.sh",
 }
 
 

@@ -904,7 +904,7 @@ def test_a_file_that_will_not_parse_is_not_no_write_sites(units, tmp_path, monke
 # collide with `list.append`/`dict.update`/plain file `.write()` constantly
 # outside the already-curated roots, and applying them repo-wide would drown
 # a real finding in false positives from files that have never been a producer
-# (emailer.py, sf_preflight.py, the data_gate tool itself, …). Narrowing here
+# (emailer.py, the data_gate tool itself, …). Narrowing here
 # trades false negatives on ambiguous verbs for a signal an autonomous sweep
 # can act on; the four narrow verbs are exactly the ones that found
 # weekly_collector.py in the first place (I10830 root-cause investigation).
@@ -961,13 +961,6 @@ _KNOWN_OPS_PLANE_WRITE_SITES = {
         "_publish_verdict() writes the sweep's OWN verdict document "
         "(alpha-engine-config-I7167) — an ops artifact about other stages' "
         "output, not a data key any unit descriptor would claim."
-    ),
-    "sf_preflight_on_spot.py": (
-        "_write_artifact() PUTs the on-spot preflight pass's OWN verdict record "
-        "at health/weekly_preflight_on_spot/{run_date}/{execution}.json "
-        "(alpha-engine-config-I11312) — an observe-mode ops artifact about the "
-        "pipeline's preconditions, read by no unit and claimed by no unit "
-        "descriptor, not a published data key."
     ),
     "validators/expectations.py": (
         "publish_completeness_metric() PUTs a unit's completeness MetricRecord "

@@ -98,7 +98,7 @@ fail_under = 0
 # as old errors are fixed; CI refuses a PR that grows any rule's count. Never
 # regenerate it (`--writebaseline`) to get a PR green: fix the code, or suppress
 # one line with `# pyright: ignore[<rule>]` and say why.
-include = ["builders", "collectors", "contracts", "corporate_actions", "data", "data_gate", "data_quality", "features", "infrastructure", "migrations", "rag", "scripts", "shadow", "sources", "store", "validators", "dates.py", "emailer.py", "polygon_client.py", "preflight.py", "run_units.py", "sf_preflight.py", "sf_preflight_on_spot.py", "universe_scope.py", "weekly_collector.py"]
+include = ["builders", "collectors", "contracts", "corporate_actions", "data", "data_gate", "data_quality", "features", "infrastructure", "migrations", "rag", "scripts", "shadow", "sources", "store", "validators", "dates.py", "emailer.py", "polygon_client.py", "preflight.py", "run_units.py", "universe_scope.py", "weekly_collector.py"]
 # Analysed at the declared floor, where version-specific syntax regressions bite.
 exclude = ["**/test_*.py", "**/tests"]
 pythonVersion = "3.11"

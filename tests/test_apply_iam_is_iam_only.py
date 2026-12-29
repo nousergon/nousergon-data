@@ -60,7 +60,7 @@ def _apply_iam_block(path: Path) -> str:
 
 def test_there_are_apply_iam_scripts_to_check():
     """A guard that silently matches nothing is not a guard."""
-    assert len(_apply_iam_scripts()) >= 30
+    assert len(_apply_iam_scripts()) >= 20
 
 
 @pytest.mark.parametrize(

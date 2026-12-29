@@ -18,14 +18,10 @@ tests assert the properties that make it findable and self-checking:
      a dated later ruling (``RULED_PAUSED_PIPELINE_TRIGGERS``). A pause that
      quietly swallowed the weekly SF trigger would read identically to a
      correct one in every other surface.
-  3. The four CloudFormation-owned rules that the manifest lists are ALSO pinned
-     ``State: DISABLED`` in the template. deploy-infrastructure.yml re-applies
-     the stack on every push to main, so a manifest entry alone would be undone
-     by the next merge — the exact silent-revert class this file exists for.
-  4. The check runs in CI, and it asserts the pause direction (paused ⇒
+  3. The check runs in CI, and it asserts the pause direction (paused ⇒
      DISABLED), which is the opposite of what check-schedule-drift.py asserts
      for everything else.
-  5. check-schedule-drift.py exempts paused schedules from its ``disabled``
+  4. check-schedule-drift.py exempts paused schedules from its ``disabled``
      finding by CONSULTING the manifest, not by a hardcoded list that would rot.
 """
 
@@ -44,13 +40,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 INFRA = REPO_ROOT / "infrastructure"
 MANIFEST_PATH = INFRA / "automation_pause.json"
 MODULE_PATH = INFRA / "automation_pause.py"
-CFN = INFRA / "cloudformation" / "alpha-engine-orchestration.yaml"
 DRIFT_CHECKER = INFRA / "scheduler" / "check-schedule-drift.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "sf-arn-drift-check.yml"
 
 KEPT_TRIGGERS = {
-    "alpha-engine-weekday",            # preopen SF
-    "alpha-engine-eod-backstop-daily",  # postclose SF backstop
     "alpha-engine-alert-transport-liveness-schedule",  # alert transport liveness probe
     "alpha-engine-codex-chain-liveness-schedule",      # codex chain liveness probe
 }
@@ -62,7 +55,6 @@ KEPT_TRIGGERS = {
 #: ``alpha-engine-saturday`` (the v1 weekly SF): Brian 2026-10-28, recorded by
 #: alpha-engine-config-I12801; it retires with v1 under alpha-engine-config-I10655.
 RULED_PAUSED_PIPELINE_TRIGGERS = {
-    "alpha-engine-saturday": ("2026-10-28", "alpha-engine-config-I10655"),
 }
 
 
@@ -163,46 +155,6 @@ def test_paused_names_are_unique_across_surfaces(manifest, module):
         "EventBridge rules and Scheduler schedules are different APIs, not aliases"
     )
     assert len(module.paused_entries(manifest)) == len(events) + len(scheduler)
-
-
-def test_cfn_owned_paused_rules_are_disabled_in_the_template(manifest):
-    """A manifest entry alone does not survive the next push to main."""
-    cfn_src = CFN.read_text(encoding="utf-8")
-    cfn_owned = [
-        name
-        for name, reason in manifest["paused"]["events_rules"].items()
-        if "CloudFormation-managed" in reason
-    ]
-    assert cfn_owned, "expected the manifest to flag its CloudFormation-owned rules"
-
-    for name in cfn_owned:
-        m = re.search(rf"^\s*Name: {re.escape(name)}\s*$", cfn_src, re.MULTILINE)
-        assert m, f"{name} is flagged CloudFormation-managed but is not in the template"
-        block = cfn_src[m.end() : m.end() + 1200]
-        state = re.search(r"^\s*State: (\w+)\s*$", block, re.MULTILINE)
-        assert state, f"{name}: no State property found in its resource block"
-        assert state.group(1) == "DISABLED", (
-            f"{name} is paused in the manifest but State: {state.group(1)} in the "
-            "template — deploy-infrastructure.yml would re-enable it on the next merge"
-        )
-
-
-def test_every_cfn_rule_flagged_in_the_manifest_is_actually_cfn_owned(manifest):
-    """The inverse: a rule pinned DISABLED in the template must be in the manifest."""
-    cfn_src = CFN.read_text(encoding="utf-8")
-    paused_events = set(manifest["paused"]["events_rules"])
-    for m in re.finditer(
-        r"^\s*Name: ([\w-]+)\s*$.*?^\s*State: (\w+)\s*$",
-        cfn_src,
-        re.MULTILINE | re.DOTALL,
-    ):
-        name, state = m.group(1), m.group(2)
-        if state == "DISABLED":
-            assert name in paused_events, (
-                f"{name} is DISABLED in the template but absent from "
-                "automation_pause.json — an undocumented disable is the thing "
-                "this manifest exists to prevent"
-            )
 
 
 def test_ci_runs_the_pause_check(module):
@@ -449,10 +401,7 @@ def test_pause_helper_resolves_both_surfaces():
 
     assert _state(paused_rule) == "DISABLED", paused_rule
     assert _state(paused_sched) == "DISABLED", paused_sched
-    for kept in ("alpha-engine-weekday", "alpha-engine-eod-backstop-daily"):
-        assert _state(kept) == "ENABLED", f"{kept} is kept by the ruling"
-    # Brian 2026-10-28: the v1 weekly trigger is paused (alpha-engine-config-I12801).
-    assert _state("alpha-engine-saturday") == "DISABLED"
+    assert _state("alpha-engine-stop-trading") == "ENABLED"
     assert _state("a-rule-nobody-has-heard-of") == "ENABLED"
 
 
@@ -955,97 +904,6 @@ def test_every_armed_alarm_entry_carries_a_reason(manifest, module):
         assert reason.strip(), f"{name} is declared armed with no reason"
 
 
-#: alpha-engine-config-I8117. The three pipeline deadmen are one class: the
-#: deadman on each pipeline the 2026-08-07 ruling KEPT. The weekly one was born
-#: undeclared on 2026-08-21 while its two siblings were armed, because the class
-#: was pinned one member at a time. Each is keyed to the scheduled trigger whose
-#: KEPT status is the reason it is armed (alpha-engine-config-I12801): a deadman
-#: on a pipeline whose trigger a later ruling paused can only page on the
-#: silence that ruling declared.
-PIPELINE_DEADMEN = {
-    "alpha-engine-pipeline-deadman-preopen-trading": "alpha-engine-weekday",
-    "alpha-engine-pipeline-deadman-postclose-trading": "alpha-engine-eod-backstop-daily",
-    "alpha-engine-pipeline-deadman-weekly-freshness": "alpha-engine-saturday",
-}
-
-
-def deadman_findings(manifest: dict, module) -> list[str]:
-    """A deadman is ARMED iff its trigger is kept, and PAUSED only with that
-    trigger in ``watches`` while the trigger is paused. Pure, so the seeded
-    regressions below can grade a mutated manifest.
-
-    Armed-while-kept: a deadman that loses its ``armed_alarms`` row is an
-    unclassified breaching alarm, and one in ``paused_alarms`` while its
-    trigger is kept silences a running pipeline (and, with no justified
-    ``watches``, ``enforce()`` re-arms it every run, so it would oscillate).
-    Paused-while-paused: the ``watches`` row is what re-arms it on the very
-    next read if the trigger ever moves back to ``not_paused``; a deadman
-    paused on any other justification would outlive the ruling that paused
-    its pipeline.
-    """
-    armed = set(module.armed_alarm_names(manifest))
-    paused = {e["name"]: e for e in module.alarm_entries(manifest)}
-    kept = module.kept_names(manifest)
-    paused_triggers = module.paused_names(manifest)
-    out: list[str] = []
-    for alarm, trigger in sorted(PIPELINE_DEADMEN.items()):
-        if trigger in kept:
-            if alarm not in armed:
-                out.append(f"{alarm}: its trigger {trigger} is kept, but it is not in armed_alarms")
-            if alarm in paused:
-                out.append(f"{alarm}: its trigger {trigger} is kept, but it is declared paused")
-            continue
-        if trigger not in paused_triggers:
-            out.append(f"{alarm}: its trigger {trigger} is neither kept nor paused")
-            continue
-        if alarm in armed:
-            out.append(f"{alarm}: its trigger {trigger} is paused, but it is still declared armed")
-        entry = paused.get(alarm)
-        if entry is None:
-            out.append(f"{alarm}: its trigger {trigger} is paused, but it is not in paused_alarms")
-        elif trigger not in entry["watches"] or not module.alarm_justified(entry, manifest):
-            out.append(f"{alarm}: paused, but its watches {entry['watches']} do not name "
-                       f"its paused trigger {trigger}")
-    return out
-
-
-def test_every_pipeline_deadman_is_armed_iff_its_trigger_is_kept(manifest, module):
-    """Pinned as a set; the classification follows the trigger, never a free choice."""
-    assert deadman_findings(manifest, module) == []
-
-
-def test_a_kept_pipelines_deadman_declared_paused_is_rejected(manifest, module):
-    """Seeded regression: the original pin's property still holds for a kept trigger."""
-    seeded = json.loads(json.dumps(manifest))
-    seeded["paused_alarms"]["alpha-engine-pipeline-deadman-preopen-trading"] = {
-        "reason": "x", "watches": ["alpha-engine-weekday"],
-        "issue": "alpha-engine-config-I1", "re_exam": "2099-01-01"}
-    del seeded["armed_alarms"]["alpha-engine-pipeline-deadman-preopen-trading"]
-    findings = deadman_findings(seeded, module)
-    assert any("preopen-trading" in f and "is kept" in f for f in findings), findings
-
-
-def test_a_deadman_whose_trigger_returns_to_kept_must_be_rearmed(manifest, module):
-    """Seeded regression: moving the weekly trigger back to `not_paused` without
-    re-arming its deadman is a finding, not a silent pause."""
-    seeded = json.loads(json.dumps(manifest))
-    seeded["paused"]["events_rules"].pop("alpha-engine-saturday", None)
-    seeded["not_paused"]["alpha-engine-saturday"] = "kept again"
-    findings = deadman_findings(seeded, module)
-    assert any("weekly-freshness" in f and "is kept" in f for f in findings), findings
-
-
-def test_a_paused_deadman_must_watch_its_own_trigger(manifest, module):
-    """Seeded regression: a deadman paused on someone else's trigger is rejected."""
-    seeded = json.loads(json.dumps(manifest))
-    entry = seeded["paused_alarms"].get("alpha-engine-pipeline-deadman-weekly-freshness")
-    if entry is None:
-        pytest.skip("weekly deadman is not paused in this manifest")
-    entry["watches"] = ["alpha-engine-alert-drain-0400utc"]
-    findings = deadman_findings(seeded, module)
-    assert any("do not name its paused trigger" in f for f in findings), findings
-
-
 def test_no_alarm_is_declared_both_paused_and_armed(manifest, module):
     """The two blocks are a partition, not two lists that may overlap.
 
@@ -1423,13 +1281,13 @@ def test_trigger_coverage_is_silent_when_live_matches_the_manifest_exactly(
 
 def test_an_undeclared_enabled_trigger_is_a_finding(module, manifest):
     """The defect this check exists for: a new trigger nobody classified."""
-    live = [{"surface": "events", "name": "alpha-engine-weekday", "state": "ENABLED"},
+    live = [{"surface": "scheduler", "name": "alpha-engine-stop-trading", "state": "ENABLED"},
             {"surface": "events", "name": "alpha-engine-brand-new-undeclared-rule",
              "state": "ENABLED"}]
     findings = module.trigger_coverage_findings(manifest, triggers=live)
     kinds = {(f["trigger"], f["kind"]) for f in findings}
     assert ("alpha-engine-brand-new-undeclared-rule", "trigger-undeclared") in kinds
-    assert not any(f["trigger"] == "alpha-engine-weekday" for f in findings)
+    assert not any(f["trigger"] == "alpha-engine-stop-trading" for f in findings)
 
 
 def test_an_undeclared_disabled_trigger_is_not_a_finding(module, manifest):
@@ -1479,7 +1337,7 @@ def test_removing_a_kept_entrys_declaration_from_a_fixture_manifest_is_caught(
     import copy
 
     fixture = copy.deepcopy(manifest)
-    victim = "alpha-engine-preflight-sweep-daily"
+    victim = "alpha-engine-stop-trading"
     assert victim in fixture["not_paused"], (
         "fixture setup is wrong: the victim must be a real, currently-declared "
         "kept trigger for this to be a meaningful RED proof"
@@ -1846,8 +1704,8 @@ def test_release_keys_cover_exactly_the_paused_set(module, manifest):
 def test_a_paused_trigger_with_no_release_is_a_finding(module, manifest):
     """RED proof — a newly paused trigger cannot land without an owner."""
     rel = _releases()
-    rel.pop("events:alpha-engine-saturday")
-    assert ("alpha-engine-saturday", "trigger-release-undeclared") in \
+    rel.pop("events:alpha-research-thinktank-daily")
+    assert ("alpha-research-thinktank-daily", "trigger-release-undeclared") in \
         _kinds(module.release_findings(manifest, rel))
 
 
@@ -1860,15 +1718,15 @@ def test_a_paused_trigger_with_no_release_is_a_finding(module, manifest):
 ])
 def test_a_malformed_release_is_a_finding(module, manifest, field, value, kind):
     rel = _releases()
-    rel["events:alpha-engine-saturday"][field] = value
-    assert ("alpha-engine-saturday", kind) in _kinds(module.release_findings(manifest, rel))
+    rel["events:alpha-research-thinktank-daily"][field] = value
+    assert ("alpha-research-thinktank-daily", kind) in _kinds(module.release_findings(manifest, rel))
 
 
 def test_a_release_for_a_trigger_no_longer_paused_is_a_finding(module, manifest):
     """An entry that outlives its pause reads as an owner for nothing."""
     m = json.loads(json.dumps(manifest))
-    del m["paused"]["events_rules"]["alpha-engine-saturday"]
-    assert ("alpha-engine-saturday", "trigger-release-orphaned") in \
+    del m["paused"]["events_rules"]["alpha-research-thinktank-daily"]
+    assert ("alpha-research-thinktank-daily", "trigger-release-orphaned") in \
         _kinds(module.release_findings(m, _releases()))
 
 
@@ -1892,5 +1750,5 @@ def test_release_findings_never_move_live_state(module, monkeypatch):
     monkeypatch.setattr(module, "_aws", boom)
     monkeypatch.setattr(module, "_disable", boom)
     rel = _releases()
-    rel["events:alpha-engine-saturday"]["issue"] = ""
+    rel["events:alpha-research-thinktank-daily"]["issue"] = ""
     module.release_findings(None, rel)

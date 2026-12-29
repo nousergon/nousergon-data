@@ -1,8 +1,6 @@
 """Tests for the --morning-enrich path in weekly_collector.
 
 Covers:
-  * _previous_trading_day finds the most recent trading day before today,
-    walking back over weekends + holidays correctly.
   * _run_morning_enrich invokes daily_closes with source='polygon_only'
     (no yfinance fallback masking polygon failures) and follows up with
     daily_append on the same date.
@@ -11,10 +9,9 @@ Covers:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -41,119 +38,6 @@ class _RecordingSink:
         self.writes.append((key, _json.loads(payload.decode("utf-8"))))
         return None
 
-_PT = ZoneInfo("America/Los_Angeles")
-
-
-# ── _previous_trading_day ───────────────────────────────────────────────────
-
-
-def test_previous_trading_day_walks_back_over_weekend():
-    """Monday morning should resolve to Friday's date, not Sunday's."""
-    # 2026-04-27 is a Monday. Previous trading day = 2026-04-24 (Friday).
-    monday = datetime(2026, 4, 27, 13, 0, 0, tzinfo=timezone.utc)
-    result = weekly_collector._previous_trading_day(reference=monday)
-    assert result == "2026-04-24"
-
-
-def test_previous_trading_day_skips_holiday():
-    """Day after a market holiday should resolve to the trading day before it."""
-    # 2026-12-25 is Christmas (NYSE closed). 2026-12-28 (Mon) → 2026-12-24 (Thu).
-    day_after = datetime(2026, 12, 28, 13, 0, 0, tzinfo=timezone.utc)
-    result = weekly_collector._previous_trading_day(reference=day_after)
-    assert result == "2026-12-24"
-
-
-def test_previous_trading_day_strict_inequality():
-    """Always returns a date STRICTLY before the reference, never the same day."""
-    # Even if today is a trading day, --morning-enrich is for prior session enrichment.
-    # 2026-04-23 is a Thursday (trading day). Result should be 2026-04-22 (Wednesday).
-    thursday = datetime(2026, 4, 23, 13, 0, 0, tzinfo=timezone.utc)
-    result = weekly_collector._previous_trading_day(reference=thursday)
-    assert result == "2026-04-22"
-
-
-def test_previous_trading_day_raises_on_runaway():
-    """Defensive: if is_trading_day returns False for 10 days straight, raise."""
-    with patch("nousergon_lib.trading_calendar.is_trading_day", return_value=False):
-        with pytest.raises(RuntimeError, match="Could not find a trading day"):
-            weekly_collector._previous_trading_day(
-                reference=datetime(2026, 4, 23, 13, 0, 0, tzinfo=timezone.utc)
-            )
-
-
-# ── _previous_trading_day: "today" is the New York date (I12294) ────────────
-#
-# Same semantics as sf_preflight._previous_trading_day_str (nousergon-data#2146):
-# the most recent NYSE trading day strictly before the ET calendar date. The
-# UTC date is a day AHEAD between UTC midnight and ET midnight (Polygon 403s
-# "today's data before end of day"); the Pacific date the call sites used to
-# pass is a day BEHIND between ET midnight and PT midnight.
-
-
-@pytest.mark.parametrize("now_utc, expected", [
-    # Saturday 00:00-03:59Z (EDT, UTC-4) is still FRIDAY 10-16 in New York, so
-    # the prior session is Thursday 10-15 — not Friday, which Polygon refuses.
-    (datetime(2026, 10, 17, 0, 0, tzinfo=timezone.utc), "2026-10-15"),
-    (datetime(2026, 10, 17, 2, 15, tzinfo=timezone.utc), "2026-10-15"),
-    (datetime(2026, 10, 17, 3, 59, 59, tzinfo=timezone.utc), "2026-10-15"),
-    # Saturday 04:00-04:59Z: ET midnight has passed, Friday is servable.
-    (datetime(2026, 10, 17, 4, 0, tzinfo=timezone.utc), "2026-10-16"),
-    (datetime(2026, 10, 17, 4, 59, 59, tzinfo=timezone.utc), "2026-10-16"),
-    # Scheduled production instant (Saturday 09:00Z): unchanged -> Friday.
-    (datetime(2026, 10, 17, 9, 0, tzinfo=timezone.utc), "2026-10-16"),
-    # EST regime (UTC-5): all of Saturday 00:00-04:59Z is still Friday 11-13.
-    (datetime(2026, 11, 14, 0, 0, tzinfo=timezone.utc), "2026-11-12"),
-    (datetime(2026, 11, 14, 4, 59, 59, tzinfo=timezone.utc), "2026-11-12"),
-    (datetime(2026, 11, 14, 5, 0, tzinfo=timezone.utc), "2026-11-13"),
-    # The issue's case: 22:15 EDT Tue 10-13 = 02:15Z Wed -> Monday 10-12.
-    (datetime(2026, 10, 14, 2, 15, tzinfo=timezone.utc), "2026-10-12"),
-])
-def test_previous_trading_day_uses_the_new_york_date(now_utc, expected):
-    assert weekly_collector._previous_trading_day(reference=now_utc) == expected
-
-
-def test_previous_trading_day_ignores_the_zone_of_the_reference():
-    """The instant decides, not its zone: Fri 21:30 PDT is Sat 00:30 EDT, so
-    the prior session is Friday. The old ``reference.date()`` read the Pacific
-    date (Friday) and targeted Thursday."""
-    instant = datetime(2026, 10, 16, 21, 30, tzinfo=_PT)
-    expected = "2026-10-16"
-    assert weekly_collector._previous_trading_day(reference=instant) == expected
-    assert weekly_collector._previous_trading_day(
-        reference=instant.astimezone(timezone.utc)
-    ) == expected
-
-
-def test_previous_trading_day_default_is_now_in_new_york():
-    """No reference -> the current instant, resolved through the shared helper."""
-    import sf_preflight
-
-    assert weekly_collector._previous_trading_day() == sf_preflight._previous_trading_day_str()
-
-
-def test_previous_trading_day_is_the_one_shared_resolver():
-    """One New-York-date resolver, not two: weekly_collector delegates to
-    sf_preflight's, passing the reference instant through unchanged."""
-    instant = datetime(2026, 10, 17, 9, 0, tzinfo=timezone.utc)
-    with patch("sf_preflight._previous_trading_day_str", return_value="sentinel") as shared:
-        assert weekly_collector._previous_trading_day(reference=instant) == "sentinel"
-    shared.assert_called_once_with(instant)
-
-
-def test_previous_trading_day_matches_utc_at_the_daily_9am_slot():
-    """Production runs at 09:00Z, where the UTC and ET dates agree: across a
-    full week (and a holiday week) the result is exactly the old UTC answer."""
-    from datetime import timedelta
-    from nousergon_lib.trading_calendar import is_trading_day
-
-    for start in (datetime(2026, 10, 12, 9, 0, tzinfo=timezone.utc),
-                  datetime(2026, 11, 23, 9, 0, tzinfo=timezone.utc)):  # Thanksgiving wk
-        for offset in range(7):
-            now = start + timedelta(days=offset)
-            d = now.date() - timedelta(days=1)
-            while not is_trading_day(d):
-                d -= timedelta(days=1)
-            assert weekly_collector._previous_trading_day(reference=now) == d.isoformat(), now
 
 
 # ── _run_morning_enrich orchestration ───────────────────────────────────────
@@ -241,7 +125,7 @@ def test_morning_enrich_calls_daily_append_after_polygon_succeeds(enrich_args_wi
 
 
 def test_morning_enrich_default_date_uses_previous_trading_day():
-    """When --date is not specified, _previous_trading_day fills in."""
+    """When --date is not specified, previous_trading_day fills in."""
     config = {"bucket": "test-bucket", "market_data": {"s3_prefix": "market_data/"}}
     args = SimpleNamespace(date=None, dry_run=True, morning_enrich=True)
 
@@ -255,7 +139,7 @@ def test_morning_enrich_default_date_uses_previous_trading_day():
                 "tickers_captured": 1, "source": "polygon_only"}
 
     # Pin the skip guard to OFF so this test exercises only the
-    # _previous_trading_day fill-in. Without this the test would depend on
+    # previous_trading_day fill-in. Without this the test would depend on
     # ArcticDB live state (the staleness check reads SPY's last_date).
     with patch("weekly_collector.constituents", fake_constituents), \
          patch("weekly_collector.daily_closes.collect", side_effect=fake_collect), \
@@ -264,7 +148,7 @@ def test_morning_enrich_default_date_uses_previous_trading_day():
          patch("weekly_collector._arctic_spy_last_date", return_value=None), \
          patch("weekly_collector._should_skip_morning_enrich",
                return_value=(False, None)), \
-         patch("weekly_collector._previous_trading_day", return_value="2026-04-23"):
+         patch("weekly_collector.previous_trading_day", return_value=date.fromisoformat("2026-04-23")):
         result = weekly_collector._run_morning_enrich(config, args)
 
     assert captured["run_date"] == "2026-04-23"
@@ -660,7 +544,7 @@ def test_morning_enrich_short_circuits_when_skip_guard_fires():
 
     assert result["status"] == "skipped"
     assert "stale_overwrite" in result["skip_reason"]
-    assert result["would_have_targeted"]  # _previous_trading_day() filled it in
+    assert result["would_have_targeted"]  # previous_trading_day() filled it in
     assert polygon_calls == [], "polygon must not be called when guard skips"
     assert daily_append_calls == [], "daily_append must not be called when guard skips"
     assert health_calls == [], "health stamp must not refresh when guard skips"
@@ -700,7 +584,7 @@ def test_morning_enrich_explicit_date_overrides_skip_guard():
 
 
 def test_morning_enrich_skips_when_arctic_already_has_newer_row():
-    """End-to-end: Wed-PM manual rerun. _previous_trading_day (ET date) yields
+    """End-to-end: Wed-PM manual rerun. previous_trading_day (ET date) yields
     Tue, ArcticDB SPY already has Wed (from Wed EOD yfinance). Skip fires with
     stale_overwrite reason; no polygon, no daily_append, no health stamp."""
     from datetime import date
@@ -711,7 +595,7 @@ def test_morning_enrich_skips_when_arctic_already_has_newer_row():
     polygon_calls = []
     daily_append_calls = []
 
-    with patch("weekly_collector._previous_trading_day", return_value="2026-04-21"), \
+    with patch("weekly_collector.previous_trading_day", return_value=date.fromisoformat("2026-04-21")), \
          patch("weekly_collector._arctic_spy_last_date",
                return_value=date(2026, 4, 22)), \
          patch("weekly_collector.constituents", fake_constituents), \
@@ -747,7 +631,7 @@ def test_morning_enrich_runs_when_arctic_matches_target_date():
         return {"status": "ok_dry_run", "polygon": 1, "fred": 0, "yfinance": 0,
                 "tickers_captured": 1, "source": "polygon_only"}
 
-    with patch("weekly_collector._previous_trading_day", return_value="2026-04-24"), \
+    with patch("weekly_collector.previous_trading_day", return_value=date.fromisoformat("2026-04-24")), \
          patch("weekly_collector._arctic_spy_last_date",
                return_value=date(2026, 4, 24)), \
          patch("weekly_collector.constituents", fake_constituents), \

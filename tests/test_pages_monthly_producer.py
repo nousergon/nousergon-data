@@ -75,24 +75,6 @@ def test_a_definition_that_pages_on_nothing_raises(tmp_path):
         m.collection_notify_subjects(path)
 
 
-def test_preopen_subject_is_the_one_the_preopen_pipeline_publishes():
-    """Condition 4 is matched on a literal; renaming it in the pre-open
-    definition must fail here rather than silently drop the condition."""
-    definition = json.loads((REPO / "infrastructure" / "step_function_daily.json").read_text())
-    subjects = []
-
-    def walk(states):
-        for state in states.values():
-            params = state.get("Parameters") or {}
-            if isinstance(params, dict) and isinstance(params.get("Subject"), str):
-                subjects.append(params["Subject"])
-            for branch in state.get("Branches") or []:
-                walk(branch["States"])
-
-    walk(definition["States"])
-    assert m.PREOPEN_NOT_READY_SUBJECT in subjects
-
-
 def test_component_keys_come_from_the_descriptors():
     units = load_units()
     patterns = m.component_key_patterns(units)

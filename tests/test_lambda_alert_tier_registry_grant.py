@@ -47,7 +47,7 @@ def _grants_registry_read(policy: dict) -> bool:
 
 
 def test_publishers_found():
-    assert "pipeline-watchdog" in PUBLISHERS
+    assert "data-spot-dispatcher" in PUBLISHERS
 
 
 @pytest.mark.parametrize("name", PUBLISHERS)

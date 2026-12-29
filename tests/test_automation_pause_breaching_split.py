@@ -75,9 +75,6 @@ FOLDED_PAIRS = [
     ),
 ]
 
-#: Breaching alarms that are not half of a pair but were born unclassified.
-STANDALONE_BREACHING = ["alpha-engine-stage-coverage-sweep-dead"]
-
 
 @pytest.fixture(scope="module")
 def manifest() -> dict:
@@ -125,13 +122,6 @@ def classification_findings(manifest: dict, module) -> list[str]:
                 "breaching population, so declaring it here can only produce "
                 "[armed-missing-in-aws] forever"
             )
-    # Classified means armed OR paused with a justified `watches`: since
-    # alpha-engine-config-I12801 the stage-coverage sweep's alarm is paused
-    # with its trigger (alpha-engine-saturday), which is still a declaration.
-    paused_alarm_names = {e["name"] for e in module.alarm_entries(manifest)}
-    for name in STANDALONE_BREACHING:
-        if name not in declared and name not in paused_alarm_names:
-            findings.append(f"{name} is breaching live and is not classified")
     retired = set(module.retired_alarm_names(manifest))
     for dead, folded in FOLDED_PAIRS:
         if folded not in declared:
@@ -183,13 +173,3 @@ def test_re_declaring_a_condition_half_is_rejected(manifest, module):
     seeded["armed_alarms"]["alpha-engine-director-plan-latency"] = {"reason": "x"}
     findings = classification_findings(seeded, module)
     assert any("can never appear in the breaching population" in f for f in findings), findings
-
-
-def test_dropping_a_breaching_half_is_rejected(manifest, module):
-    """Seeded regression in the other direction: an undeclared breaching alarm
-    is the `[alarm-undeclared]` finding that started this."""
-    seeded = json.loads(json.dumps(manifest))
-    for block in ("armed_alarms", "paused_alarms"):
-        seeded[block].pop("alpha-engine-stage-coverage-sweep-dead", None)
-    findings = classification_findings(seeded, module)
-    assert any("is breaching live and is not classified" in f for f in findings), findings

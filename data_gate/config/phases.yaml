@@ -100,8 +100,6 @@ phases:
         clause: data.phase1.consecutive_morning_cycles
       - criterion: 1 complete Saturday of ne-data-collection-weekly with complete manifests
         clause: data.phase1.consecutive_weekly_cycles
-      - criterion: v1 Step Functions data-stage executions since the cutover = 0
-        clause: data.phase1.v1_data_stage_quiet
       - criterion: >-
           every unit's declared trigger.schedule reconciles with its live trigger
           (alpha-engine-config-I11189) — the precondition for run_record meaning

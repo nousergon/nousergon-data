@@ -65,7 +65,7 @@ def _pairs() -> list[tuple[str, Path, Path]]:
 def test_the_survey_finds_the_lambdas_that_vendor_repo_files():
     """A regex that silently matched nothing would pass every case below."""
     names = {name for name, _, _ in _pairs()}
-    assert {"crypto-balances", "pipeline-watchdog", "weekly-preflight"} <= names
+    assert {"crypto-balances"} <= names
     assert "contracts/pit.py" in _vendored_sources(LAMBDAS / "crypto-balances" / "deploy.sh")
 
 

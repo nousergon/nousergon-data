@@ -10,11 +10,7 @@ updates:
   - package-ecosystem: pip
     directories:
       - "/"
-      - "/infrastructure/lambdas/substrate-health-gate"
       - "/infrastructure/lambdas/thinktank-spot-dispatcher"
-      - "/infrastructure/lambdas/weekly-freshness-spot-dispatcher"
-      - "/infrastructure/lambdas/weekly-preflight"
-      - "/infrastructure/lambdas/weekly-run-scope"
     schedule:
       interval: weekly
     cooldown:
