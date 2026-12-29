@@ -177,7 +177,7 @@ def _clip(text: str, limit: int) -> str:
 class _Reader:
     """Best-effort S3 JSON reads with a shared time budget."""
 
-    def __init__(self, s3_client: Any, *, budget_sec: float, clock: Callable[[], float]):
+    def __init__(self, s3_client: Any, *, budget_sec: float, clock: Callable[[], float]) -> None:
         self._s3 = s3_client
         self._clock = clock
         self._deadline = clock() + budget_sec
