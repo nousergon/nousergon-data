@@ -141,6 +141,33 @@ def test_day_message_all_green_and_unreadable_never_reads_clean(mod):
     assert "0 of 1 succeeded" in mod.day_message("d", [("A", "UNREADABLE")])
 
 
+def test_old_pipelines_failing_say_so_and_do_not_turn_the_day_red(mod):
+    """Every weekday from 12-05 the two old pipelines failed and the message
+    said red, "Tonight's sweep fixes them", which nothing did."""
+    outcomes = [("Pre-open Trading SF", "FAILED"), ("Post-close Reconcile SF", "TIMED_OUT")]
+    text = mod.day_message("2026-12-28", outcomes)
+    assert text.startswith("⚪ Pipelines 2026-12-28: 0 of 2 succeeded.")
+    assert "old system, trading is not affected" in text and "2027-01-07" in text
+    assert "sweep" not in text
+    assert mod.day_failed(outcomes) is False
+
+
+@pytest.mark.parametrize("label", ["Weekly Freshness SF", "Post-close Trading SF"])
+def test_any_other_pipeline_failing_still_turns_the_day_red(mod, label):
+    outcomes = [("Pre-open Trading SF", "FAILED"), (label, "FAILED")]
+    text = mod.day_message("d", outcomes)
+    assert text.startswith(f"\U0001f534 Pipelines d: 0 of 2 succeeded. Failed: {label} (failed).")
+    assert "Old pipelines failed: Pre-open Trading SF (failed)" in text
+    assert mod.day_failed(outcomes) is True
+
+
+@pytest.mark.parametrize("status", ["UNREADABLE", "UNKNOWN", "RUNNING", "SUCCEEDED, eod artifacts missing"])
+def test_an_old_pipeline_that_cannot_be_read_or_is_unfinished_still_warns(mod, status):
+    outcomes = [("Post-close Reconcile SF", status)]
+    assert mod.day_failed(outcomes) is True
+    assert mod.day_message("d", outcomes).startswith("\U0001f534")
+
+
 def test_runs_outside_the_window_and_preflights_are_not_counted(mod):
     now = datetime.now(timezone.utc).timestamp()
     old = datetime.fromtimestamp(now - 30 * 3600, tz=timezone.utc)

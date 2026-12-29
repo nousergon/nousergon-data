@@ -130,6 +130,7 @@ _RATE_LIMIT_EXEMPT_SEVERITIES: tuple[str, ...] = ("critical", "error", "warning"
 
 _CAUSE_MAX_CHARS = 280
 _TERMINAL_STATUSES = frozenset({"SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED"})
+_FAILURE_STATUSES: frozenset[str] = _TERMINAL_STATUSES - {"SUCCEEDED"}
 
 
 def build_flow_doctor_config_for_tests() -> dict:
@@ -143,7 +144,7 @@ def build_flow_doctor_config_for_tests() -> dict:
 
 
 def _severity_for_status(status: str) -> str:
-    if status in ("FAILED", "TIMED_OUT", "ABORTED"):
+    if status in _FAILURE_STATUSES:
         return "warning"
     return "info"
 
@@ -540,10 +541,10 @@ def _build_message(
     ):
         full_cause = detailed_failure_cause or _failure_cause_from(describe_resp)
         lines.append(classify_failure(full_cause).auto_fix_line)
-    if status in ("FAILED", "TIMED_OUT", "ABORTED") and not any(
+    if status in _FAILURE_STATUSES and not any(
         line.startswith("Resolution:") for line in lines
     ):
-        resolution = terminal_resolution_line(sm_name, status)
+        resolution = terminal_resolution_line(sm_name, cast("str", status))
         if resolution:
             lines.append(resolution)
 
@@ -605,6 +606,14 @@ _DAY_WINDOW_S = 20 * 3600
 # runs a page). Exhausting it inside the window reads UNREADABLE, never absent.
 _DAY_LIST_MAX_PAGES = 5
 _PIPELINES_URL = "https://console.nousergon.ai/component"
+#: The old system's two weekday pipelines. Crucible v2 trades without them;
+#: they run only until the end-of-day collection retries itself, then go off
+#: together. A plain failure of theirs is said as the old system and does not
+#: turn the day red; any other state of theirs still warns. Delete with them.
+_RETIRING: frozenset[str] = frozenset(
+    _SF_LABELS[m] for m in ("ne-preopen-trading-pipeline", "ne-postclose-reconcile-pipeline")
+)
+_RETIRING_NOTE = "old system, trading is not affected; they are switched off about 2027-01-07"
 
 
 #: Shared flow-doctor DynamoDB table (``build_flow_doctor_config``'s store),
@@ -827,17 +836,37 @@ def _epoch_s(value: object) -> float:
     return 0.0
 
 
+def _day_group(label: str, status: str) -> str:
+    """``ok``, ``old`` (a retiring pipeline's plain failure) or ``bad``. Pure."""
+    if status == "SUCCEEDED":
+        return "ok"
+    if label in _RETIRING and status in _FAILURE_STATUSES:
+        return "old"
+    return "bad"
+
+
 def day_message(run_date: str | None, outcomes: list[tuple[str, str]]) -> str:
     """The one pipelines message for the day. Pure."""
     day = run_date or "today"
-    ok = [label for label, status in outcomes if status == "SUCCEEDED"]
-    bad = [f"{label} ({status.lower()})" for label, status in outcomes if status != "SUCCEEDED"]
-    if not bad:
-        head = f"✅ Pipelines {day}: all {len(ok)} succeeded."
-    else:
+    groups: dict[str, list[str]] = {"ok": [], "old": [], "bad": []}
+    for label, status in outcomes:
+        group = _day_group(label, status)
+        groups[group].append(label if group == "ok" else f"{label} ({status.lower()})")
+    ok, old, bad = groups["ok"], groups["old"], groups["bad"]
+    old_line = f" Old pipelines failed: {', '.join(old)} ({_RETIRING_NOTE})." if old else ""
+    if bad:
         head = (f"\U0001f534 Pipelines {day}: {len(ok)} of {len(outcomes)} succeeded. "
-                f"Failed: {', '.join(bad)}. Tonight's sweep fixes them; nothing for you.")
+                f"Failed: {', '.join(bad)}.{old_line}")
+    elif old:
+        head = f"⚪ Pipelines {day}: {len(ok)} of {len(outcomes)} succeeded.{old_line}"
+    else:
+        head = f"✅ Pipelines {day}: all {len(ok)} succeeded."
     return f"{head}\n{_PIPELINES_URL}"
+
+
+def day_failed(outcomes: list[tuple[str, str]]) -> bool:
+    """Whether the day warns: the same grouping the message uses."""
+    return any(_day_group(label, status) == "bad" for label, status in outcomes)
 
 
 def _record(text: str, *, silent: bool, severity: str, dedup_key: str) -> bool:
@@ -902,7 +931,7 @@ def _send_day_message(detail: dict[str, object], *, closer_concern: str | None =
             now_s=now.timestamp(),
             concerns={execution_arn: closer_concern} if execution_arn and closer_concern else None,
         )
-        failed = any(st != "SUCCEEDED" for _, st in outcomes)
+        failed = day_failed(outcomes)
         sent = notify_via_flow_doctor(
             day_message(run_date, outcomes),
             silent=False,
