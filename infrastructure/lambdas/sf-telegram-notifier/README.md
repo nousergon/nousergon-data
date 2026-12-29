@@ -71,21 +71,20 @@ DEGRADED; not a preflight shell, not a partial run) also carries:
   registry, as a link, with its one-line plan. The registry is
   `weekly_issue_resolutions.json` (seed, bundled) overlaid by
   `s3://alpha-engine-research/ops/daily-summaries/weekly-issue-resolutions.json`,
-  which the nightly sweep keeps current. A bullet with no entry says "none
-  tracked yet"; the nightly sweep then files an issue with the alternatives and
-  a recommended path, and adds the entry. The Director block also lists its top
+  kept current by hand. A bullet with no entry says "none tracked yet; no
+  issue is filed for it automatically". The Director block also lists its top
   action items with their issue numbers from `director/carryover_ledger.json`.
 
 A source that cannot be read is its own bullet, never a clean step. The header
 gets `— N issues`, and a run with any bullet that needs triage is sent at
-`warning`, so it reaches the alert intake the nightly sweep reads (what the
-bullets' `Auto-fix:` lines promise). Logic: `weekly_run_report.py`.
+`warning`, so it reaches the alert intake, where it waits until someone
+triages it (what the bullets' `Auto-fix:` lines say). Logic: `weekly_run_report.py`.
 
 The S3 reads outside `backtest/*` use the `WeeklyRunReportRead` grant in
 `iam-policy.json` (alpha-engine-config#12630; live since 2026-10-24, data#2292). If a read
 is denied, the source renders as "could not read ... (AccessDenied)". That bullet has no
 seeded resolution, because the grant it pointed at is applied: a new denial is a new
-problem for the nightly sweep to file.
+problem to file.
 
 ## Architecture
 

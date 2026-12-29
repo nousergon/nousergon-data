@@ -166,12 +166,13 @@ def test_every_bullet_carries_an_auto_fix_line():
         assert lines[i + 1].strip().startswith("Auto-fix: ")
 
 
-def test_declared_skip_says_none_needed_and_others_name_the_sweep():
+def test_declared_skip_says_none_needed_and_others_wait_on_the_intake():
     report = _report(_today_s3())
     by_step = {i.step: i for i in report.issues}
     assert by_step["Declared skips"].auto_fix.startswith("none needed")
     assert not by_step["Declared skips"].needs_triage
-    assert "nightly sweep" in by_step["Model zoo"].auto_fix
+    assert by_step["Model zoo"].auto_fix.startswith("none automatic; it waits on the alert intake")
+    assert "sweep" not in by_step["Model zoo"].auto_fix
     assert "alert-drain" in by_step["EvaluatorOptimize"].auto_fix
 
 

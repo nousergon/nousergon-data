@@ -46,8 +46,9 @@ WEEKLY_PIPELINE_NAME = "ne-weekly-freshness-pipeline"
 # fix that does not exist is worse than none").
 
 #: The report itself is sent at warning severity when it carries any bullet
-#: (see index.handler), so it lands on the alert intake the nightly sweep reads.
-AUTO_FIX_SWEEP = "none automatic; tonight's nightly sweep (7pm PT) triages it."
+#: (see index.handler), so it lands on the alert intake. Nothing triages that
+#: intake on a schedule, so the line promises nothing more.
+AUTO_FIX_SWEEP = "none automatic; it waits on the alert intake until someone triages it."
 AUTO_FIX_DECLARED_SKIP = "none needed; skipped on purpose by the run input."
 #: validators/stage_output_sweep.py publishes its verdict on the alert bus;
 #: overseer/playbooks.yaml registers class data_stage_output_sweep with
@@ -64,18 +65,14 @@ AUTO_FIX_DIRECTOR = "none automatic; the Director's action plan names an owner a
 # Each bullet carries stable keys; a registry maps key patterns (fnmatch) to the
 # tracked item that resolves it. Two layers, first match wins:
 #   1. s3://alpha-engine-research/ops/daily-summaries/weekly-issue-resolutions.json
-#      — kept current by the nightly sweep, which files an issue (alternatives +
-#      recommendation) for every bullet that arrived with no resolution;
+#      — kept current by hand when an issue is filed for a bullet;
 #   2. weekly_issue_resolutions.json bundled with this Lambda — the seed.
 # A bullet with no match says so; it never invents an issue number.
 
 RESOLUTIONS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "weekly_issue_resolutions.json")
 RESOLUTIONS_S3_KEY = "ops/daily-summaries/weekly-issue-resolutions.json"
 DIRECTOR_LEDGER_KEY = "director/carryover_ledger.json"
-NO_RESOLUTION = (
-    "none tracked yet; tonight's nightly sweep files an issue with the "
-    "alternatives and a recommended path."
-)
+NO_RESOLUTION = "none tracked yet; no issue is filed for it automatically."
 _REPO_SHORT = {"alpha-engine-config": "aec", "nousergon-data": "data", "nous-ergon-ops": "ops"}
 _REF_RE = re.compile(r"^([A-Za-z0-9_.-]+)#(\d+)$")
 #: Director action items shown under the concerns, P0 first.
