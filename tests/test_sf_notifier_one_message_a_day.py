@@ -141,6 +141,25 @@ def test_day_message_all_green_and_unreadable_never_reads_clean(mod):
     assert "0 of 1 succeeded" in mod.day_message("d", [("A", "UNREADABLE")])
 
 
+def test_old_pipelines_failing_are_named_as_the_old_system_and_still_warn(mod):
+    """Every weekday from 12-05 the two old pipelines failed and the message
+    said "Tonight's sweep fixes them", which nothing did. The wording now says
+    what they are; the day stays red, whatever the failure."""
+    outcomes = [("Pre-open Trading SF", "FAILED"), ("Post-close Reconcile SF", "FAILED"),
+                ("Weekly Freshness SF", "SUCCEEDED")]
+    text = mod.day_message("2026-12-28", outcomes)
+    assert text.startswith("\U0001f534 Pipelines 2026-12-28: 1 of 3 succeeded.")
+    assert ("Pre-open Trading SF and Post-close Reconcile SF: old system, trading is not "
+            "affected; they are switched off about 2027-01-07.") in text
+    assert "sweep" not in text
+
+
+def test_no_old_system_note_when_only_other_pipelines_fail(mod):
+    text = mod.day_message("d", [("Pre-open Trading SF", "SUCCEEDED"),
+                                 ("Post-close Trading SF", "FAILED")])
+    assert text.startswith("\U0001f534") and "old system" not in text and "sweep" not in text
+
+
 def test_runs_outside_the_window_and_preflights_are_not_counted(mod):
     now = datetime.now(timezone.utc).timestamp()
     old = datetime.fromtimestamp(now - 30 * 3600, tz=timezone.utc)

@@ -827,6 +827,14 @@ def _epoch_s(value: object) -> float:
     return 0.0
 
 
+#: The old system's two trading pipelines, which the day message names as such
+#: when they fail. Wording only: their failures still turn the day red.
+_RETIRING = frozenset(
+    _SF_LABELS[m] for m in ("ne-preopen-trading-pipeline", "ne-postclose-reconcile-pipeline"))
+_RETIRING_NOTE = ("{names}: old system, trading is not affected; "
+                  "they are switched off about 2027-01-07.")
+
+
 def day_message(run_date: str | None, outcomes: list[tuple[str, str]]) -> str:
     """The one pipelines message for the day. Pure."""
     day = run_date or "today"
@@ -836,7 +844,11 @@ def day_message(run_date: str | None, outcomes: list[tuple[str, str]]) -> str:
         head = f"✅ Pipelines {day}: all {len(ok)} succeeded."
     else:
         head = (f"\U0001f534 Pipelines {day}: {len(ok)} of {len(outcomes)} succeeded. "
-                f"Failed: {', '.join(bad)}. Tonight's sweep fixes them; nothing for you.")
+                f"Failed: {', '.join(bad)}.")
+        old = [label for label, status in outcomes
+               if status != "SUCCEEDED" and label in _RETIRING]
+        if old:
+            head += " " + _RETIRING_NOTE.format(names=" and ".join(old))
     return f"{head}\n{_PIPELINES_URL}"
 
 
