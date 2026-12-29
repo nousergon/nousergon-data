@@ -384,9 +384,18 @@ _DEFAULT_SUFFIX_MAP_PATH = _REPO_ROOT / "contracts" / "exclusions" / "suffix_nor
 #: with no exchange listing (e.g. a 401(k) plan-level collective investment
 #: trust) that Metron prices from the broker snapshot (config#1029); it is
 #: declared per symbol only, never by class rule, because no symbol pattern
-#: distinguishes such a fund from a listed one.
+#: distinguishes such a fund from a listed one. `money_market_fund` is a
+#: stable-NAV money market fund (Nasdaq gives every one a five-letter symbol
+#: ending in XX); vendors publish its $1.00 NAV irregularly, and Metron prices
+#: it from the broker snapshot.
 EXCLUSION_CLASSES = frozenset(
-    {"fixed_income_cusip", "unsupported_exchange", "contingent_value_right", "non_listed_fund"}
+    {
+        "fixed_income_cusip",
+        "unsupported_exchange",
+        "contingent_value_right",
+        "non_listed_fund",
+        "money_market_fund",
+    }
 )
 
 
