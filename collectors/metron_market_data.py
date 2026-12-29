@@ -43,9 +43,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import time
 from bisect import bisect_left
 from datetime import date, datetime, timezone
+from collections.abc import Iterable
 from typing import Any, Callable
 
 import run_units
@@ -1464,7 +1466,7 @@ def collect(
     if not holdings:
         return {"status": "skipped", "reason": "empty metron universe", "universe": 0}
 
-    ccy_by_yf = {h["yf_symbol"]: h["currency"] for h in holdings}
+    ccy_by_yf: dict[str, str] = {h["yf_symbol"]: h["currency"] for h in holdings}
     yf_symbols = sorted(ccy_by_yf)
 
     fetch_closes = close_source or (lambda syms: _yfinance_closes(syms, trading_day=run_date))
@@ -1563,8 +1565,8 @@ def _grade_cardinality(
     bucket: str,
     run_date: str,
     *,
-    denominator,
-    covered,
+    denominator: Iterable[str],
+    covered: Iterable[str],
     closes_key: str | None,
     write_failure: str | None = None,
 ) -> dict:
@@ -1667,8 +1669,29 @@ D20_SPINE_WINDOW_SESSIONS = 5
 #: instruments that cannot do better, while 1 still names each lag-2 day.
 D20_MAX_BAR_LAG_SESSIONS = 1
 
+#: The lag class for mutual funds: their oldest bar that still counts as covered.
+#: A fund strikes one NAV after the close and the vendor often lands it late, so
+#: lag 1 is its normal state and lag 2 happens occasionally (2026-12-23: three
+#: funds' 12-22 NAV absent at the fetch, lag 2, D20 degraded; 12-24: lag 1). Two
+#: still names a fund whose NAV is a full session overdue.
+D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS = 2
 
-def _grade_spine_window(s3_client: Any, bucket: str, run_date: str, *, denominator) -> dict:
+#: A US mutual fund by its symbol, the Nasdaq Fund Network convention: five
+#: letters, the fifth an ``X`` (FNILX, VMFXX). No listed security takes that
+#: form, and an exchange-suffixed listing (``1299.HK``) cannot match.
+_MUTUAL_FUND_SYMBOL = re.compile(r"^[A-Z]{4}X$")
+
+
+def d20_max_bar_lag(yf_symbol: str) -> int:
+    """The bar-lag limit for ``yf_symbol``'s class: mutual funds get their own."""
+    if _MUTUAL_FUND_SYMBOL.match(yf_symbol):
+        return D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS
+    return D20_MAX_BAR_LAG_SESSIONS
+
+
+def _grade_spine_window(
+    s3_client: Any, bucket: str, run_date: str, *, denominator: Iterable[str],
+) -> dict:
     """D20's spine-window reading, as one manifest guard entry (`alpha-engine-config-I10780`).
 
     Reads BACK the last :data:`D20_SPINE_WINDOW_SESSIONS` published
@@ -1676,7 +1699,8 @@ def _grade_spine_window(s3_client: Any, bucket: str, run_date: str, *, denominat
     the reading is of what a consumer will read, not of what this process meant
     to write — and grades them with ``validators/expectations.py::check_spine_window``:
     a missing, empty or misdated session, and a symbol whose bar is older than
-    :data:`D20_MAX_BAR_LAG_SESSIONS`, are each named. Runs on the failure path
+    :data:`D20_MAX_BAR_LAG_SESSIONS` (mutual funds:
+    :data:`D20_MUTUAL_FUND_MAX_BAR_LAG_SESSIONS`), are each named. Runs on the failure path
     too, so a run whose write failed still records which sessions the spine has.
 
     Staged on ``expectations.SPINE_WINDOW_GUARD`` (`sf-pipeline-policy` §7a),
@@ -1702,6 +1726,7 @@ def _grade_spine_window(s3_client: Any, bucket: str, run_date: str, *, denominat
             documents=documents,
             denominator_symbols=denominator,
             max_bar_lag_sessions=D20_MAX_BAR_LAG_SESSIONS,
+            max_bar_lag_for=d20_max_bar_lag,
             bar_lag=lambda bar, session: trading_days_stale(date.fromisoformat(bar), session),
             floor=D20_COMPLETENESS_FLOOR,
         )
@@ -2734,7 +2759,7 @@ def _news_sentiment(yf_symbols: list[str]) -> dict[str, dict]:
     sub = df[df["ticker"].isin(want)]
     for sym, rows in sub.groupby("ticker"):
         row = rows.sort_values("aggregate_date").iloc[-1]  # most recent date wins
-        def _num(col):
+        def _num(col: str) -> float | None:
             v = row.get(col)
             try:
                 f = float(v)
@@ -3874,7 +3899,7 @@ def collect_intraday(
             "indices": len(indices), "fund_proxies": len(fund_proxies), "ratings": len(ratings)}
 
 
-def _record_intraday_run(ctx, bucket: str, result: dict) -> None:
+def _record_intraday_run(ctx: run_manifest.UnitRun, bucket: str, result: dict) -> None:
     """Record what this D37 run read and published, with measured counts.
 
     The two keys the descriptor declares are recorded separately: the quotes
@@ -3937,7 +3962,7 @@ def main(argv: list[str] | None = None) -> int:
         # manifest prefix — ~288 records per day, not ~1.
         captured: dict = {}
 
-        def _intraday_body(run_ctx) -> dict:
+        def _intraday_body(run_ctx: run_manifest.UnitRun) -> dict:
             intra = collect_intraday(bucket=args.bucket, dry_run=args.dry_run, force=args.force,
                                      require_heartbeat=args.require_heartbeat)
             captured["result"] = intra
