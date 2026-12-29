@@ -152,6 +152,13 @@ def test_old_pipelines_failing_say_so_and_do_not_turn_the_day_red(mod):
     assert mod.day_failed(outcomes) is False
 
 
+def test_an_old_pipeline_that_cannot_be_read_or_is_unfinished_still_warns(mod):
+    for status in ("UNREADABLE", "UNKNOWN", "RUNNING", "SUCCEEDED, eod artifacts missing"):
+        outcomes = [("Post-close Reconcile SF", status)]
+        assert mod.day_failed(outcomes) is True, status
+        assert mod.day_message("d", outcomes).startswith("\U0001f534"), status
+
+
 def test_any_other_failure_still_turns_the_day_red(mod):
     outcomes = [("Pre-open Trading SF", "FAILED"), ("Weekly Freshness Preflight SF", "FAILED")]
     text = mod.day_message("d", outcomes)
@@ -229,9 +236,7 @@ def test_a_reconcile_that_succeeded_without_its_artifacts_is_not_clean(mod, monk
     assert "all 2 succeeded" not in text
     assert "1 of 2 succeeded" in text
     assert "Post-close Reconcile SF (succeeded, eod artifacts missing)" in text
-    # The reconcile is one of the retiring old pipelines: said, not red.
-    assert "old system, trading is not affected" in text
-    assert mod._sent[0]["severity"] == "info"
+    assert mod._sent[0]["severity"] == "warning"
 
 
 def test_an_earlier_hollow_success_is_not_clean_on_the_day(mod, monkeypatch):

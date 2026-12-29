@@ -607,9 +607,12 @@ _DAY_LIST_MAX_PAGES = 5
 _PIPELINES_URL = "https://console.nousergon.ai/component"
 #: The old system's two weekday pipelines. Crucible v2 trades without them;
 #: they still run only until the end-of-day collection retries itself, then
-#: they go off together. Their failure is said as such and does
-#: not turn the day red. Delete this with the pipelines.
-_RETIRING: frozenset[str] = frozenset({"Pre-open Trading SF", "Post-close Reconcile SF"})
+#: they go off together. Only their plain failures (below) are said as the old
+#: system and do not turn the day red; an unreadable listing, an unfinished run
+#: or a success with a concern still warns. Delete this with the pipelines.
+_RETIRING: frozenset[str] = frozenset(
+    _SF_LABELS[m] for m in ("ne-preopen-trading-pipeline", "ne-postclose-reconcile-pipeline"))
+_RETIRING_FAILURES: frozenset[str] = frozenset({"FAILED", "TIMED_OUT", "ABORTED"})
 _RETIRING_NOTE = ("old system, trading is not affected; they are switched off "
                   "about 2027-01-07")
 
@@ -834,14 +837,21 @@ def _epoch_s(value: object) -> float:
     return 0.0
 
 
+def _classify_day(outcomes: list[tuple[str, str]]) -> tuple[list[str], list[str], list[str]]:
+    """(succeeded, failed, retiring-pipeline failures) labels. Pure; the one
+    classification both the message and its severity read."""
+    ok = [label for label, status in outcomes if status == "SUCCEEDED"]
+    old = [f"{label} ({status.lower()})" for label, status in outcomes
+           if label in _RETIRING and status in _RETIRING_FAILURES]
+    bad = [f"{label} ({status.lower()})" for label, status in outcomes
+           if status != "SUCCEEDED" and not (label in _RETIRING and status in _RETIRING_FAILURES)]
+    return ok, bad, old
+
+
 def day_message(run_date: str | None, outcomes: list[tuple[str, str]]) -> str:
     """The one pipelines message for the day. Pure."""
     day = run_date or "today"
-    ok = [label for label, status in outcomes if status == "SUCCEEDED"]
-    bad = [f"{label} ({status.lower()})" for label, status in outcomes
-           if status != "SUCCEEDED" and label not in _RETIRING]
-    old = [f"{label} ({status.lower()})" for label, status in outcomes
-           if status != "SUCCEEDED" and label in _RETIRING]
+    ok, bad, old = _classify_day(outcomes)
     old_line = f" Old pipelines failed: {', '.join(old)} ({_RETIRING_NOTE})." if old else ""
     if bad:
         head = (f"\U0001f534 Pipelines {day}: {len(ok)} of {len(outcomes)} succeeded. "
@@ -854,8 +864,8 @@ def day_message(run_date: str | None, outcomes: list[tuple[str, str]]) -> str:
 
 
 def day_failed(outcomes: list[tuple[str, str]]) -> bool:
-    """A failure that is not one of the retiring old pipelines. Pure."""
-    return any(st != "SUCCEEDED" and label not in _RETIRING for label, st in outcomes)
+    """Whether the day warns: any failure but a retiring pipeline's plain one."""
+    return bool(_classify_day(outcomes)[1])
 
 
 def _record(text: str, *, silent: bool, severity: str, dedup_key: str) -> bool:
