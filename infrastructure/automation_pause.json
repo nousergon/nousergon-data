@@ -14,7 +14,6 @@
     "alpha-engine-box-power-sensor-state-change": "alpha-engine-config-I12722, nous-ergon-ops-PR1890. EventBridge rule (EC2 state-change pattern, not a schedule) of alpha-engine-box-power-sensor, the observe-only sensor that pages when the trading box changes power state in session without a declared owner step (the nous-ergon-ops-I1661 detection gap). Deliberately live once its operator bootstrap (deploy.sh --bootstrap) has run; until then it does not exist and --check reports kept-but-missing, which clears at the bootstrap.",
     "alpha-engine-box-power-sensor-api-call": "alpha-engine-config-I12722, nous-ergon-ops-PR1890. EventBridge rule (CloudTrail API-call pattern, not a schedule; actor enrichment only) of alpha-engine-box-power-sensor, the observe-only sensor that pages when the trading box changes power state in session without a declared owner step (the nous-ergon-ops-I1661 detection gap). Deliberately live once its operator bootstrap (deploy.sh --bootstrap) has run; until then it does not exist and --check reports kept-but-missing, which clears at the bootstrap.",
     "alpha-engine-alert-transport-liveness-schedule": "alpha-engine-config-I9335, I15203, I15328-I15330, nous-ergon-ops-PR2731. EventBridge rule (rate(6 hours)) of the alpha-engine-alert-transport-liveness Lambda: every 6 hours it proves a fleet alert emitted from a substrate other than the box and the laptop ARRIVES (nonce read back from /alpha-engine/alert-transport-liveness). Off-box by design; it replaced the alert-transport-liveness.yml GitHub workflow, switched off 2026-12-02, so the detector never lapses. Deliberately live: declared kept, not paused.",
-    "alpha-engine-codex-chain-liveness-schedule": "alpha-engine-config-I13843, I15203, I15328-I15330, nous-ergon-ops-PR2731. EventBridge rule (cron(47 * * * ? *), hourly) of the alpha-engine-codex-chain-liveness Lambda: reads the age of the box's Codex health note and comments on the alarm issue when it is stale. Off the box by design because its job is to notice the box is down; it replaced the codex-chain-liveness.yml GitHub workflow, switched off 2026-12-02. Deliberately live: declared kept, not paused.",
     "alpha-engine-box-power-sensor-selftest": "alpha-engine-config-I12722, nous-ergon-ops-PR1890. EventBridge rule (weekly schedule, cron(30 10 ? * TUE *); the sensor's synthetic self-test and heartbeat) of alpha-engine-box-power-sensor, the observe-only sensor that pages when the trading box changes power state in session without a declared owner step (the nous-ergon-ops-I1661 detection gap). Deliberately live once its operator bootstrap (deploy.sh --bootstrap) has run; until then it does not exist and --check reports kept-but-missing, which clears at the bootstrap.",
     "alpha-engine-vcpu-runaway-responder-alarm-state": "EventBridge rule (alarm-state pattern, not a schedule) that invokes alpha-engine-vcpu-runaway-responder when its vCPU alarm transitions, alpha-engine-config-I11290. Deliberately live: bootstrapped 2026-09-21 by nous-ergon-ops-PR1372 under Brian's in-session authorization and running in VCPU_RESPONDER_MODE=dry-run for a week before the enforce flip (Re-exam 2026-09-28). It is a cost-safety backstop for a runaway fleet, the same family as alpha-engine-spot-orphan-reaper-hourly, and fires only on an alarm, so it adds no scheduled load. It was simply never declared here, so automation_pause.py --check paged trigger-undeclared every run from 2026-09-21 20:27Z (alpha-engine-config-I11290 comment 5808161086).",
     "alpha-engine-weekday": "preopen SF trigger (ne-preopen-trading-pipeline) - explicitly kept",
@@ -68,6 +67,7 @@
   },
   "paused": {
     "events_rules": {
+      "alpha-engine-codex-chain-liveness-schedule": "RETIRED 2026-12-27: the chain it watched ended on 2026-12-06; Brian switched it off; the January deletions remove it",
       "alpha-engine-saturday": "v1 weekly SF trigger (ne-weekly-freshness-pipeline, cron(0 9 ? * THU-SAT *)). CloudFormation-managed - State: DISABLED in alpha-engine-orchestration.yaml (SaturdayTrigger). PAUSED (moved from `not_paused`, where the 2026-08-07 ruling had explicitly kept it) per Brian's ruling 2026-10-28: the v1 Saturday rule is disabled, so no v1 weekly runs from Sat 2026-10-31; the v2 weekly (07:00Z) and the data-collection weekly (05:00Z) are separate triggers and still run. Set DISABLED live 2026-10-28, verified 15:08Z; this entry is the code-side record, found because `--check` reported it `kept-but-disabled` on every pause-check-alert.yml run from 15:07Z (alpha-engine-config-I12801). Not a pause awaiting re-enable: it retires with v1 when the decommission executes (alpha-engine-config-I10655 deliverable 3; the crucible-v1-cutover manifest pre-declaration is alpha-engine-config-I12758). Never re-enable it to clear a finding; `run_weekly_offcycle.sh full` re-enables it at the end of an off-cycle run and must not be used while this entry stands.",
       "alpha-research-thinktank-daily": "Think Tank daily run (14:30 UTC). Owner decision 2026-12-26: stop it, with the document search it read. Supersedes the 2026-08-17 un-pause (alpha-engine-config-I7547). The rule goes with its dispatcher (strategy-I282)."
     },
@@ -94,22 +94,6 @@
       ],
       "issue": "alpha-engine-config-I6984",
       "re_exam": "2026-12-01"
-    },
-    "alpha-engine-pipeline-deadman-weekly-freshness": {
-      "reason": "PAUSED 2026-10-29 (alpha-engine-config-I12801 option (a); a red-line-3 guard change, ruled by Brian merging it): moved from `armed_alarms`. Its premise there was that it watches ne-weekly-freshness-pipeline, whose trigger alpha-engine-saturday was KEPT under the 2026-08-07 ruling; Brian's 2026-10-28 ruling disabled that trigger (now in `paused`, nousergon-data-PR2332), so this alarm can only latch ALARM from the silence that ruling declared - about Sat 2026-10-31 14:15Z, when the 10-24 ExecutionTime datapoint leaves its 604800s window. Justified by `watches` alone, so it re-arms on the next read if alpha-engine-saturday ever moves back to `not_paused`. Retires with v1 under alpha-engine-config-I10655. The v2 weekly (crucible-v2-dispatcher) has no equivalent deadman; that gap is tracked separately. Previous armed reason, verbatim: weekly-freshness pipeline deadman. RE-KEYED 2026-09-21 (alpha-engine-config-I11110, nous-ergon-ops repoint of the alarm JSON): metric is now AWS/States ExecutionTime, Statistic Maximum, over 604800s, threshold < 300000ms (5 min), treat_missing_data=breaching - was ExecutionsSucceeded Sum < 1, which the Thu/Fri gate-skip no-ops (measured ~3.5s) satisfied every week regardless of whether Saturday ran. Created 2026-08-21T14:32 PDT and born unclassified - automation_pause.py --check reported it as [alarm-undeclared] within hours, which is that block working as designed. Armed: it watches ne-weekly-freshness-pipeline, one of the three pipelines the 2026-08-07 ruling explicitly KEPT, whose trigger alpha-engine-saturday sits in `not_paused`. Its scope is unchanged by the re-key - it asks whether the schedule still fires a REAL run, not merely whether the full graph completed cleanly (that is alpha-engine-sf-telegram-notifier's FAILED page; the alpha-engine-saturday-sf-failed alarm that duplicated it was retired 2026-10-15, alpha-engine-config-I11792).",
-      "watches": [
-        "alpha-engine-saturday"
-      ],
-      "issue": "alpha-engine-config-I10655",
-      "re_exam": "2026-11-30"
-    },
-    "alpha-engine-stage-coverage-sweep-dead": {
-      "reason": "PAUSED 2026-10-29 (alpha-engine-config-I12801 option (a); a red-line-3 guard change, ruled by Brian merging it): moved from `armed_alarms`. Its premise there was that it watches ne-weekly-freshness-pipeline, whose trigger alpha-engine-saturday was KEPT under the 2026-08-07 ruling; Brian's 2026-10-28 ruling disabled that trigger (now in `paused`, nousergon-data-PR2332), so this alarm can only latch ALARM from the silence that ruling declared - about Sun 2026-11-01 01:00Z, when 7 empty daily periods follow the 10-24 sweep. Justified by `watches` alone, so it re-arms on the next read if alpha-engine-saturday ever moves back to `not_paused`. Retires with v1 under alpha-engine-config-I10655. Previous armed reason, verbatim: ARMED. StageCoverageSweepRan is published FIRST and unconditionally by nousergon_lib.pipeline_status.coverage.publish_sweep at the tail of ne-weekly-freshness-pipeline (Saturday 09:00 UTC) — a KEPT pipeline under the 2026-08-07 ruling — so its absence means the reader stopped, never that the week was clean. TreatMissingData=breaching is load-bearing and deliberate (measured live 2026-08-28): notBreaching would render a dead sweep as green, the inversion principles.md 2.7 forbids. EXPECTED RED until the first real sweep publishes, per its own AlarmDescription; it read StateValue=ALARM with ActionsEnabled=true when this entry was written, which is the declared state, not a mute. Born unclassified on creation and reported as [alarm-undeclared] on every run since (alpha-engine-config-I9121).",
-      "watches": [
-        "alpha-engine-saturday"
-      ],
-      "issue": "alpha-engine-config-I10655",
-      "re_exam": "2026-11-30"
     }
   },
   "retired_alarms": {
@@ -243,22 +227,40 @@
       "reason": "RETIRED 2026-10-29 with its producer (alpha-engine-config-I12403 option (A); a red-line-3 guard retirement, ruled by Brian merging it). The only emitter, alpha-engine-research-eval-rolling-mean, runs as the EvalRollingMean stage of ne-weekly-freshness-pipeline, whose trigger alpha-engine-saturday Brian's 2026-10-28 ruling disabled (`paused` above). A ceiling (TreatMissingData=missing) on agent_quality_score_weekly_review_floor_breach_count, same emitter: with no emitter it can only age out to a state that measures nothing. Was never declared here, because only breaching alarms are; recorded so the retirement and its restore point are on file.",
       "restore_from": "nous-ergon-ops@c0e1dcf4726032b5c4e826b0f3deab08559abb41:infrastructure/cloudwatch/alarms/alpha-engine-eval-review-floor.json",
       "issue": "alpha-engine-config-I12403"
+    },
+    "alpha-engine-pipeline-deadman-weekly-freshness": {
+      "reason": "RETIRED 2026-12-27: deleted with the old weekly pipeline's alarms. It watched ne-weekly-freshness-pipeline, whose trigger alpha-engine-saturday has been disabled since 2026-10-28 (`paused` above); crucible-v2's weekly deadman (armed below) replaced it.",
+      "restore_from": "nous-ergon-ops@7978307ee7d368a698b9e4a98b47683a23cd2483:infrastructure/cloudwatch/alarms/alpha-engine-pipeline-deadman-weekly-freshness.json",
+      "issue": "nousergon-data-I2702"
+    },
+    "alpha-engine-stage-coverage-sweep-dead": {
+      "reason": "RETIRED 2026-12-27: deleted with the old weekly pipeline's alarms. It watched the stage-coverage sweep of ne-weekly-freshness-pipeline, whose trigger has been disabled since 2026-10-28.",
+      "restore_from": "nous-ergon-ops@7978307ee7d368a698b9e4a98b47683a23cd2483:infrastructure/cloudwatch/alarms/alpha-engine-stage-coverage-sweep-dead.json",
+      "issue": "nousergon-data-I2702"
+    },
+    "alpha-engine-pipeline-deadman-postclose-trading": {
+      "reason": "RETIRED 2026-12-27: deleted. It watched ne-postclose-reconcile-pipeline, the v1 post-close reconcile, which fails every evening by design until v1 trading is switched off; system-ops no longer declares it.",
+      "restore_from": "nous-ergon-ops@7978307ee7d368a698b9e4a98b47683a23cd2483:infrastructure/cloudwatch/alarms/alpha-engine-pipeline-deadman-postclose-trading.json",
+      "issue": "nousergon-data-I2702"
+    },
+    "alpha-engine-dashboard-box-disk-critical": {
+      "reason": "RETIRED 2026-12-27: deleted. Replaced by system-ops' nousergon-box-disk-critical on the rebuilt server.",
+      "restore_from": "nous-ergon-ops@7978307ee7d368a698b9e4a98b47683a23cd2483:infrastructure/cloudwatch/alarms/alpha-engine-dashboard-box-disk-critical.json",
+      "issue": "nousergon-data-I2702"
+    },
+    "nous-ergon-ops-alarm-age-check-dead": {
+      "reason": "RETIRED 2026-12-27: actions switched off by the owner on 2026-12-27; deleted from 2026-12-30. It watched the old server's daily alarm-age job, which ends with the server move of 2026-12-29, so its missing data would page a day later. Nothing else reads its metric.",
+      "restore_from": "nous-ergon-ops@7978307ee7d368a698b9e4a98b47683a23cd2483:infrastructure/cloudwatch/alarms/nous-ergon-ops-alarm-age-check-dead.json",
+      "issue": "nousergon-data-I2702"
     }
   },
   "armed_alarms": {
     "_why": "alpha-engine-config-I7023. The counterpart to `paused_alarms`, and the reason that block can be graded for COMPLETENESS rather than only for correctness. Every live CloudWatch alarm with treat_missing_data=breaching can latch ALARM purely from silence, so every one of them must be classified: either it is silent because a trigger is paused (`paused_alarms`) or it is watching something that is genuinely running and must stay armed (here). `--check` reports any breaching alarm in neither block, and not marked as declared in OpenTofu, as `alarm-undeclared`, so a new one cannot be born unclassified, and reports an entry here whose actions are live-disabled as `armed-but-silenced`, so a detector cannot be muted by hand without a declaration saying why. I7174 built `paused_alarms` from the alarms OBSERVED in ALARM on 2026-08-13; four of the class read OK at that moment and were therefore never listed, which is what kept paging Brian on 2026-08-14. A register built from symptoms is an incident log, not an audit - this block is what makes it an audit. Entries need only a reason; there is nothing to reconcile, because armed is the default state and `--enforce` never disables an alarm that is not justified by `paused_alarms`.",
-    "nous-ergon-ops-alarm-age-check-dead": {"reason": "alpha-engine-config-I9332. Deadman for the daily alarm-age check itself (NousErgonOps/Observability::AlarmAgeCheckRan heartbeat from nous-ergon-ops/.github/workflows/cloudwatch-alarm-age.yml); that workflow is running and absence IS this alarm's condition, so breaching is deliberate."},
     "alpha-engine-pipeline-deadman-preopen-trading": {
       "reason": "ExecutionsSucceeded deadman on ne-preopen-trading-pipeline - one of the three pipelines the 2026-08-07 ruling explicitly KEPT. Silencing this would silence a kept pipeline."
     },
-    "alpha-engine-pipeline-deadman-postclose-trading": {
-      "reason": "ExecutionsSucceeded deadman on the daily post-close - kept by the same ruling. REPOINTED 2026-11-05 (alpha-engine-config-I13255; nous-ergon-ops alarm file, same name, metric, threshold and backstop topic): its dimension moves from ne-postclose-trading-pipeline to ne-postclose-reconcile-pipeline. The 2026-11-01 ruling (alpha-engine-config-I13005) made the weekday preopen skip RunDaemon, whose shutdown was the trading machine's daily trigger, so that machine now runs only when alpha-engine-eod-backstop finds no snapshot and its 7-day success count is zero by design (ALARM since 2026-11-04 21:52Z). The reconcile machine is the post-close half that still runs every trading evening (alpha-engine-eod-reconcile-trigger, in not_paused) and had no deadman of its own. Stays ARMED: it watches a live trigger."
-    },
     "alpha-engine-preflight-sweep-no-run": {
       "reason": "daily run-completed floor for the preflight sweep; running."
-    },
-    "alpha-engine-dashboard-box-disk-critical": {
-      "reason": "disk on the 24/7 dashboard box (i-09b539c844515d549), explicitly kept by the 2026-08-07 ruling. Missing data means the box stopped reporting, which is itself the finding."
     },
     "alpha-engine-console-exposure-probe-violation": {
       "reason": "Off-host console liveness AND conformance, one alarm (alpha-engine-config-I11792, Brian \"Cut redundant\" ruling 2026-10-15). The probe publishes console_exposure_violations on EVERY 15-min tick (an explicit 0 when conformant; 1,412 of 1,412 periods measured 2026-10-01 -> 10-15), so TreatMissingData=breaching makes probe silence page here: observability-policy 9.2 form 'it emits on every tick'. This folds the alpha-engine-config-I8118 silence/condition split - the silence half, alpha-engine-console-exposure-probe-dead, is in retired_alarms. Running, so armed. Mandated by observability-policy Monitoring surface - liveness (a watcher that is not the console); folded, not removed."

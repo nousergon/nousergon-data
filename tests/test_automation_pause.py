@@ -52,7 +52,6 @@ KEPT_TRIGGERS = {
     "alpha-engine-weekday",            # preopen SF
     "alpha-engine-eod-backstop-daily",  # postclose SF backstop
     "alpha-engine-alert-transport-liveness-schedule",  # alert transport liveness probe
-    "alpha-engine-codex-chain-liveness-schedule",      # codex chain liveness probe
 }
 
 #: Triggers the 2026-08-07 ruling KEPT that a LATER Brian ruling paused. Each is
@@ -987,8 +986,11 @@ def deadman_findings(manifest: dict, module) -> list[str]:
     paused = {e["name"]: e for e in module.alarm_entries(manifest)}
     kept = module.kept_names(manifest)
     paused_triggers = module.paused_names(manifest)
+    retired = set(module.retired_alarm_names(manifest))
     out: list[str] = []
     for alarm, trigger in sorted(PIPELINE_DEADMEN.items()):
+        if alarm in retired:  # overlap with armed/paused: module.retirement_findings
+            continue
         if trigger in kept:
             if alarm not in armed:
                 out.append(f"{alarm}: its trigger {trigger} is kept, but it is not in armed_alarms")
@@ -1014,6 +1016,19 @@ def test_every_pipeline_deadman_is_armed_iff_its_trigger_is_kept(manifest, modul
     assert deadman_findings(manifest, module) == []
 
 
+def test_a_retired_deadman_needs_no_armed_row_but_may_not_keep_one(manifest, module):
+    """Seeded regression: a deleted deadman is classified by its retired_alarms row
+    alone, and a stale armed row beside it is still a finding."""
+    seeded = json.loads(json.dumps(manifest))
+    name = "alpha-engine-pipeline-deadman-preopen-trading"
+    seeded["armed_alarms"].pop(name)
+    seeded["retired_alarms"][name] = {"reason": "x", "restore_from": "r", "issue": "example-repo-I1"}
+    assert not any(name in f for f in deadman_findings(seeded, module))
+    seeded["armed_alarms"][name] = {"reason": "stale"}
+    kinds = {(f["trigger"], f["kind"]) for f in module.retirement_findings(seeded)}
+    assert (name, "alarm-declared-twice") in kinds, kinds
+
+
 def test_a_kept_pipelines_deadman_declared_paused_is_rejected(manifest, module):
     """Seeded regression: the original pin's property still holds for a kept trigger."""
     seeded = json.loads(json.dumps(manifest))
@@ -1031,6 +1046,7 @@ def test_a_deadman_whose_trigger_returns_to_kept_must_be_rearmed(manifest, modul
     seeded = json.loads(json.dumps(manifest))
     seeded["paused"]["events_rules"].pop("alpha-engine-saturday", None)
     seeded["not_paused"]["alpha-engine-saturday"] = "kept again"
+    seeded["retired_alarms"].pop("alpha-engine-pipeline-deadman-weekly-freshness", None)
     findings = deadman_findings(seeded, module)
     assert any("weekly-freshness" in f and "is kept" in f for f in findings), findings
 
@@ -1038,10 +1054,11 @@ def test_a_deadman_whose_trigger_returns_to_kept_must_be_rearmed(manifest, modul
 def test_a_paused_deadman_must_watch_its_own_trigger(manifest, module):
     """Seeded regression: a deadman paused on someone else's trigger is rejected."""
     seeded = json.loads(json.dumps(manifest))
-    entry = seeded["paused_alarms"].get("alpha-engine-pipeline-deadman-weekly-freshness")
-    if entry is None:
-        pytest.skip("weekly deadman is not paused in this manifest")
-    entry["watches"] = ["alpha-engine-alert-drain-0400utc"]
+    name = "alpha-engine-pipeline-deadman-weekly-freshness"
+    seeded["retired_alarms"].pop(name, None)
+    seeded["paused_alarms"][name] = {
+        "reason": "x", "watches": ["alpha-engine-alert-drain-0400utc"],
+        "issue": "example-repo-I1", "re_exam": "2099-01-01"}
     findings = deadman_findings(seeded, module)
     assert any("do not name its paused trigger" in f for f in findings), findings
 
