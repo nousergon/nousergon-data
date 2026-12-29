@@ -91,6 +91,10 @@ DECLARED: dict[str, tuple[str, str]] = {
         "shared",
         "the same function name in each account; the staging SFN role (nous-ergon-ops#1839) may invoke only it",
     ),
+    "EodPreconditionProbeFunctionName": (
+        "shared",
+        "the same function name in each account; called by the eod collection's precondition gate only",
+    ),
     "AlertsTopicName": ("registry", "alerts_topic"),
     "StateMachineRoleName": (
         "shared",

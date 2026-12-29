@@ -4,6 +4,7 @@
   "note": "Declared Step Functions entrypoints (plan S-46). A Task may invoke only a Lambda function or state machine named here; validators/sf_entrypoint_lint.py reports any other. Seeded 2026-10-22 from every target the definitions already invoke. Adding a target is a deliberate line in this file, reviewed with the ASL change that needs it.",
   "lambda_functions": {
     "${DispatcherFunctionArn}": "CloudFormation Sub for the data-spot-dispatcher Lambda; called by data-collection.asl.json",
+    "${EodPreconditionProbeFunctionArn}": "CloudFormation Sub for the alpha-engine-eod-precondition-probe Lambda; called by data-collection.asl.json (eod collection only)",
     "alpha-engine-collection-readiness-probe": "called by step_function.json, step_function_daily.json, step_function_eod_reconcile.json",
     "alpha-engine-eod-precondition-probe": "called by step_function_eod_reconcile.json",
     "alpha-engine-evaluator": "called by step_function.json",
