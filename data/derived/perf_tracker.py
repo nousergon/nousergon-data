@@ -462,15 +462,6 @@ def parse_close_history(doc: Mapping[str, Any]) -> dict[date, float]:
     return out
 
 
-def parse_sessions(doc: Mapping[str, Any]) -> list[date]:
-    """The trading days a ``close_history`` document lists, in order, also where a day's price is unusable."""
-    parse_close_history(doc)  # the same refusal of a document that isn't one
-    try:
-        return sorted({date.fromisoformat(str(pair[0])[:10]) for pair in doc.get("closes") or ()})
-    except (TypeError, ValueError, IndexError, KeyError):
-        raise PerfInputError("close_history has a row without a day") from None
-
-
 def parse_personal_returns(doc: Mapping[str, Any]) -> list[PersonalRow]:
     """``metron/perf/personal_returns.json`` rows, ascending by end date.
 
@@ -1121,11 +1112,6 @@ def _journal_entries(s3: Any, bucket: str) -> list[dict[str, Any]]:
     return out
 
 
-def s3_error_code(exc: Exception) -> str | None:
-    response = getattr(exc, "response", None)
-    return response.get("Error", {}).get("Code") if isinstance(response, dict) else None
-
-
 def _get_optional_json(s3: Any, bucket: str, key: str) -> Mapping[str, Any] | None:
     """An OPTIONAL input: ``None`` when absent, unreadable or not JSON.
 
@@ -1134,7 +1120,8 @@ def _get_optional_json(s3: Any, bucket: str, key: str) -> Mapping[str, Any] | No
     try:
         return json.loads(_get(s3, bucket, key))
     except Exception as e:  # noqa: BLE001 - every failure means "unavailable" here
-        code = s3_error_code(e)
+        response = getattr(e, "response", None)
+        code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
         logger.warning("optional input %s unavailable: %s%s", key, type(e).__name__, f" {code}" if code else "")
         return None
 

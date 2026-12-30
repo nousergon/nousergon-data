@@ -11,7 +11,9 @@ from data.derived import perf_tracker as pt
 
 DAYS = [date(2027, 1, d) for d in (4, 5, 6, 7, 8)]
 FIRST, SECOND, THIRD = DAYS[:3]
-NOW = datetime(2027, 1, 9, tzinfo=UTC)
+#: The evening of the third day in New York, and the weekend after the fifth.
+NOW = datetime(2027, 1, 7, 2, tzinfo=UTC)
+WEEKEND = datetime(2027, 1, 9, 12, tzinfo=UTC)
 
 
 class S3Error(Exception):
@@ -61,7 +63,7 @@ def closes(days, price):
 def store(days=DAYS[:3]):
     """The file ends on the first day; the ledger has every later one."""
     s3 = FakeS3({pt.NAV_KEY: f"date,portfolio_nav,nav_basis\n{FIRST},1000,settled_close\n".encode()})
-    for symbol, price in (("SPY", 100), ("AAA", 50), ("BBB", 200)):
+    for symbol, price in (("AAA", 50), ("BBB", 200)):
         s3.objects[pt.CLOSE_HISTORY_KEY.format(symbol=symbol)] = closes(days, price)
     for day in days[1:]:
         s3.objects[ledger_key(day)] = record(day)
@@ -79,7 +81,7 @@ def test_each_day_after_the_file_is_kept_with_what_it_was_valued_from():
     assert s3.puts == [pn.key(SECOND), pn.key(THIRD)]
     assert kept(s3, SECOND) == {
         "schema_version": "perf_nav.v1", "day": str(SECOND), "nav": 1300.0, "nav_basis": "v2_ledger",
-        "cash_cents": 100000, "shares": {"AAA": 2, "BBB": 1}, "generated_utc": "2027-01-09T00:00:00Z",
+        "cash_cents": 100000, "shares": {"AAA": 2, "BBB": 1}, "generated_utc": "2027-01-07T02:00:00Z",
     }
     assert kept(s3, THIRD)["nav"] == 1320.0
 
@@ -99,13 +101,17 @@ def test_the_first_day_without_a_value_ends_the_run(lose):
     assert s3.puts == []
 
 
-def test_a_session_whose_index_price_is_unusable_is_still_a_session():
+def test_a_day_of_the_file_without_a_usable_value_is_never_kept():
     s3 = store()
-    del s3.objects[ledger_key(SECOND)]
-    s3.objects[pt.CLOSE_HISTORY_KEY.format(symbol="SPY")] = pt.encode(
-        {"closes": [[str(FIRST), 100], [str(SECOND), None], [str(THIRD), 100]]}
-    )
-    assert pn.keep_new_days(s3, "b", now=NOW) == 0
+    s3.objects[pt.NAV_KEY] += f"{SECOND},,settled_close\n".encode()
+    assert pn.keep_new_days(s3, "b", now=NOW) == 1
+    assert s3.puts == [pn.key(THIRD)]
+
+
+def test_a_session_that_has_not_closed_is_left_for_later():
+    s3 = store()
+    assert pn.keep_new_days(s3, "b", now=datetime(2027, 1, 6, 15, tzinfo=UTC)) == 1
+    assert s3.puts == [pn.key(SECOND)]
 
 
 def test_a_dividend_adjustment_never_changes_a_kept_value():
@@ -119,7 +125,7 @@ def test_a_dividend_adjustment_never_changes_a_kept_value():
 
 def test_a_day_valued_late_says_so():
     s3 = store(DAYS)
-    pn.keep_new_days(s3, "b", now=NOW)
+    pn.keep_new_days(s3, "b", now=WEEKEND)
     assert [kept(s3, d)["nav_basis"] for d in DAYS[1:]] == ["v2_ledger_late"] * 2 + ["v2_ledger"] * 2
 
 
@@ -131,9 +137,10 @@ def test_a_run_beside_this_one_keeps_its_value(monkeypatch):
     assert s3.objects[pn.key(SECOND)] == b"{}"
 
 
-def test_a_refused_write_fails_the_run():
+@pytest.mark.parametrize("code", ["AccessDenied", "ConditionalRequestConflict"])
+def test_a_write_that_may_not_have_happened_fails_the_run(code):
     s3 = store()
-    s3.refuse = "AccessDenied"
+    s3.refuse = code
     with pytest.raises(pt.PerfInputError, match="cannot keep"):
         pn.keep_new_days(s3, "b", now=NOW)
 
