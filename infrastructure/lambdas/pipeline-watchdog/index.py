@@ -37,11 +37,8 @@ independence preserved per plan doc §3.5.
       the 2026-05-26 morning false-positive Telegram alert that drove
       this fix.
 
-  - **EOD reconcile SF** (``ne-postclose-reconcile-pipeline``, split out of
-      the EOD SF 2026-09-30)
-      Same watch-day and trading-day-aware window as the EOD SF: it is
-      started later the same evening, when ne-data-collection-eod reaches a
-      terminal state. It is also in the prior-day failed-run check.
+  - **EOD reconcile SF** (``ne-postclose-reconcile-pipeline``)
+      Retired in ``RETIRED_LIVENESS_CHECKS`` (nousergon-data-I2721).
 
   - **Saturday SF** (``ne-weekly-freshness-pipeline``)
       Watch-day: TODAY is Sunday (weekday 6) — Saturday SF fires at 09:00
@@ -448,10 +445,7 @@ AUTOMATION_PAUSE_FILENAME = "automation_pause.json"
 #: weekday preopen skip RunDaemon from 11-03 (`skip_run_daemon: true` in
 #: alpha-engine-orchestration.yaml's weekday schedule input), so the machine now
 #: runs only when alpha-engine-eod-backstop finds no snapshot. The daily
-#: post-close stays watched by the "EOD reconcile SF" liveness check below
-#: (ne-postclose-reconcile-pipeline, the half that still runs every trading
-#: evening) and by alpha-engine-eod-snapshot-existence-check, which pages when
-#: the day's trades/snapshots/{day}.json is missing. Lockstep:
+#: close is watched by v2 itself. Lockstep:
 #: tests/test_handler.py fails while this map retires "EOD SF" and the weekday
 #: input no longer skips RunDaemon, so restoring the daemon restores the check
 #: in the same change. The prior-day failed-run check on the same machine is
@@ -461,9 +455,13 @@ RETIRED_LIVENESS_CHECKS = {
         "retired with the Crucible v2 switch (alpha-engine-config-I13255): the "
         "weekday preopen skips RunDaemon since 2026-11-03 (alpha-engine-config-"
         "I13005), so ne-postclose-trading-pipeline runs only when "
-        "alpha-engine-eod-backstop finds no snapshot. The daily post-close is "
-        "watched by the EOD reconcile SF check and "
-        "alpha-engine-eod-snapshot-existence-check."
+        "alpha-engine-eod-backstop finds no snapshot. v2's own run manifests and "
+        "alerts watch the day's close."
+    ),
+    "EOD reconcile SF": (
+        "retired with the v1 end-of-day reconcile (nousergon-data-I2721): its triggers are "
+        "paused in automation_pause.json. v2 reconciles the account itself "
+        "(trader.reconcile), and ne-data-collection-eod pages when the day's data is missing."
     ),
 }
 
@@ -1366,7 +1364,6 @@ MARKER_BUCKET = os.environ.get("COMPLETION_MARKER_BUCKET", "alpha-engine-researc
 _FAILED_DAY_PIPELINES = (
     ("Weekday SF", WEEKDAY_SF_ARN, "ne-preopen-trading-pipeline", "trading_day"),
     ("EOD SF", EOD_SF_ARN, "ne-postclose-trading-pipeline", "trading_day"),
-    ("EOD reconcile SF", RECONCILE_SF_ARN, "ne-postclose-reconcile-pipeline", "trading_day"),
     ("Weekly SF", SATURDAY_SF_ARN, "ne-weekly-freshness-pipeline", "weekly"),
 )
 
@@ -2214,10 +2211,11 @@ def handler(event: dict, context: object) -> dict[str, object]:  # noqa: ARG001 
     eod_reconcile = _check_sf(
         sf_label="EOD reconcile SF",
         sf_arn=RECONCILE_SF_ARN,
-        is_watch_day=is_trading_today,
-        skip_reason_if_not_watching=(
+        is_watch_day=is_trading_today and "EOD reconcile SF" not in RETIRED_LIVENESS_CHECKS,
+        skip_reason_if_not_watching=RETIRED_LIVENESS_CHECKS.get(
+            "EOD reconcile SF",
             "today is not a NYSE trading day (weekend / holiday) per "
-            "nousergon_lib.trading_calendar"
+            "nousergon_lib.trading_calendar",
         ),
         window_seconds=_eod_window_seconds(now_utc),
     )
