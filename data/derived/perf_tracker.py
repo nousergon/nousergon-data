@@ -12,21 +12,22 @@ Output
 ------
 ``s3://<bucket>/ops/perf/dated/{as_of}.json`` first, then
 ``s3://<bucket>/ops/perf/latest.json`` (body first, pointer second: a crash
-between the two leaves ``latest.json`` on the previous coherent day). Nothing
-else is written, and nothing the trader or executor reads is touched.
+between the two leaves ``latest.json`` on the previous coherent day).
+Ledger NAVs are saved once under ``ops/perf/nav/{day}.json`` before publishing.
+Nothing the trader or executor reads is touched.
 
 Inputs and their basis (named, never silently swapped; Rule 5)
 ---------------------------------------------------------------
 * **NAV**: ``trades/eod_pnl.csv``, the EOD export of ``trades.db::eod_pnl``,
   which the money ledger (crucible-executor ``executor/money_ledger.py``)
   journals corrections against. Its ``nav_basis`` column is carried through;
-  a basis change inside a window is reported on that window. The ground-truth
-  basis is ``settled_close`` (IB shares and cash, Polygon settled closes;
-  ruling 2026-10-22): a window whose base or any later row is on another
-  basis (``ib_netliq``, or ``unrecorded`` before the column existed) is
-  estimated and names the first and last such row
-  (``nav_basis_not_settled_close:<first>..<last>``). The number is still
-  published; it is never re-based onto a series the export did not publish.
+  a basis change inside a window is reported on that window. After the final
+  CSV row, use v2 broker cash, accrued interest and positions at exact-day
+  closes until the first gap. Save the first valuation because dividends
+  can adjust historical closes. Only the last two SPY sessions are timely.
+  A window including any basis other than ``settled_close`` or timely
+  ``v2_ledger`` (including its base) is estimated and names the first and
+  last such row (``nav_basis_not_settled_close:<first>..<last>``).
 * **External flows**: transfer entries in the ledger journal copies under
   ``trades/ledger/journal/``. The ledger has no transfer builder yet
   (alpha-engine-config-I12557 deliverable 2), so :data:`FLOWS_JOURNALED_FROM`
@@ -125,6 +126,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "perf_tracker.v1"
+UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 NAV_KEY = "trades/eod_pnl.csv"
 JOURNAL_PREFIX = "trades/ledger/journal/"
@@ -133,6 +135,8 @@ CLOSE_HISTORY_KEY = "market_data/close_history/{symbol}.json"
 PERSONAL_KEY = "metron/perf/personal_returns.json"
 PERSONAL_SCHEMA_VERSION = "metron_personal_returns.v1"
 OUTPUT_PREFIX = "ops/perf/"
+PERF_NAV_KEY = f"{OUTPUT_PREFIX}nav/{{day}}.json"
+PERF_NAV_SCHEMA = "perf_nav.v1"
 LATEST_KEY = f"{OUTPUT_PREFIX}latest.json"
 DATED_KEY = f"{OUTPUT_PREFIX}dated/{{as_of}}.json"
 
@@ -192,6 +196,8 @@ REASON_NAV_ROW_CLOSED_DAY = "nav_row_on_market_closed_day"
 #: The ground-truth NAV basis: IB shares and cash marked at Polygon settled
 #: closes (ruling 2026-10-22; crucible-executor ``NAV_BASIS_SETTLED_CLOSE``).
 NAV_BASIS_SETTLED_CLOSE = "settled_close"
+NAV_BASIS_LEDGER = "v2_ledger"
+NAV_BASIS_LATE = "v2_ledger_late"
 #: A NAV row inside a window (its base included: it is the first factor's
 #: denominator) on any other basis. Dated by the first and last such row.
 REASON_NAV_BASIS = "nav_basis_not_settled_close"
@@ -345,7 +351,7 @@ def _share_counts(raw: Any) -> tuple[tuple[str, int], ...] | None:
     out = []
     for ticker, qty in raw.items():
         qty = qty.get("shares") if isinstance(qty, Mapping) else qty
-        if isinstance(qty, bool) or not isinstance(qty, (int, float)) or qty != int(qty):
+        if type(qty) is not int and not (isinstance(qty, float) and qty.is_integer()):
             return None
         if qty:
             out.append((str(ticker), int(qty)))
@@ -359,15 +365,49 @@ def _snapshot_shares(raw: str | None) -> tuple[tuple[str, int], ...] | None:
         return None
 
 
-def parse_v2_ledger_day(
-    day: date, recon: Mapping[str, Any] | None, journal: Mapping[str, Any] | None
-) -> LedgerDay | None:
-    """A v2 reconciliation day, or ``None`` when the record is unusable."""
+def _broker_snapshot(
+    recon: Mapping[str, Any] | None, day: date
+) -> tuple[int, tuple[tuple[str, int], ...]] | None:
     if not isinstance(recon, Mapping) or recon.get("schema_version") != V2_RECONCILIATION_SCHEMA:
         return None
     cash, positions = recon.get("broker_cash_cents"), _share_counts(recon.get("broker_positions"))
     if recon.get("trading_day") != day.isoformat() or type(cash) is not int or positions is None:
         return None
+    return cash, positions
+
+
+def ledger_nav(
+    recon: Mapping[str, Any] | None, closes: Mapping[str, Mapping[date, float] | None], day: date
+) -> float | None:
+    """Broker NAV in dollars. A holding needs that session's own close."""
+    snapshot = _broker_snapshot(recon, day)
+    if snapshot is None or recon is None:
+        return None
+    interest = recon.get("broker_accrued_interest_cents")
+    if type(interest) is not int:
+        return None
+    cash, positions = snapshot
+    try:
+        nav = (cash + interest) / 100
+        for symbol, shares in positions:
+            history = closes.get(symbol)
+            price = history.get(day) if isinstance(history, Mapping) else None
+            if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+                return None
+            nav += shares * price
+    except OverflowError:
+        return None
+    return nav if math.isfinite(nav) else None
+
+
+def parse_v2_ledger_day(
+    day: date, recon: Mapping[str, Any] | None, journal: Mapping[str, Any] | None
+) -> LedgerDay | None:
+    """A v2 reconciliation day, or ``None`` when the record is unusable."""
+    snapshot = _broker_snapshot(recon, day)
+    if snapshot is None or recon is None:
+        return None
+    cash, positions = snapshot
     checks = recon.get("checks") if isinstance(recon.get("checks"), Mapping) else {}
     rolled = checks.get("roll_forward") if isinstance(checks.get("roll_forward"), Mapping) else {}
     complete = checks.get("completeness") if isinstance(checks.get("completeness"), Mapping) else {}
@@ -443,7 +483,9 @@ def parse_nav_csv(text: str) -> list[NavRow]:
     return [by_day[d] for d in kept]
 
 
-def parse_close_history(doc: Mapping[str, Any]) -> dict[date, float]:
+def parse_close_history(
+    doc: Mapping[str, Any], *, sessions: set[date] | None = None
+) -> dict[date, float]:
     """``close_history`` JSON (``closes: [[YYYY-MM-DD, close], ...]``).
 
     Raises :class:`PerfInputError` when the document is not that shape at all
@@ -454,8 +496,13 @@ def parse_close_history(doc: Mapping[str, Any]) -> dict[date, float]:
     for pair in doc.get("closes") or ():
         try:
             day = date.fromisoformat(str(pair[0])[:10])
+            # A bad SPY price must not erase a session from the NAV calendar.
+            if sessions is not None:
+                sessions.add(day)
+            if isinstance(pair[1], bool):
+                continue
             close = float(pair[1])
-        except (TypeError, ValueError, IndexError, KeyError):
+        except (TypeError, ValueError, OverflowError, IndexError, KeyError):
             continue  # a mapping row raises KeyError on pair[0] (codex 385d8cccc8e6d68a)
         if math.isfinite(close) and close > 0:
             out[day] = close
@@ -851,7 +898,10 @@ def build(
             proven_flow_free(i) for i in range(lo + 1, hi + 1)
         ):
             p_reasons.append(REASON_FLOWS)
-        off_basis = [r.day for r in rows[lo:hi + 1] if r.nav_basis != NAV_BASIS_SETTLED_CLOSE]
+        off_basis = [
+            r.day for r in rows[lo:hi + 1]
+            if r.nav_basis not in (NAV_BASIS_SETTLED_CLOSE, NAV_BASIS_LEDGER)
+        ]
         if off_basis:
             p_reasons.append(_dated(REASON_NAV_BASIS, off_basis))
         for i in range(lo + 1, hi + 1):
@@ -1033,7 +1083,7 @@ def build(
     inception, last = days[0], days[-1]
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_utc": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_utc": now.astimezone(UTC).strftime(UTC_FORMAT),
         "as_of": last.isoformat(),
         "inception_date": inception.isoformat(),
         "days_of_history": (last - inception).days,
@@ -1112,6 +1162,11 @@ def _journal_entries(s3: Any, bucket: str) -> list[dict[str, Any]]:
     return out
 
 
+def _s3_error_code(exc: Exception) -> str | None:
+    response = getattr(exc, "response", None)
+    return response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+
+
 def _get_optional_json(s3: Any, bucket: str, key: str) -> Mapping[str, Any] | None:
     """An OPTIONAL input: ``None`` when absent, unreadable or not JSON.
 
@@ -1120,8 +1175,7 @@ def _get_optional_json(s3: Any, bucket: str, key: str) -> Mapping[str, Any] | No
     try:
         return json.loads(_get(s3, bucket, key))
     except Exception as e:  # noqa: BLE001 - every failure means "unavailable" here
-        response = getattr(e, "response", None)
-        code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+        code = _s3_error_code(e)
         logger.warning("optional input %s unavailable: %s%s", key, type(e).__name__, f" {code}" if code else "")
         return None
 
@@ -1147,35 +1201,135 @@ def _optional_inputs(s3: Any, bucket: str) -> tuple[dict[str, dict[date, float] 
     return extra, personal
 
 
-def _v2_ledger_days(s3: Any, nav_rows: Sequence[NavRow]) -> dict[date, LedgerDay]:
-    """The v2 reconciliation day for each NAV row since the ledger opened.
-
-    Optional: a record that is absent or unreadable proves nothing."""
-    out: dict[date, LedgerDay] = {}
-    for row in nav_rows:
-        if row.day < V2_LEDGER_FIRST_DAY:
-            continue
-        kw = {"tenant": V2_LEDGER_TENANT, "day": row.day.isoformat()}
-        recon = _get_optional_json(s3, V2_LEDGER_BUCKET, V2_RECONCILIATION_KEY.format(**kw))
-        if recon is None:
-            continue
-        journal = _get_optional_json(s3, V2_LEDGER_BUCKET, V2_JOURNAL_KEY.format(**kw))
-        led = parse_v2_ledger_day(row.day, recon, journal)
-        if led is not None:
-            out[row.day] = led
-    return out
+def _put(s3: Any, bucket: str, key: str, body: bytes, **condition: str) -> None:
+    """The module's one write to the store."""
+    s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json", **condition)
 
 
-def load_and_build(s3: Any, bucket: str, *, now: datetime, as_of: date | None = None) -> dict[str, Any]:
-    nav_rows = parse_nav_csv(_get(s3, bucket, NAV_KEY).decode())
+def _saved_nav(s3: Any, bucket: str, day: date) -> tuple[float, str] | None:
+    """Only a missing key permits a new valuation. Never repair a bad snapshot."""
+    key = PERF_NAV_KEY.format(day=day)
+    try:
+        doc = json.loads(_get(s3, bucket, key))
+    except Exception as e:
+        if _s3_error_code(e) in ("NoSuchKey", "404"):
+            return None
+        raise PerfInputError(f"cannot read {key}: {type(e).__name__}") from None
+    if isinstance(doc, Mapping):
+        nav, basis = doc.get("nav"), doc.get("nav_basis")
+        try:
+            datetime.strptime(doc.get("generated_utc"), UTC_FORMAT)
+        except (TypeError, ValueError):
+            raise PerfInputError(f"invalid timestamp in {key}") from None
+        if (
+            doc.get("schema_version") == PERF_NAV_SCHEMA and doc.get("day") == day.isoformat()
+            and type(nav) in (int, float) and 0 < nav < math.inf
+            and basis in (NAV_BASIS_LEDGER, NAV_BASIS_LATE)
+        ):
+            return nav, basis
+    raise PerfInputError(f"invalid {key}")
+
+
+def _save_nav(s3: Any, bucket: str, day: date, nav: float, basis: str, now: datetime) -> tuple[float, str]:
+    key = PERF_NAV_KEY.format(day=day)
+    body = encode({
+        "schema_version": PERF_NAV_SCHEMA, "day": day.isoformat(), "nav": nav,
+        "nav_basis": basis, "generated_utc": now.astimezone(UTC).strftime(UTC_FORMAT),
+    })
+    try:
+        _put(s3, bucket, key, body, IfNoneMatch="*")
+    except Exception as e:
+        # An overlapping run may have frozen a different close. Use its result.
+        code = _s3_error_code(e)
+        if code in ("PreconditionFailed", "412", "ConditionalRequestConflict"):
+            saved = _saved_nav(s3, bucket, day)
+            if saved is not None:
+                return saved
+        raise PerfInputError(f"cannot save {key}: {type(e).__name__}") from None
+    return nav, basis
+
+
+def _holding_history(s3: Any, bucket: str, symbol: str) -> dict[date, float] | None:
+    # Unlike the benchmark keys, a holding's symbol is private.
+    try:
+        raw = _get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol=symbol))
+        return parse_close_history(json.loads(raw))
+    except Exception as e:
+        logger.warning("holding close unavailable: %s", type(e).__name__)
+        return None
+
+
+def _load_inputs(
+    s3: Any, bucket: str, now: datetime, as_of: date | None, dry_run: bool
+) -> tuple[list[NavRow], dict[str, Any]]:
+    """Load once for daily and backfill runs, extending only the CSV's tail."""
+    rows = parse_nav_csv(_get(s3, bucket, NAV_KEY).decode())
     flows, summary = flows_from_journal(_journal_entries(s3, bucket))
-    spy = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="SPY"))))
+    sessions: set[date] = set()
+    spy = parse_close_history(
+        json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="SPY"))), sessions=sessions,
+    )
     qqq = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="QQQ"))))
     extra, personal = _optional_inputs(s3, bucket)
-    return build(
-        nav_rows, flows, summary, spy, qqq, now=now, as_of=as_of,
-        extra_histories=extra, personal=personal, ledger_days=_v2_ledger_days(s3, nav_rows),
-    )
+    closes = {"SPY": spy, "QQQ": qqq, **extra}
+    csv_end = rows[-1].day
+    if as_of is not None:
+        rows = [r for r in rows if r.day <= as_of]
+    csv_count = len(rows)
+    calendar = sorted(sessions)
+    days = [r.day for r in rows] + [d for d in calendar if d > csv_end]
+    ledger_days = {}
+    for day in days:
+        if as_of is not None and day > as_of:
+            break
+        if day > csv_end and day not in spy:
+            logger.warning("NAV extension stopped at %s: SPY close unavailable", day)
+            break
+        recon = journal = None
+        if day >= V2_LEDGER_FIRST_DAY:
+            kw = {"tenant": V2_LEDGER_TENANT, "day": day.isoformat()}
+            recon = _get_optional_json(s3, V2_LEDGER_BUCKET, V2_RECONCILIATION_KEY.format(**kw))
+            if recon is not None:
+                journal = _get_optional_json(s3, V2_LEDGER_BUCKET, V2_JOURNAL_KEY.format(**kw))
+        led = parse_v2_ledger_day(day, recon, journal)
+        if led is None:
+            if day > csv_end:
+                logger.warning("NAV extension stopped at %s: reconciliation unavailable", day)
+                break
+            continue
+        ledger_days[day] = led
+        if day <= csv_end:
+            continue
+        saved = _saved_nav(s3, bucket, day)
+        if saved is None:
+            for symbol, _ in led.broker_positions:
+                if symbol not in closes:
+                    closes[symbol] = _holding_history(s3, bucket, symbol)
+            nav = ledger_nav(recon, closes, day)
+            if nav is None or nav <= 0:
+                logger.warning("NAV extension stopped at %s: valuation unavailable", day)
+                break
+            basis = NAV_BASIS_LEDGER if day in calendar[-2:] else NAV_BASIS_LATE
+            if not dry_run:
+                nav, basis = _save_nav(s3, bucket, day, nav, basis, now)
+        else:
+            nav, basis = saved
+        rows.append(NavRow(
+            day=day, nav=nav, nav_basis=basis, spy_close=None, spy_dividend=0.0, spy_return_pct=None,
+            cash_cents=led.broker_cash_cents, shares=led.broker_positions,
+        ))
+    logger.info("perf_tracker NAV days csv=%d ledger=%d", csv_count, len(rows) - csv_count)
+    return rows, {
+        "flows": flows, "flows_summary": summary, "spy_history": spy, "qqq_history": qqq,
+        "now": now, "extra_histories": extra, "personal": personal, "ledger_days": ledger_days,
+    }
+
+
+def load_and_build(
+    s3: Any, bucket: str, *, now: datetime, as_of: date | None = None, dry_run: bool = False
+) -> dict[str, Any]:
+    rows, inputs = _load_inputs(s3, bucket, now, as_of, dry_run)
+    return build(rows, as_of=as_of, **inputs)
 
 
 def encode(doc: Mapping[str, Any]) -> bytes:
@@ -1191,31 +1345,23 @@ def publish(
     body = encode(doc)
     keys = [DATED_KEY.format(as_of=doc["as_of"])] + ([LATEST_KEY] if include_latest else [])
     for key in keys:
-        s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")
+        _put(s3, bucket, key, body)
     return keys
 
 
-def load_and_backfill(s3: Any, bucket: str, *, now: datetime) -> list[dict[str, Any]]:
+def load_and_backfill(s3: Any, bucket: str, *, now: datetime, dry_run: bool = False) -> list[dict[str, Any]]:
     """One document per NAV row from the second on, each as of that row.
 
     The S1 backfill (alpha-engine-config-I12798): every window since inception,
-    recomputed from TODAY's inputs. A NAV row restated since its own day is
-    read as restated, so a backfilled document is the current view of that
+    recomputed from today's inputs, including frozen ledger NAVs. A CSV row
+    restated since its own day is read as restated, so a backfilled document is the current view of that
     day, not a replay of what was published then; it says so in
     ``backfill``."""
-    nav_rows = parse_nav_csv(_get(s3, bucket, NAV_KEY).decode())
-    flows, summary = flows_from_journal(_journal_entries(s3, bucket))
-    spy = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="SPY"))))
-    qqq = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="QQQ"))))
-    extra, personal = _optional_inputs(s3, bucket)
-    ledger_days = _v2_ledger_days(s3, nav_rows)
+    nav_rows, inputs = _load_inputs(s3, bucket, now, None, dry_run)
     latest = nav_rows[-1].day.isoformat()
     docs = []
     for row in nav_rows[1:]:
-        doc = build(
-            nav_rows, flows, summary, spy, qqq, now=now, as_of=row.day,
-            extra_histories=extra, personal=personal, ledger_days=ledger_days,
-        )
+        doc = build(nav_rows, as_of=row.day, **inputs)
         doc["backfill"] = {"recomputed_from_inputs_as_of": latest}
         docs.append(doc)
     return docs
@@ -1240,7 +1386,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     s3 = boto3.client("s3")
     if args.backfill:
-        docs = load_and_backfill(s3, args.bucket, now=datetime.now(UTC))
+        docs = load_and_backfill(s3, args.bucket, now=datetime.now(UTC), dry_run=args.dry_run)
         estimated = sum(d["status_counts"][STATUS_ESTIMATED] for d in docs)
         logger.info(
             "perf_tracker backfill documents=%d first_as_of=%s last_as_of=%s estimated_cells=%d",
@@ -1254,7 +1400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 publish(s3, args.bucket, doc, include_latest=False)
         logger.info("backfill: %s", "dry run, nothing written" if args.dry_run else f"wrote {len(docs)} dated keys")
         return 0
-    doc = load_and_build(s3, args.bucket, now=datetime.now(UTC), as_of=args.as_of)
+    doc = load_and_build(s3, args.bucket, now=datetime.now(UTC), dry_run=args.dry_run, as_of=args.as_of)
     if args.out:
         with open(args.out, "wb") as fh:
             fh.write(encode(doc))
