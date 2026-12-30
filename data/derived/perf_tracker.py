@@ -14,6 +14,7 @@ Output
 ``s3://<bucket>/ops/perf/latest.json`` (body first, pointer second: a crash
 between the two leaves ``latest.json`` on the previous coherent day).
 Ledger NAVs are saved once under ``ops/perf/nav/{day}.json`` before publishing.
+A run that can't use a saved day fails and publishes nothing.
 Nothing the trader or executor reads is touched.
 
 Inputs and their basis (named, never silently swapped; Rule 5)
@@ -135,7 +136,8 @@ CLOSE_HISTORY_KEY = "market_data/close_history/{symbol}.json"
 PERSONAL_KEY = "metron/perf/personal_returns.json"
 PERSONAL_SCHEMA_VERSION = "metron_personal_returns.v1"
 OUTPUT_PREFIX = "ops/perf/"
-PERF_NAV_KEY = f"{OUTPUT_PREFIX}nav/{{day}}.json"
+PERF_NAV_PREFIX = f"{OUTPUT_PREFIX}nav/"
+PERF_NAV_KEY = f"{PERF_NAV_PREFIX}{{day}}.json"
 PERF_NAV_SCHEMA = "perf_nav.v1"
 LATEST_KEY = f"{OUTPUT_PREFIX}latest.json"
 DATED_KEY = f"{OUTPUT_PREFIX}dated/{{as_of}}.json"
@@ -1230,6 +1232,15 @@ def _saved_nav(s3: Any, bucket: str, day: date) -> tuple[float, str] | None:
     raise PerfInputError(f"invalid {key}")
 
 
+def _saved_days(s3: Any, bucket: str) -> set[date]:
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=PERF_NAV_PREFIX)
+    keys = [obj["Key"] for page in pages for obj in page.get("Contents") or ()]
+    try:
+        return {date.fromisoformat(key.removeprefix(PERF_NAV_PREFIX).removesuffix(".json")) for key in keys}
+    except ValueError:
+        raise PerfInputError(f"a key under {PERF_NAV_PREFIX} names no day") from None
+
+
 def _save_nav(s3: Any, bucket: str, day: date, nav: float, basis: str, now: datetime) -> tuple[float, str]:
     key = PERF_NAV_KEY.format(day=day)
     body = encode({
@@ -1318,6 +1329,11 @@ def _load_inputs(
             day=day, nav=nav, nav_basis=basis, spy_close=None, spy_dividend=0.0, spy_return_pct=None,
             cash_cents=led.broker_cash_cents, shares=led.broker_positions,
         ))
+    # A day valued once was published. A later run without it lost an input, so it must not replace that document.
+    end = as_of or date.max
+    lost = sorted({d for d in _saved_days(s3, bucket) if csv_end < d <= end} - {r.day for r in rows})
+    if lost:
+        raise PerfInputError(f"{len(lost)} saved days are missing from this run, the first {lost[0]}")
     logger.info("perf_tracker NAV days csv=%d ledger=%d", csv_count, len(rows) - csv_count)
     return rows, {
         "flows": flows, "flows_summary": summary, "spy_history": spy, "qqq_history": qqq,

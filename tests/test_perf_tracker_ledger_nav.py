@@ -161,6 +161,26 @@ class TestLedgerNav(unittest.TestCase):
         self.assertEqual(cell["reasons"], [f"{pt.REASON_NAV_BASIS}:{THIRD}"])
         self.assertEqual(window(docs[3], "day")["cells"]["absolute"]["status"], "ok")
 
+    def test_lost_input_never_publishes_fewer_days_than_before(self):
+        def without_record(s3):
+            del s3.objects[pt.V2_RECONCILIATION_KEY.format(tenant=pt.V2_LEDGER_TENANT, day=SECOND)]
+
+        def spy(closes):
+            def change(s3):
+                s3.objects[pt.CLOSE_HISTORY_KEY.format(symbol="SPY")] = pt.encode({"closes": closes})
+            return change
+
+        first, second, third = ([str(d), 100] for d in DAYS[:3])
+        for lose in (without_record, spy([first, second]), spy([first, third]), spy([]),
+                     spy([first, [str(SECOND), None], third])):
+            s3 = store()
+            pt.load_and_build(s3, "bucket", now=NOW)
+            s3.puts.clear()
+            lose(s3)
+            with self.assertRaisesRegex(pt.PerfInputError, "saved days are missing"):
+                pt.load_and_build(s3, "bucket", now=NOW)
+            self.assertEqual(s3.puts, [])
+
     def test_csv_wins_and_as_of_does_not_freeze_future_days(self):
         s3 = store()
         s3.objects[pt.NAV_KEY] += f"{SECOND},2000,settled_close\n".encode()
