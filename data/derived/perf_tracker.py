@@ -462,6 +462,15 @@ def parse_close_history(doc: Mapping[str, Any]) -> dict[date, float]:
     return out
 
 
+def parse_sessions(doc: Mapping[str, Any]) -> list[date]:
+    """The trading days a ``close_history`` document lists, in order, also where a day's price is unusable."""
+    parse_close_history(doc)  # the same refusal of a document that isn't one
+    try:
+        return sorted({date.fromisoformat(str(pair[0])[:10]) for pair in doc.get("closes") or ()})
+    except (TypeError, ValueError, IndexError, KeyError):
+        raise PerfInputError("close_history has a row without a day") from None
+
+
 def parse_personal_returns(doc: Mapping[str, Any]) -> list[PersonalRow]:
     """``metron/perf/personal_returns.json`` rows, ascending by end date.
 
@@ -1112,6 +1121,11 @@ def _journal_entries(s3: Any, bucket: str) -> list[dict[str, Any]]:
     return out
 
 
+def s3_error_code(exc: Exception) -> str | None:
+    response = getattr(exc, "response", None)
+    return response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+
+
 def _get_optional_json(s3: Any, bucket: str, key: str) -> Mapping[str, Any] | None:
     """An OPTIONAL input: ``None`` when absent, unreadable or not JSON.
 
@@ -1120,8 +1134,7 @@ def _get_optional_json(s3: Any, bucket: str, key: str) -> Mapping[str, Any] | No
     try:
         return json.loads(_get(s3, bucket, key))
     except Exception as e:  # noqa: BLE001 - every failure means "unavailable" here
-        response = getattr(e, "response", None)
-        code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+        code = s3_error_code(e)
         logger.warning("optional input %s unavailable: %s%s", key, type(e).__name__, f" {code}" if code else "")
         return None
 
@@ -1182,6 +1195,11 @@ def encode(doc: Mapping[str, Any]) -> bytes:
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode()
 
 
+def _put(s3: Any, bucket: str, key: str, body: bytes, **condition: str) -> None:
+    """The one write to the store, for this module and ``perf_nav``."""
+    s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json", **condition)
+
+
 def publish(
     s3: Any, bucket: str, doc: Mapping[str, Any], *, include_latest: bool = True
 ) -> list[str]:
@@ -1191,7 +1209,7 @@ def publish(
     body = encode(doc)
     keys = [DATED_KEY.format(as_of=doc["as_of"])] + ([LATEST_KEY] if include_latest else [])
     for key in keys:
-        s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")
+        _put(s3, bucket, key, body)
     return keys
 
 
