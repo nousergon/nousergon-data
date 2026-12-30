@@ -142,6 +142,7 @@ class TestLedgerNav(unittest.TestCase):
         self.assertEqual(json.loads(s3.objects[key]), {
             "schema_version": "perf_nav.v1", "day": str(SECOND), "nav": 1300.0,
             "nav_basis": "v2_ledger", "generated_utc": "2027-01-09T00:00:00Z",
+            "cash_cents": 100000, "shares": POSITIONS,
         })
         s3.objects[pt.CLOSE_HISTORY_KEY.format(symbol="AAA")] = history(DAYS, 40)
         s3.objects[pt.CLOSE_HISTORY_KEY.format(symbol="SPY")] = history(DAYS, 100)
@@ -183,6 +184,26 @@ class TestLedgerNav(unittest.TestCase):
             doc = pt.load_and_build(s3, "bucket", now=NOW)
             self.assertEqual((doc["as_of"], doc["inputs"]["nav"]["rows"]), (str(THIRD), 3))
             self.assertEqual(s3.puts, [])
+
+    def test_corrected_record_does_not_prove_a_kept_value_flow_free(self):
+        s3 = store()
+        pt.load_and_build(s3, "bucket", now=NOW, as_of=SECOND)
+        corrected = {"broker_cash_cents": 200000, "ledger_cash_cents": 200000}
+        for day in (SECOND, THIRD):
+            key = pt.V2_RECONCILIATION_KEY.format(tenant=pt.V2_LEDGER_TENANT, day=day)
+            s3.objects[key] = pt.encode(reconciliation(day) | corrected)
+        doc = pt.load_and_build(s3, "bucket", now=NOW)
+        self.assertEqual(doc["as_of"], str(THIRD))
+        self.assertEqual(window(doc, "day")["cells"]["absolute"]["status"], "estimated")
+
+    def test_kept_day_after_a_lost_one_names_the_missing_session(self):
+        s3 = store()
+        pt.load_and_build(s3, "bucket", now=NOW)
+        del s3.objects[pt.PERF_NAV_KEY.format(day=SECOND)]
+        del s3.objects[pt.V2_RECONCILIATION_KEY.format(tenant=pt.V2_LEDGER_TENANT, day=SECOND)]
+        cell = window(pt.load_and_build(s3, "bucket", now=NOW), "day")["cells"]["absolute"]
+        self.assertEqual(cell["status"], "estimated")
+        self.assertIn(f"{pt.REASON_NAV_ROW_MISSING}:{SECOND}", cell["reasons"])
 
     def test_csv_wins_and_as_of_does_not_freeze_future_days(self):
         s3 = store()

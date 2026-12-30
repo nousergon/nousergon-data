@@ -1208,15 +1208,23 @@ def _put(s3: Any, bucket: str, key: str, body: bytes, **condition: str) -> None:
     s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json", **condition)
 
 
-def _saved_nav(s3: Any, bucket: str, day: date) -> tuple[float, str]:
-    """A kept value, exactly as it was kept. A bad one is never repaired or replaced."""
+def _ledger_row(day: date, nav: float, basis: str, cash: int, shares: tuple[tuple[str, int], ...]) -> NavRow:
+    return NavRow(
+        day=day, nav=nav, nav_basis=basis, spy_close=None, spy_dividend=0.0, spy_return_pct=None,
+        cash_cents=cash, shares=shares,
+    )
+
+
+def _saved_nav(s3: Any, bucket: str, day: date) -> NavRow:
+    """A kept day, exactly as it was kept. A bad one is never repaired or replaced."""
     key = PERF_NAV_KEY.format(day=day)
     try:
         doc = json.loads(_get(s3, bucket, key))
     except Exception as e:
         raise PerfInputError(f"cannot read {key}: {type(e).__name__}") from None
     if isinstance(doc, Mapping):
-        nav, basis = doc.get("nav"), doc.get("nav_basis")
+        nav, basis, cash = doc.get("nav"), doc.get("nav_basis"), doc.get("cash_cents")
+        shares = _share_counts(doc.get("shares"))
         try:
             datetime.strptime(doc.get("generated_utc"), UTC_FORMAT)
         except (TypeError, ValueError):
@@ -1225,8 +1233,9 @@ def _saved_nav(s3: Any, bucket: str, day: date) -> tuple[float, str]:
             doc.get("schema_version") == PERF_NAV_SCHEMA and doc.get("day") == day.isoformat()
             and type(nav) in (int, float) and 0 < nav < math.inf
             and basis in (NAV_BASIS_LEDGER, NAV_BASIS_LATE)
+            and type(cash) is int and shares is not None
         ):
-            return nav, basis
+            return _ledger_row(day, nav, basis, cash, shares)
     raise PerfInputError(f"invalid {key}")
 
 
@@ -1239,11 +1248,12 @@ def _saved_days(s3: Any, bucket: str) -> set[date]:
         raise PerfInputError(f"a key under {PERF_NAV_PREFIX} names no day") from None
 
 
-def _save_nav(s3: Any, bucket: str, day: date, nav: float, basis: str, now: datetime) -> tuple[float, str]:
-    key = PERF_NAV_KEY.format(day=day)
+def _save_nav(s3: Any, bucket: str, row: NavRow, now: datetime) -> NavRow:
+    """Keep the day with the cash and shares it was valued from: a record corrected later must not pair with it."""
+    key = PERF_NAV_KEY.format(day=row.day)
     body = encode({
-        "schema_version": PERF_NAV_SCHEMA, "day": day.isoformat(), "nav": nav,
-        "nav_basis": basis, "generated_utc": now.astimezone(UTC).strftime(UTC_FORMAT),
+        "schema_version": PERF_NAV_SCHEMA, "day": row.day.isoformat(), "nav": row.nav, "nav_basis": row.nav_basis,
+        "cash_cents": row.cash_cents, "shares": dict(row.shares or ()), "generated_utc": now.astimezone(UTC).strftime(UTC_FORMAT),
     })
     try:
         _put(s3, bucket, key, body, IfNoneMatch="*")
@@ -1251,9 +1261,9 @@ def _save_nav(s3: Any, bucket: str, day: date, nav: float, basis: str, now: date
         # An overlapping run may have frozen a different close. Use its result.
         code = _s3_error_code(e)
         if code in ("PreconditionFailed", "412", "ConditionalRequestConflict"):
-            return _saved_nav(s3, bucket, day)
+            return _saved_nav(s3, bucket, row.day)
         raise PerfInputError(f"cannot save {key}: {type(e).__name__}") from None
-    return nav, basis
+    return row
 
 
 def _holding_history(s3: Any, bucket: str, symbol: str) -> dict[date, float] | None:
@@ -1315,24 +1325,21 @@ def _load_inputs(
             ledger_days[day] = led
         if day in csv_days:
             continue
-        # A kept day needs no other input to stay, so a lost input can't take a published day away.
+        # A kept day needs no other input to stay, so a lost input can't take a published day away. A session
+        # that is missing before it is named on each window, as a gap in the CSV is.
         if day in saved:
-            nav, basis = _saved_nav(s3, bucket, day)
-        elif stopped:
+            ledger_rows.append(_saved_nav(s3, bucket, day))
             continue
-        else:
-            value = _value_day(s3, bucket, day, recon, led, spy, closes)
-            if value is None:
-                logger.warning("no new NAV from %s on: its reconciliation or a close is unavailable", day)
-                stopped = True
-                continue
-            nav, basis = value, NAV_BASIS_LEDGER if day in calendar[-2:] else NAV_BASIS_LATE
-            if not dry_run:
-                nav, basis = _save_nav(s3, bucket, day, nav, basis, now)
-        ledger_rows.append(NavRow(
-            day=day, nav=nav, nav_basis=basis, spy_close=None, spy_dividend=0.0, spy_return_pct=None,
-            cash_cents=led.broker_cash_cents if led else None, shares=led.broker_positions if led else None,
-        ))
+        if stopped:
+            continue
+        nav = _value_day(s3, bucket, day, recon, led, spy, closes)
+        if led is None or nav is None:
+            logger.warning("no new NAV from %s on: its reconciliation or a close is unavailable", day)
+            stopped = True
+            continue
+        basis = NAV_BASIS_LEDGER if day in calendar[-2:] else NAV_BASIS_LATE
+        row = _ledger_row(day, nav, basis, led.broker_cash_cents, led.broker_positions)
+        ledger_rows.append(row if dry_run else _save_nav(s3, bucket, row, now))
     rows = sorted([r for r in rows if r.day <= last] + ledger_rows, key=lambda r: r.day)
     logger.info("perf_tracker NAV days csv=%d ledger=%d", len(rows) - len(ledger_rows), len(ledger_rows))
     return rows, {
