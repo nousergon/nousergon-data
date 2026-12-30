@@ -14,6 +14,7 @@ from itertools import pairwise
 import pytest
 
 from data.derived import perf_tracker as pt
+from tests.test_perf_tracker_ledger_nav import FakeS3
 
 NOW = datetime(2026, 10, 29, 6, 0, tzinfo=UTC)
 
@@ -410,28 +411,6 @@ def test_journal_summary_names_the_anchor_and_ignores_corrections():
     assert summary["entries_read"] == 2 and summary["transfer_entries"] == 0
     assert summary["ledger_anchor_date"] == "2026-10-23"
     assert summary["journaled_from"] is None
-
-
-class FakeS3:
-    def __init__(self, objects):
-        self.objects = dict(objects)
-        self.puts: list[str] = []
-
-    def get_object(self, Bucket, Key):  # noqa: N803 — boto3's names
-        return {"Body": io.BytesIO(self.objects[Key])}
-
-    def put_object(self, Bucket, Key, Body, ContentType):  # noqa: N803
-        self.puts.append(Key)
-        self.objects[Key] = Body
-
-    def get_paginator(self, _name):
-        objects = self.objects
-
-        class _P:
-            def paginate(self, Bucket, Prefix):  # noqa: N803
-                yield {"Contents": [{"Key": k} for k in sorted(objects) if k.startswith(Prefix)]}
-
-        return _P()
 
 
 def test_load_publish_writes_only_its_own_prefix_dated_first():
