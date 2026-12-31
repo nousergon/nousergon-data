@@ -106,6 +106,17 @@ def test_an_unknown_part_keeps_nothing(where, body, caplog):
     assert not any(private in caplog.text for private in ("AAA", "BBB", "1000"))
 
 
+def test_a_session_without_a_value_fails_the_run_while_it_can_still_be_kept(monkeypatch):
+    s3 = store()
+    s3.objects[close_key("BBB")] = closes(200, FIRST)
+    monkeypatch.setattr(pn, "last_closed_trading_day", lambda _now: SECOND)
+    monkeypatch.setattr("boto3.client", lambda _name: s3)
+    assert pn.main(["--bucket", "b"]) == 1
+    s3.objects[close_key("BBB")] = closes(200, FIRST, SECOND)
+    assert pn.main(["--bucket", "b"]) == 0
+    assert s3.puts == [pt.kept_nav_key(SECOND)]
+
+
 def test_an_older_session_is_never_valued_from_restated_closes():
     s3 = store()
     assert pn.keep_newest(s3, "b", now=datetime(2027, 1, 7, 2, tzinfo=UTC)) == "kept"

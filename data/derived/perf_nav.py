@@ -6,7 +6,8 @@ session's own closes) and keeps it once, at ``ops/perf/nav/{day}.json``, with th
 
 Only the newest closed session is valued, and a kept value never changes. The close history is restated for later
 splits and dividends, so an older session's shares and closes may no longer belong together. A session that no run
-could value while it was the newest stays without a value, and the tracker names it.
+could value while it was the newest stays without a value, and the tracker names it. So a run without a value fails, and
+the daily workflow with it, before an older session is published again: start it anew the same evening.
 
 It writes only its own prefix. This repository's run logs are public: days and error types only, never an amount or
 a holding's symbol.
@@ -32,6 +33,8 @@ from krepis.trading_calendar import last_closed_trading_day
 from data.derived import perf_tracker as pt
 
 logger = logging.getLogger(__name__)
+
+NO_VALUE = "no value"
 
 
 def _read(s3: pt.Store, bucket: str, where: str) -> bytes | None:
@@ -89,7 +92,7 @@ def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = Fal
         held = pt.parse_v2_ledger_day(day, recon, None)
         nav = value(s3, bucket, recon, held) if held else None
         if held is None or nav is None:
-            outcome = "no value"
+            outcome = NO_VALUE
         elif dry_run:
             outcome = "would keep"
         else:
@@ -98,7 +101,7 @@ def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = Fal
                 "cash_cents": held.broker_cash_cents, "shares": dict(held.broker_positions),
                 "generated_utc": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }))
-    logger.log(logging.WARNING if outcome == "no value" else logging.INFO, "perf_nav day=%s: %s", day, outcome)
+    logger.log(logging.ERROR if outcome == NO_VALUE else logging.INFO, "perf_nav day=%s: %s", day, outcome)
     return outcome
 
 
@@ -120,8 +123,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     s3 = cast(pt.Store, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
-    _ = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
-    return 0
+    outcome = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
+    return 1 if outcome == NO_VALUE else 0
 
 
 if __name__ == "__main__":
