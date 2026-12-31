@@ -18,7 +18,7 @@ in parallel — channel independence preserved per plan doc §3.5.
 |---|---|---|
 | Weekday SF | 24h | TODAY is a NYSE trading day (via `nousergon_lib.trading_calendar`) |
 | EOD SF     | 24h | TODAY is a NYSE trading day |
-| EOD reconcile SF (`ne-postclose-reconcile-pipeline`, split out 2026-09-30) | same as EOD SF | TODAY is a NYSE trading day; also in the prior-day failed-run check |
+| EOD reconcile SF (`ne-postclose-reconcile-pipeline`) | retired (nousergon-data-I2721) | never |
 | Saturday SF | 7d  | TODAY is Sunday (Saturday SF fires Sat 09:00 UTC; by Sun 14:00 UTC any missed firing is 24+h overdue) |
 
 ## Preopen schedule-buffer canary (alpha-engine-config#2412)

@@ -371,15 +371,6 @@ def test_the_backstop_target_input_is_valid_json(backstop_deploy):
     assert json.loads(targets[0]["Input"]) == {"mode": "reconcile-backstop"}
 
 
-def test_both_rules_are_classified_in_the_pause_manifest():
-    manifest = json.loads((INFRA / "automation_pause.json").read_text(encoding="utf-8"))
-    for rule in ("alpha-engine-eod-reconcile-trigger", "alpha-engine-eod-reconcile-backstop-daily"):
-        assert rule in manifest["not_paused"], rule
-        assert manifest["not_paused"][rule].strip()
-        for block in ("paused", "pending"):
-            assert rule not in json.dumps(manifest.get(block, {})), (rule, block)
-
-
 # ── deploy and registries ────────────────────────────────────────────────────
 
 

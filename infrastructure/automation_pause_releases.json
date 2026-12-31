@@ -54,5 +54,15 @@
     "issue": "alpha-engine-config-I12715",
     "re_exam": "2026-12-02",
     "release_when": "Brian rules on alpha-engine-config-I12715; deletion recommended. The decoupled data cutover (I11269, closed) froze data.cutover_ready.parity, so a re-enabled parity run would compare the collector with itself."
+  },
+  "events:alpha-engine-eod-reconcile-trigger": {
+    "issue": "nousergon-data-I2721",
+    "re_exam": "2027-01-31",
+    "release_when": "Not released by re-enable. The v1 end-of-day reconcile is switched off for good. The pause ends when the pipeline is deleted with the January deletions, and this entry and the paused entry go with it."
+  },
+  "events:alpha-engine-eod-reconcile-backstop-daily": {
+    "issue": "nousergon-data-I2721",
+    "re_exam": "2027-01-31",
+    "release_when": "Not released by re-enable. The v1 end-of-day reconcile is switched off for good. The pause ends when the pipeline is deleted with the January deletions, and this entry and the paused entry go with it."
   }
 }

@@ -816,8 +816,6 @@ def test_handler_on_trading_day_checks_weekday_and_eod_skips_saturday():
     assert by_label["Weekday SF"]["alert_emitted"] is True
     assert by_label["EOD SF"]["checked"] is True
     assert by_label["EOD SF"]["alert_emitted"] is True
-    # 2026-09-30 split (alpha-engine-config-I11269 follow-up): the reconcile
-    # half has its own trigger and so its own liveness check, same watch-day.
     assert by_label["EOD reconcile SF"]["checked"] is True
     assert by_label["EOD reconcile SF"]["alert_emitted"] is True
     assert by_label["Saturday SF"]["checked"] is False
@@ -2620,19 +2618,14 @@ def test_the_other_two_pipelines_are_untouched_by_gate_bucketing():
 # ── 2026-09-30 split: the reconcile half is watched like the EOD SF ──────
 
 
-def test_the_reconcile_sf_is_in_the_prior_day_failed_run_check():
-    """alpha-engine-config-I11269 follow-up: EODReconcile, the eod_pnl row and
-    the weekly-exercise chain moved to ne-postclose-reconcile-pipeline, so a
-    day on which that machine ran and never succeeded must page exactly as the
-    EOD SF's did — keyed on its own marker prefix."""
-    rows = {row[0]: row for row in index._FAILED_DAY_PIPELINES}
-    label, arn, pipeline, cadence = rows["EOD reconcile SF"]
-    assert arn == index.RECONCILE_SF_ARN
-    assert arn.endswith(":stateMachine:ne-postclose-reconcile-pipeline")
-    assert pipeline == "ne-postclose-reconcile-pipeline"
-    assert cadence == "trading_day"
-    # The post-close SF keeps its own row — it still runs every trading day.
-    assert rows["EOD SF"][2] == "ne-postclose-trading-pipeline"
+@pytest.mark.v2_switch
+def test_the_paused_reconcile_sf_pages_neither_liveness_nor_failed_day():
+    """While its triggers are paused the watchdog must not page the next morning; un-pausing one
+    fails here until the checks are back in the same change."""
+    paused = json.loads((_REPO / "infrastructure" / "automation_pause.json").read_text())["paused"]["events_rules"]
+    assert {"alpha-engine-eod-reconcile-trigger", "alpha-engine-eod-reconcile-backstop-daily"} <= set(paused)
+    assert "EOD reconcile SF" in index.RETIRED_LIVENESS_CHECKS
+    assert "EOD reconcile SF" not in {row[0] for row in index._FAILED_DAY_PIPELINES}
 
 
 def test_a_reconcile_started_after_midnight_utc_still_buckets_to_its_trading_day():
