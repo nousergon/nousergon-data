@@ -24,10 +24,16 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from botocore.exceptions import ClientError
+
+if TYPE_CHECKING:
+    from corporate_actions import CorporateAction
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +42,10 @@ log = logging.getLogger(__name__)
 # rounding noise while still rejecting a genuine anomaly. Redefined here (rather
 # than imported) to avoid an import-time cycle with ``collectors.daily_closes``
 # (which imports this package lazily). Keep the two in lockstep.
+# Parallel GETs when loading the action index; matches botocore's default
+# connection pool (10) so no connection is discarded.
+_LOAD_WORKERS = 10
+
 _SPLIT_RATIO_TOL = 0.005
 
 # ``explains_discrepancy`` ex-date plausibility window. A split with execution
@@ -58,7 +68,12 @@ class CorporateActionRegistry:
     S3.
     """
 
-    def __init__(self, s3, bucket: str, prefix: str = "corporate_actions/"):
+    def __init__(
+        self,
+        s3: Any,  # pyright: ignore[reportExplicitAny]  # untyped boto3 client (no stubs)
+        bucket: str,
+        prefix: str = "corporate_actions/",
+    ) -> None:
         self.s3 = s3
         self.bucket = bucket
         self.prefix = prefix if prefix.endswith("/") else prefix + "/"
@@ -101,7 +116,7 @@ class CorporateActionRegistry:
                 return False
             raise  # auth / throttle / network — never silently treat as absent
 
-    def _get_json(self, key: str) -> dict | None:
+    def _get_json(self, key: str) -> dict[str, Any] | None:  # pyright: ignore[reportExplicitAny] - JSON document
         try:
             obj = self.s3.get_object(Bucket=self.bucket, Key=key)
         except ClientError as exc:
@@ -144,7 +159,7 @@ class CorporateActionRegistry:
         return keys
 
     # ── detected records ─────────────────────────────────────────────────
-    def record_detected(self, action, *, run_id: str) -> bool:
+    def record_detected(self, action: object, *, run_id: str) -> bool:
         """Persist an immutable detected record write-if-absent.
 
         Returns ``True`` if a NEW record was written, ``False`` if a record for
@@ -175,7 +190,7 @@ class CorporateActionRegistry:
         self._put_json(key, payload)
         return True
 
-    def get_action(self, action_id: str):
+    def get_action(self, action_id: str) -> CorporateAction | None:
         """Return the detected ``CorporateAction`` for ``action_id`` or None."""
         from corporate_actions import CorporateAction
 
@@ -196,8 +211,15 @@ class CorporateActionRegistry:
         if self._cache is not None:
             return self._cache
         cache: dict = {}
-        for key in self._list_keys(self._actions_prefix):
-            d = self._get_json(key)
+        keys = self._list_keys(self._actions_prefix)
+        # One GET per persisted record, and the registry holds every detected
+        # action (dividends included: ~43k objects). Serially that is ~10-20
+        # min, which blew the 600s index-entrant seed bound (data#2494), so the
+        # GETs run on a bounded pool. ``map`` preserves key order and re-raises
+        # the first fetch error, as the serial loop did.
+        with ThreadPoolExecutor(max_workers=_LOAD_WORKERS) as pool:
+            docs = list(pool.map(self._get_json, keys))
+        for key, d in zip(keys, docs):
             if not d:
                 continue
             try:
@@ -245,7 +267,7 @@ class CorporateActionRegistry:
         """Whether ``action_id`` has been marked applied to ``store``."""
         return self._object_exists(self._applied_key(store, action_id))
 
-    def mark_applied(self, action, store: str, *, run_id: str | None = None) -> bool:
+    def mark_applied(self, action: object, store: str, *, run_id: str | None = None) -> bool:
         """Write a write-once applied marker for ``action`` in ``store``.
 
         Returns ``True`` if newly written, ``False`` if already applied. NOT
@@ -293,7 +315,7 @@ class CorporateActionRegistry:
     def splits_near(
         self,
         ticker: str,
-        date,
+        date: Any,  # pyright: ignore[reportExplicitAny]  # anything pd.Timestamp accepts
         *,
         early_leniency_days: int = _EX_DATE_EARLY_LENIENCY_DAYS,
         max_ahead_days: int = _EX_DATE_MAX_AHEAD_DAYS,
@@ -341,7 +363,11 @@ class CorporateActionRegistry:
         return out
 
     # ── price evidence for a matched action (alpha-engine-config-I12359) ─
-    def price_evidence(self, action, close_loader) -> str:
+    def price_evidence(
+        self,
+        action: CorporateAction,
+        close_loader: Callable[[CorporateAction], Any] | None,  # pyright: ignore[reportExplicitAny]  # raw close series or None
+    ) -> str:
         """What the RAW tape says about ``action``, memoized per action_id.
 
         ``close_loader(action)`` returns the raw close series for
@@ -379,8 +405,14 @@ class CorporateActionRegistry:
         return verdict
 
     def classify_discrepancy(
-        self, ticker: str, date, prior: float, new: float, *, close_loader=None,
-    ):
+        self,
+        ticker: str,
+        date: Any,  # pyright: ignore[reportExplicitAny]  # anything pd.Timestamp accepts
+        prior: float,
+        new: float,
+        *,
+        close_loader: Callable[[CorporateAction], Any] | None = None,  # pyright: ignore[reportExplicitAny]
+    ) -> tuple[CorporateAction | None, str | None]:
         """:meth:`explains_discrepancy` with the price-evidence precondition.
 
         Returns ``(action, verdict)``:
@@ -409,7 +441,13 @@ class CorporateActionRegistry:
         return action, self.price_evidence(action, close_loader)
 
     # ── the authoritative discrepancy classifier ─────────────────────────
-    def explains_discrepancy(self, ticker: str, date, prior: float, new: float):
+    def explains_discrepancy(
+        self,
+        ticker: str,
+        date: Any,  # pyright: ignore[reportExplicitAny]  # anything pd.Timestamp accepts
+        prior: float,
+        new: float,
+    ) -> CorporateAction | None:
         """Return the registered ``CorporateAction`` that explains an adjusted-
         close jump from ``prior`` to ``new`` on ``date`` for ``ticker``, or None.
 
