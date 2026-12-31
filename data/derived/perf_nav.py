@@ -34,19 +34,12 @@ from data.derived import perf_tracker as pt
 logger = logging.getLogger(__name__)
 
 
-def _code(error: Exception) -> str:
-    """The store's own error code, empty for any other failure."""
-    if not isinstance(error, ClientError):
-        return ""
-    return cast(Mapping[str, Mapping[str, str]], error.response).get("Error", {}).get("Code", "")
-
-
 def _read(s3: pt.Store, bucket: str, where: str) -> bytes | None:
     """An object's body, or ``None`` when it isn't there. Any other failure ends the run."""
     try:
         return s3.get_object(Bucket=bucket, Key=where)["Body"].read()
     except ClientError as e:
-        if _code(e) == "NoSuchKey":
+        if pt.store_code(e) == "NoSuchKey":
             return None
         raise
 
@@ -113,7 +106,7 @@ def _keep(s3: pt.Store, bucket: str, where: str, body: bytes) -> str:
     try:
         pt.put(s3, bucket, where, body, IfNoneMatch="*")
     except ClientError as e:
-        if _code(e) == "PreconditionFailed":  # a run beside this one was first, and its value stands
+        if pt.store_code(e) == "PreconditionFailed":  # a run beside this one was first, and its value stands
             return "kept before"
         raise
     return "kept"
@@ -126,15 +119,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
-    try:
-        s3 = cast(pt.Store, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
-        _ = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
-    except Exception as e:
-        # The run log is public. No other failure leaves this program, so none can show an account or a holding.
-        logger.error("perf_nav failed: %s %s", type(e).__name__, _code(e))
-        return 1
+    s3 = cast(pt.Store, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
+    _ = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(pt.exit_code(main))

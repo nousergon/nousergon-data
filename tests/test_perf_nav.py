@@ -37,6 +37,8 @@ class FakeS3:
         return self
 
     def paginate(self, *, Bucket, Prefix):  # noqa: N803
+        if "list" in self.denied:
+            raise self.denied["list"]
         yield {"Contents": [{"Key": k} for k in sorted(self.objects) if k.startswith(Prefix)]}
 
     def put_object(self, *, Bucket, Key, Body, ContentType, IfNoneMatch=None):  # noqa: N803
@@ -139,13 +141,18 @@ def test_a_day_that_the_file_names_is_left_to_the_file(nav):
 @pytest.mark.parametrize("failure", [
     refusal("AccessDenied"), refusal("ConditionalRequestConflict"), ReadTimeoutError(endpoint_url=PRIVATE),
 ])
-@pytest.mark.parametrize("where", ["put", pt.NAV_KEY, pt.kept_nav_key(SECOND), ledger_key(SECOND), close_key("BBB")])
-def test_a_store_that_fails_ends_the_run_and_its_text_stays_out_of_the_log(where, failure, monkeypatch, caplog, capsys):
+@pytest.mark.parametrize(("program", "where"), [
+    (pn, "put"), (pn, pt.NAV_KEY), (pn, pt.kept_nav_key(SECOND)), (pn, ledger_key(SECOND)), (pn, close_key("BBB")),
+    (pt, "list"), (pt, pt.NAV_KEY), (pt, close_key("SPY")),
+])
+def test_a_store_that_fails_ends_the_run_and_its_text_stays_out_of_the_log(
+    program, where, failure, monkeypatch, caplog, capsys,
+):
     s3 = store()
     s3.denied = {where: failure}
     monkeypatch.setattr(pn, "last_closed_trading_day", lambda _now: SECOND)
-    monkeypatch.setattr(pn.boto3, "client", lambda _name: s3)
-    assert pn.main(["--bucket", "b"]) == 1
+    monkeypatch.setattr("boto3.client", lambda _name: s3)
+    assert pt.exit_code(lambda: program.main(["--bucket", "b"])) == 1
     assert s3.puts == []
     said = caplog.text + "".join(capsys.readouterr())
     assert type(failure).__name__ in said

@@ -126,6 +126,7 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from typing import IO, Any, Protocol, cast
 
+from botocore.exceptions import ClientError  # pyright: ignore[reportMissingTypeStubs]
 from krepis.trading_calendar import is_trading_day, next_trading_day
 
 logger = logging.getLogger(__name__)
@@ -1276,6 +1277,23 @@ def load_and_backfill(s3: Any, bucket: str, *, now: datetime) -> list[dict[str, 
     return docs
 
 
+def store_code(error: Exception) -> str:
+    """The store's own error code, empty for any other failure."""
+    if not isinstance(error, ClientError):
+        return ""
+    return cast(Mapping[str, Mapping[str, str]], error.response).get("Error", {}).get("Code", "")
+
+
+def exit_code(run: Callable[[], int]) -> int:
+    """``run``'s exit code, or 1 when it fails. The run log is public, and this is the one way out for a failure:
+    its type and the store's code, or this module's own words, never the text of another library."""
+    try:
+        return run()
+    except Exception as e:
+        logger.error("failed: %s %s", type(e).__name__, e if isinstance(e, PerfInputError) else store_code(e))
+        return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bucket", required=True)
@@ -1327,4 +1345,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(exit_code(main))
