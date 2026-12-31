@@ -167,4 +167,9 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
         logger.info("Snapshot present for %s: silent success.", trading_day)
         return {"action": "noop", "reason": "snapshot_present", "trading_day": trading_day}
     _page_absent_snapshot(trading_day, key)
-    return {"action": "paged", "reason": "snapshot_absent", "trading_day": trading_day, "key": key}
+    return {
+        "action": "paged",
+        "reason": "snapshot_absent",
+        "trading_day": trading_day,
+        "key": key,
+    }
