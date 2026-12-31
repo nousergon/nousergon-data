@@ -107,7 +107,7 @@ class TestHandler:
 
         assert result == {
             "action": "noop",
-            "reason": "snapshot_present",
+            "reason": "artifacts_present",
             "trading_day": "2026-08-07",
         }
         cli.head_object.assert_called_once_with(

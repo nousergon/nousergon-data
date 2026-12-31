@@ -165,7 +165,7 @@ def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
     s3client = boto3.client("s3", region_name=REGION)
     if _snapshot_exists(s3client, BUCKET, key):
         logger.info("Snapshot present for %s: silent success.", trading_day)
-        return {"action": "noop", "reason": "snapshot_present", "trading_day": trading_day}
+        return {"action": "noop", "reason": "artifacts_present", "trading_day": trading_day}
     _page_absent_snapshot(trading_day, key)
     return {
         "action": "paged",
