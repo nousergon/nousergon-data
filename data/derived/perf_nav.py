@@ -22,7 +22,7 @@ import logging
 import math
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import cast
 
 from krepis.trading_calendar import last_closed_trading_day
@@ -30,14 +30,6 @@ from krepis.trading_calendar import last_closed_trading_day
 from data.derived import perf_tracker as pt
 
 logger = logging.getLogger(__name__)
-
-PREFIX = f"{pt.OUTPUT_PREFIX}nav/"
-SCHEMA_VERSION = "perf_nav.v1"
-BASIS = "v2_ledger"
-
-
-def key(day: date) -> str:
-    return f"{PREFIX}{day.isoformat()}.json"
 
 
 def _code(error: Exception) -> str:
@@ -87,7 +79,7 @@ def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = Fal
     named = {(row.get("date") or "").strip()[:10] for row in csv.DictReader(io.StringIO(text))}
     if not named:
         raise pt.PerfInputError(f"{pt.NAV_KEY} has no row")
-    outcome = "in the file" if day.isoformat() in named else "kept before" if _exists(s3, bucket, key(day)) else ""
+    outcome = "in the file" if day.isoformat() in named else "kept before" if _exists(s3, bucket, pt.kept_nav_key(day)) else ""
     if not outcome:
         where = {"tenant": pt.V2_LEDGER_TENANT, "day": day.isoformat()}
         recon = _record(s3, pt.V2_LEDGER_BUCKET, pt.V2_RECONCILIATION_KEY.format(**where), "the reconciliation")
@@ -98,8 +90,8 @@ def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = Fal
         elif dry_run:
             outcome = "would keep"
         else:
-            outcome = _keep(s3, bucket, key(day), pt.encode({
-                "schema_version": SCHEMA_VERSION, "day": day.isoformat(), "nav": nav, "nav_basis": BASIS,
+            outcome = _keep(s3, bucket, pt.kept_nav_key(day), pt.encode({
+                "schema_version": pt.KEPT_NAV_SCHEMA_VERSION, "day": day.isoformat(), "nav": nav, "nav_basis": pt.NAV_BASIS_LEDGER,
                 "cash_cents": held.broker_cash_cents, "shares": dict(held.broker_positions),
                 "generated_utc": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }))
