@@ -106,17 +106,6 @@ def test_an_unknown_part_keeps_nothing(where, body, caplog):
     assert not any(private in caplog.text for private in ("AAA", "BBB", "1000"))
 
 
-def test_a_session_without_a_value_fails_the_run_while_it_can_still_be_kept(monkeypatch):
-    s3 = store()
-    s3.objects[close_key("BBB")] = closes(200, FIRST)
-    monkeypatch.setattr(pn, "last_closed_trading_day", lambda _now: SECOND)
-    monkeypatch.setattr("boto3.client", lambda _name: s3)
-    assert pn.main(["--bucket", "b"]) == 1
-    s3.objects[close_key("BBB")] = closes(200, FIRST, SECOND)
-    assert pn.main(["--bucket", "b"]) == 0
-    assert s3.puts == [pt.kept_nav_key(SECOND)]
-
-
 def test_an_older_session_is_never_valued_from_restated_closes():
     s3 = store()
     assert pn.keep_newest(s3, "b", now=datetime(2027, 1, 7, 2, tzinfo=UTC)) == "kept"
@@ -141,12 +130,11 @@ def test_a_run_beside_this_one_keeps_its_value(monkeypatch):
     assert s3.objects[pt.kept_nav_key(SECOND)] == b"{}"
 
 
-@pytest.mark.parametrize("nav", ["2000", ""])
-def test_a_day_that_the_file_names_is_left_to_the_file(nav):
+@pytest.mark.parametrize(("nav", "outcome"), [("2000", "in the file"), ("", "kept"), ("-1", "kept"), ("nan", "kept")])
+def test_the_file_counts_only_where_it_has_a_usable_value(nav, outcome):
     s3 = store()
     s3.objects[pt.NAV_KEY] += f"{SECOND},{nav},settled_close\n".encode()
-    assert pn.keep_newest(s3, "b", now=NOW) == "in the file"
-    assert s3.puts == []
+    assert pn.keep_newest(s3, "b", now=NOW) == outcome
 
 
 @pytest.mark.parametrize("failure", [
@@ -247,3 +235,20 @@ def test_a_record_corrected_later_does_not_prove_a_kept_value_free_of_transfers(
             {"schema_version": pt.V2_JOURNAL_SCHEMA, "trading_day": str(day), "entries": []}
         )
     assert day_return(document(s3))["status"] == status
+
+
+@pytest.mark.parametrize("lost", [ledger_key(THIRD), close_key("AAA")])
+def test_an_older_session_is_never_published_as_the_newest(lost, monkeypatch):
+    s3 = store()
+    s3.objects[close_key("SPY")] = s3.objects[close_key("QQQ")] = closes(100, FIRST, SECOND, THIRD)
+    s3.objects[pt.NAV_KEY] += f"{THIRD},,settled_close\n".encode()
+    for module in (pn, pt):
+        monkeypatch.setattr(module, "last_closed_trading_day", lambda _now: THIRD)
+    monkeypatch.setattr("boto3.client", lambda _name: s3)
+    was, s3.objects[lost] = s3.objects[lost], b"{}"
+    evening = [lambda: pn.main(["--bucket", "b"]), lambda: pt.main(["--bucket", "b"])]
+    assert [pt.exit_code(step) for step in evening] == [0, 1]
+    assert pt.LATEST_KEY not in s3.objects
+    s3.objects[lost] = was
+    assert [pt.exit_code(step) for step in evening] == [0, 0]
+    assert json.loads(s3.objects[pt.LATEST_KEY])["as_of"] == str(THIRD)

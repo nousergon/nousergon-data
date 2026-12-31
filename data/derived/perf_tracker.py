@@ -127,7 +127,7 @@ from itertools import pairwise
 from typing import IO, Any, Protocol, cast
 
 from botocore.exceptions import ClientError  # pyright: ignore[reportMissingTypeStubs]
-from krepis.trading_calendar import is_trading_day, next_trading_day
+from krepis.trading_calendar import is_trading_day, last_closed_trading_day, next_trading_day
 
 logger = logging.getLogger(__name__)
 
@@ -1327,7 +1327,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 publish(s3, args.bucket, doc, include_latest=False)
         logger.info("backfill: %s", "dry run, nothing written" if args.dry_run else f"wrote {len(docs)} dated keys")
         return 0
-    doc = load_and_build(s3, args.bucket, now=datetime.now(UTC), as_of=args.as_of)
+    now = datetime.now(UTC)
+    doc = load_and_build(s3, args.bucket, now=now, as_of=args.as_of)
+    newest = last_closed_trading_day(now).isoformat()
+    if args.as_of is None and doc["as_of"] != newest:
+        # Whatever the cause, an older session is never published as today's. Only now can perf_nav still keep the value.
+        raise PerfInputError(f"the newest session {newest} has no usable value; run the workflow again this evening")
     if args.out:
         with open(args.out, "wb") as fh:
             fh.write(encode(doc))
