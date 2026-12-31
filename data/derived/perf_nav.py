@@ -25,6 +25,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import cast
 
+import boto3  # pyright: ignore[reportMissingTypeStubs]
+from botocore.exceptions import ClientError  # pyright: ignore[reportMissingTypeStubs]
 from krepis.trading_calendar import last_closed_trading_day
 
 from data.derived import perf_tracker as pt
@@ -33,25 +35,26 @@ logger = logging.getLogger(__name__)
 
 
 def _code(error: Exception) -> str:
-    response = cast(Mapping[str, Mapping[str, str]], getattr(error, "response", {}))
-    return response.get("Error", {}).get("Code", "")
+    """The store's own error code, empty for any other failure."""
+    if not isinstance(error, ClientError):
+        return ""
+    return cast(Mapping[str, Mapping[str, str]], error.response).get("Error", {}).get("Code", "")
 
 
-def _read(s3: pt.Store, bucket: str, where: str, what: str) -> bytes | None:
-    """An object's body, or ``None`` when it isn't there. Any other failure ends the run, without the store's own
-    text, which can name an account. ``what`` stands for the key, which can name a holding."""
+def _read(s3: pt.Store, bucket: str, where: str) -> bytes | None:
+    """An object's body, or ``None`` when it isn't there. Any other failure ends the run."""
     try:
         return s3.get_object(Bucket=bucket, Key=where)["Body"].read()
-    except Exception as e:
+    except ClientError as e:
         if _code(e) == "NoSuchKey":
             return None
-        raise pt.PerfInputError(f"cannot read {what}: {type(e).__name__} {_code(e)}") from None
+        raise
 
 
 def _record(s3: pt.Store, bucket: str, where: str, what: str) -> Mapping[str, object]:
     """A JSON object, empty when it is absent or isn't one."""
     try:
-        doc = cast(object, json.loads(_read(s3, bucket, where, what) or b"{}"))
+        doc = cast(object, json.loads(_read(s3, bucket, where) or b"{}"))
     except (json.JSONDecodeError, UnicodeDecodeError):
         doc = None
     if not doc or not isinstance(doc, dict):
@@ -78,14 +81,14 @@ def value(s3: pt.Store, bucket: str, recon: Mapping[str, object], held: pt.Ledge
 def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = False) -> str:
     """Keep the newest closed session's value. Returns what was done, which the log names too."""
     day = last_closed_trading_day(now)
-    text = (_read(s3, bucket, pt.NAV_KEY, "the end-of-day file") or b"").decode()
+    text = (_read(s3, bucket, pt.NAV_KEY) or b"").decode()
     named = {(row.get("date") or "").strip()[:10] for row in csv.DictReader(io.StringIO(text))}
     if not named:
         raise pt.PerfInputError(f"{pt.NAV_KEY} has no row")
     outcome = ""
     if day.isoformat() in named:
         outcome = "in the file"
-    elif _read(s3, bucket, pt.kept_nav_key(day), "the kept day") is not None:
+    elif _read(s3, bucket, pt.kept_nav_key(day)) is not None:
         outcome = "kept before"
     if not outcome:
         where = {"tenant": pt.V2_LEDGER_TENANT, "day": day.isoformat()}
@@ -109,10 +112,10 @@ def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = Fal
 def _keep(s3: pt.Store, bucket: str, where: str, body: bytes) -> str:
     try:
         pt.put(s3, bucket, where, body, IfNoneMatch="*")
-    except Exception as e:
+    except ClientError as e:
         if _code(e) == "PreconditionFailed":  # a run beside this one was first, and its value stands
             return "kept before"
-        raise pt.PerfInputError(f"cannot keep {where}: {type(e).__name__} {_code(e)}") from None
+        raise
     return "kept"
 
 
@@ -123,10 +126,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
-    import boto3  # pyright: ignore[reportMissingTypeStubs]
-
-    s3 = cast(pt.Store, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
-    _ = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
+    try:
+        s3 = cast(pt.Store, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
+        _ = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
+    except Exception as e:
+        # The run log is public. No other failure leaves this program, so none can show an account or a holding.
+        logger.error("perf_nav failed: %s %s", type(e).__name__, _code(e))
+        return 1
     return 0
 
 
