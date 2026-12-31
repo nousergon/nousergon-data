@@ -5,6 +5,7 @@ import json
 from datetime import UTC, date, datetime
 
 import pytest
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 from data.derived import perf_nav as pn
 from data.derived import perf_tracker as pt
@@ -14,10 +15,11 @@ FIRST, SECOND, THIRD = (date(2027, 1, d) for d in (4, 5, 6))
 NOW = datetime(2027, 1, 6, 2, tzinfo=UTC)
 
 
-class S3Error(Exception):
-    def __init__(self, code):
-        super().__init__("the role behind this may not read BBB")
-        self.response = {"Error": {"Code": code}}
+PRIVATE = "the role behind this may not read BBB"
+
+
+def refusal(code):
+    return ClientError({"Error": {"Code": code, "Message": PRIVATE}}, "GetObject")
 
 
 class FakeS3:
@@ -28,14 +30,14 @@ class FakeS3:
 
     def get_object(self, *, Bucket, Key):  # noqa: N803 (boto3's names)
         if Key in self.denied or Key not in self.objects:
-            raise S3Error(self.denied.get(Key, "NoSuchKey"))
+            raise self.denied.get(Key, refusal("NoSuchKey"))
         return {"Body": io.BytesIO(self.objects[Key])}
 
     def put_object(self, *, Bucket, Key, Body, ContentType, IfNoneMatch=None):  # noqa: N803
         if "put" in self.denied:
-            raise S3Error(self.denied["put"])
+            raise self.denied["put"]
         if IfNoneMatch == "*" and Key in self.objects:
-            raise S3Error("PreconditionFailed")
+            raise refusal("PreconditionFailed")
         self.puts.append(Key)
         self.objects[Key] = Body
 
@@ -128,18 +130,20 @@ def test_a_day_that_the_file_names_is_left_to_the_file(nav):
     assert s3.puts == []
 
 
-@pytest.mark.parametrize("denied", [
-    {"put": "AccessDenied"}, {"put": "ConditionalRequestConflict"}, {pn.key(SECOND): "AccessDenied"},
-    {pt.NAV_KEY: "AccessDenied"}, {ledger_key(SECOND): "AccessDenied"}, {close_key("BBB"): "SlowDown"},
+@pytest.mark.parametrize("failure", [
+    refusal("AccessDenied"), refusal("ConditionalRequestConflict"), ReadTimeoutError(endpoint_url=PRIVATE),
 ])
-def test_a_store_that_refuses_fails_the_run(denied):
+@pytest.mark.parametrize("where", ["put", pt.NAV_KEY, pn.key(SECOND), ledger_key(SECOND), close_key("BBB")])
+def test_a_store_that_fails_ends_the_run_and_its_text_stays_out_of_the_log(where, failure, monkeypatch, caplog, capsys):
     s3 = store()
-    s3.denied = denied
-    with pytest.raises(pt.PerfInputError) as failure:
-        pn.keep_newest(s3, "b", now=NOW)
-    assert "the role" not in str(failure.value) and "BBB" not in str(failure.value)
-    assert failure.value.__suppress_context__  # the run log shows no text of the store's own
+    s3.denied = {where: failure}
+    monkeypatch.setattr(pn, "last_closed_trading_day", lambda _now: SECOND)
+    monkeypatch.setattr(pn.boto3, "client", lambda _name: s3)
+    assert pn.main(["--bucket", "b"]) == 1
     assert s3.puts == []
+    said = caplog.text + "".join(capsys.readouterr())
+    assert type(failure).__name__ in said
+    assert PRIVATE not in said and "BBB" not in said
 
 
 def test_a_dry_run_keeps_nothing():
