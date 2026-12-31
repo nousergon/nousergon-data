@@ -419,6 +419,10 @@ excluded_paths:
       published data key no collector unit owns), under its own OIDC role, with
       its own ARTIFACT_REGISTRY row (ops_perf_latest) and observability row
       (nousergon-data-perf-tracker).
+  - glob: "data/derived/perf_nav.py"
+    reason: >-
+      The performance tracker's keep step, in the same workflow and role. It
+      writes only ops/perf/nav/*, which nothing but the tracker reads.
 
 # Descriptors whose `code_path` names no in-repo Python file, so the REVERSE
 # direction (descriptor -> write site) cannot be checked by an AST scan. Named

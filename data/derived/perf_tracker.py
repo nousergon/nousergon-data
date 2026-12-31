@@ -115,12 +115,12 @@ import math
 import statistics
 import sys
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
-from typing import Any
+from typing import IO, Any, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -1098,6 +1098,13 @@ def build(
 # ── I/O ──────────────────────────────────────────────────────────────────────
 
 
+class Store(Protocol):
+    """What ``perf_nav`` and :func:`put` need of boto3's S3 client."""
+
+    get_object: Callable[..., Mapping[str, IO[bytes]]]
+    put_object: Callable[..., object]
+
+
 def _get(s3: Any, bucket: str, key: str) -> bytes:
     return s3.get_object(Bucket=bucket, Key=key)["Body"].read()
 
@@ -1182,6 +1189,11 @@ def encode(doc: Mapping[str, Any]) -> bytes:
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode()
 
 
+def put(s3: Store, bucket: str, key: str, body: bytes, **condition: str) -> None:
+    """The one write to the store, for this module and ``perf_nav``."""
+    s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json", **condition)
+
+
 def publish(
     s3: Any, bucket: str, doc: Mapping[str, Any], *, include_latest: bool = True
 ) -> list[str]:
@@ -1191,7 +1203,7 @@ def publish(
     body = encode(doc)
     keys = [DATED_KEY.format(as_of=doc["as_of"])] + ([LATEST_KEY] if include_latest else [])
     for key in keys:
-        s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")
+        put(s3, bucket, key, body)
     return keys
 
 
