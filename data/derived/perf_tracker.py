@@ -1243,7 +1243,7 @@ def publish(
 ) -> list[str]:
     """Dated copy first, then ``latest.json``. Returns the keys written.
 
-    ``include_latest=False`` writes the dated copy only (the backfill)."""
+    ``include_latest=False`` writes the dated copy only (the backfill, and a day asked for with ``--as-of``)."""
     body = encode(doc)
     keys = [DATED_KEY.format(as_of=doc["as_of"])] + ([LATEST_KEY] if include_latest else [])
     for key in keys:
@@ -1344,7 +1344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         logger.info("dry run: nothing written")
         return 0
-    for key in publish(s3, args.bucket, doc):
+    for key in publish(s3, args.bucket, doc, include_latest=args.as_of is None):
         logger.info("wrote %s", key)
     return 0
 

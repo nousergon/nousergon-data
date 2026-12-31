@@ -248,6 +248,7 @@ def test_an_older_session_is_never_published_as_the_newest(lost, monkeypatch):
     was, s3.objects[lost] = s3.objects[lost], b"{}"
     evening = [lambda: pn.main(["--bucket", "b"]), lambda: pt.main(["--bucket", "b"])]
     assert [pt.exit_code(step) for step in evening] == [0, 1]
+    assert pt.main(["--bucket", "b", "--as-of", str(THIRD)]) == 0
     assert pt.LATEST_KEY not in s3.objects
     s3.objects[lost] = was
     assert [pt.exit_code(step) for step in evening] == [0, 0]
