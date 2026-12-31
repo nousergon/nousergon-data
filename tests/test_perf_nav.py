@@ -16,6 +16,7 @@ NOW = datetime(2027, 1, 6, 2, tzinfo=UTC)
 
 class S3Error(Exception):
     def __init__(self, code):
+        super().__init__("the role behind this may not read BBB")
         self.response = {"Error": {"Code": code}}
 
 
@@ -113,7 +114,8 @@ def test_a_later_run_never_changes_a_kept_value():
 def test_a_run_beside_this_one_keeps_its_value(monkeypatch):
     s3 = store()
     s3.objects[pn.key(SECOND)] = b"{}"
-    monkeypatch.setattr(pn, "_exists", lambda *_: False)
+    read = pn._read
+    monkeypatch.setattr(pn, "_read", lambda *a: None if a[2] == pn.key(SECOND) else read(*a))
     assert pn.keep_newest(s3, "b", now=NOW) == "kept before"
     assert s3.objects[pn.key(SECOND)] == b"{}"
 
@@ -128,13 +130,16 @@ def test_a_day_that_the_file_names_is_left_to_the_file(nav):
 
 @pytest.mark.parametrize("denied", [
     {"put": "AccessDenied"}, {"put": "ConditionalRequestConflict"}, {pn.key(SECOND): "AccessDenied"},
-    {pt.NAV_KEY: "AccessDenied"},
+    {pt.NAV_KEY: "AccessDenied"}, {ledger_key(SECOND): "AccessDenied"}, {close_key("BBB"): "SlowDown"},
 ])
 def test_a_store_that_refuses_fails_the_run(denied):
     s3 = store()
     s3.denied = denied
-    with pytest.raises((pt.PerfInputError, S3Error)):
+    with pytest.raises(pt.PerfInputError) as failure:
         pn.keep_newest(s3, "b", now=NOW)
+    assert "the role" not in str(failure.value) and "BBB" not in str(failure.value)
+    assert failure.value.__suppress_context__  # the run log shows no text of the store's own
+    assert s3.puts == []
 
 
 def test_a_dry_run_keeps_nothing():

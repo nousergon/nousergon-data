@@ -45,24 +45,27 @@ def _code(error: Exception) -> str:
     return response.get("Error", {}).get("Code", "")
 
 
-def _exists(s3: pt.Store, bucket: str, where: str) -> bool:
+def _read(s3: pt.Store, bucket: str, where: str, what: str) -> bytes | None:
+    """An object's body, or ``None`` when it isn't there. Any other failure ends the run, without the store's own
+    text, which can name an account. ``what`` stands for the key, which can name a holding."""
     try:
-        s3.get_object(Bucket=bucket, Key=where)
+        return s3.get_object(Bucket=bucket, Key=where)["Body"].read()
     except Exception as e:
         if _code(e) == "NoSuchKey":
-            return False
-        raise
-    return True
+            return None
+        raise pt.PerfInputError(f"cannot read {what}: {type(e).__name__} {_code(e)}") from None
 
 
 def _record(s3: pt.Store, bucket: str, where: str, what: str) -> Mapping[str, object]:
-    """A JSON object, empty when it is absent or unusable. ``what`` stands for the key, which may name a holding."""
+    """A JSON object, empty when it is absent or isn't one."""
     try:
-        doc = cast(object, json.loads(s3.get_object(Bucket=bucket, Key=where)["Body"].read()))
-    except Exception as e:  # noqa: BLE001 - every failure means "no value today"
-        logger.warning("%s is unavailable: %s %s", what, type(e).__name__, _code(e))
+        doc = cast(object, json.loads(_read(s3, bucket, where, what) or b"{}"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        doc = None
+    if not doc or not isinstance(doc, dict):
+        logger.warning("%s is absent or unusable", what)
         return {}
-    return cast(Mapping[str, object], doc) if isinstance(doc, dict) else {}
+    return cast(Mapping[str, object], doc)
 
 
 def value(s3: pt.Store, bucket: str, recon: Mapping[str, object], held: pt.LedgerDay) -> float | None:
@@ -83,11 +86,15 @@ def value(s3: pt.Store, bucket: str, recon: Mapping[str, object], held: pt.Ledge
 def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = False) -> str:
     """Keep the newest closed session's value. Returns what was done, which the log names too."""
     day = last_closed_trading_day(now)
-    text = s3.get_object(Bucket=bucket, Key=pt.NAV_KEY)["Body"].read().decode()
+    text = (_read(s3, bucket, pt.NAV_KEY, "the end-of-day file") or b"").decode()
     named = {(row.get("date") or "").strip()[:10] for row in csv.DictReader(io.StringIO(text))}
     if not named:
         raise pt.PerfInputError(f"{pt.NAV_KEY} has no row")
-    outcome = "in the file" if day.isoformat() in named else "kept before" if _exists(s3, bucket, key(day)) else ""
+    outcome = ""
+    if day.isoformat() in named:
+        outcome = "in the file"
+    elif _read(s3, bucket, key(day), "the kept day") is not None:
+        outcome = "kept before"
     if not outcome:
         where = {"tenant": pt.V2_LEDGER_TENANT, "day": day.isoformat()}
         recon = _record(s3, pt.V2_LEDGER_BUCKET, pt.V2_RECONCILIATION_KEY.format(**where), "the reconciliation")
