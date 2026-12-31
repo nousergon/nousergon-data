@@ -15,14 +15,12 @@ a holding's symbol.
 from __future__ import annotations
 
 import argparse
-import csv
-import io
 import json
 import logging
 import math
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import cast
 
 import boto3  # pyright: ignore[reportMissingTypeStubs]
@@ -33,28 +31,13 @@ from data.derived import perf_tracker as pt
 
 logger = logging.getLogger(__name__)
 
-PREFIX = f"{pt.OUTPUT_PREFIX}nav/"
-SCHEMA_VERSION = "perf_nav.v1"
-BASIS = "v2_ledger"
-
-
-def key(day: date) -> str:
-    return f"{PREFIX}{day.isoformat()}.json"
-
-
-def _code(error: Exception) -> str:
-    """The store's own error code, empty for any other failure."""
-    if not isinstance(error, ClientError):
-        return ""
-    return cast(Mapping[str, Mapping[str, str]], error.response).get("Error", {}).get("Code", "")
-
 
 def _read(s3: pt.Store, bucket: str, where: str) -> bytes | None:
     """An object's body, or ``None`` when it isn't there. Any other failure ends the run."""
     try:
         return s3.get_object(Bucket=bucket, Key=where)["Body"].read()
     except ClientError as e:
-        if _code(e) == "NoSuchKey":
+        if pt.store_code(e) == "NoSuchKey":
             return None
         raise
 
@@ -90,13 +73,10 @@ def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = Fal
     """Keep the newest closed session's value. Returns what was done, which the log names too."""
     day = last_closed_trading_day(now)
     text = (_read(s3, bucket, pt.NAV_KEY) or b"").decode()
-    named = {(row.get("date") or "").strip()[:10] for row in csv.DictReader(io.StringIO(text))}
-    if not named:
-        raise pt.PerfInputError(f"{pt.NAV_KEY} has no row")
     outcome = ""
-    if day.isoformat() in named:
+    if any(row.day == day for row in pt.parse_nav_csv(text)):
         outcome = "in the file"
-    elif _read(s3, bucket, key(day)) is not None:
+    elif _read(s3, bucket, pt.kept_nav_key(day)) is not None:
         outcome = "kept before"
     if not outcome:
         where = {"tenant": pt.V2_LEDGER_TENANT, "day": day.isoformat()}
@@ -108,8 +88,8 @@ def keep_newest(s3: pt.Store, bucket: str, *, now: datetime, dry_run: bool = Fal
         elif dry_run:
             outcome = "would keep"
         else:
-            outcome = _keep(s3, bucket, key(day), pt.encode({
-                "schema_version": SCHEMA_VERSION, "day": day.isoformat(), "nav": nav, "nav_basis": BASIS,
+            outcome = _keep(s3, bucket, pt.kept_nav_key(day), pt.encode({
+                "schema_version": pt.KEPT_NAV_SCHEMA_VERSION, "day": day.isoformat(), "nav": nav, "nav_basis": pt.NAV_BASIS_LEDGER,
                 "cash_cents": held.broker_cash_cents, "shares": dict(held.broker_positions),
                 "generated_utc": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }))
@@ -121,7 +101,7 @@ def _keep(s3: pt.Store, bucket: str, where: str, body: bytes) -> str:
     try:
         pt.put(s3, bucket, where, body, IfNoneMatch="*")
     except ClientError as e:
-        if _code(e) == "PreconditionFailed":  # a run beside this one was first, and its value stands
+        if pt.store_code(e) == "PreconditionFailed":  # a run beside this one was first, and its value stands
             return "kept before"
         raise
     return "kept"
@@ -134,15 +114,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
-    try:
-        s3 = cast(pt.Store, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
-        _ = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
-    except Exception as e:
-        # The run log is public. No other failure leaves this program, so none can show an account or a holding.
-        logger.error("perf_nav failed: %s %s", type(e).__name__, _code(e))
-        return 1
+    s3 = cast(pt.Store, boto3.client("s3"))  # pyright: ignore[reportUnknownMemberType]
+    _ = keep_newest(s3, cast(str, args.bucket), now=datetime.now(UTC), dry_run=cast(bool, args.dry_run))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(pt.exit_code(main))

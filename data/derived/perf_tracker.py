@@ -27,6 +27,10 @@ Inputs and their basis (named, never silently swapped; Rule 5)
   estimated and names the first and last such row
   (``nav_basis_not_settled_close:<first>..<last>``). The number is still
   published; it is never re-based onto a series the export did not publish.
+  A day the export lacks comes from ``ops/perf/nav/{day}.json``, where
+  ``perf_nav`` kept the value it worked out from the v2 ledger. Its basis,
+  ``v2_ledger``, is ground truth too: the broker's cash and shares at that
+  session's own closes.
 * **External flows**: transfer entries in the ledger journal copies under
   ``trades/ledger/journal/``. The ledger has no transfer builder yet
   (alpha-engine-config-I12557 deliverable 2), so :data:`FLOWS_JOURNALED_FROM`
@@ -120,7 +124,10 @@ import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
-from typing import IO, Any, Protocol
+from typing import IO, Any, Protocol, cast
+
+from botocore.exceptions import ClientError  # pyright: ignore[reportMissingTypeStubs]
+from krepis.trading_calendar import is_trading_day, last_closed_trading_day, next_trading_day
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +140,8 @@ CLOSE_HISTORY_KEY = "market_data/close_history/{symbol}.json"
 PERSONAL_KEY = "metron/perf/personal_returns.json"
 PERSONAL_SCHEMA_VERSION = "metron_personal_returns.v1"
 OUTPUT_PREFIX = "ops/perf/"
+KEPT_NAV_PREFIX = f"{OUTPUT_PREFIX}nav/"
+KEPT_NAV_SCHEMA_VERSION = "perf_nav.v1"
 LATEST_KEY = f"{OUTPUT_PREFIX}latest.json"
 DATED_KEY = f"{OUTPUT_PREFIX}dated/{{as_of}}.json"
 
@@ -192,6 +201,8 @@ REASON_NAV_ROW_CLOSED_DAY = "nav_row_on_market_closed_day"
 #: The ground-truth NAV basis: IB shares and cash marked at Polygon settled
 #: closes (ruling 2026-10-22; crucible-executor ``NAV_BASIS_SETTLED_CLOSE``).
 NAV_BASIS_SETTLED_CLOSE = "settled_close"
+#: The basis of a kept day (``perf_nav``).
+NAV_BASIS_LEDGER = "v2_ledger"
 #: A NAV row inside a window (its base included: it is the first factor's
 #: denominator) on any other basis. Dated by the first and last such row.
 REASON_NAV_BASIS = "nav_basis_not_settled_close"
@@ -796,21 +807,13 @@ def build(
     days = [r.day for r in rows]
     index = {r.day: i for i, r in enumerate(rows)}
     flow_by_day = {f.day: f.amount for f in flows}
-    # The SPY close history doubles as the trading calendar (stdlib only; the
-    # workflow installs boto3 alone). Outside its span nothing is inferred.
-    calendar = sorted(spy_history)
-    cal_lo, cal_hi = (calendar[0], calendar[-1]) if calendar else (None, None)
-    cal_set = set(calendar)
 
     def calendar_gaps(prev_day: date, cur_day: date) -> list[str]:
-        if cal_lo is None:
-            return []
-        out = [
-            f"{REASON_NAV_ROW_MISSING}:{d.isoformat()}"
-            for d in calendar
-            if prev_day < d < cur_day
-        ]
-        if cal_lo <= cur_day <= cal_hi and cur_day not in cal_set:
+        out: list[str] = []
+        day = prev_day
+        while (day := next_trading_day(day)) < cur_day:
+            out.append(f"{REASON_NAV_ROW_MISSING}:{day.isoformat()}")
+        if not is_trading_day(cur_day):
             out.append(f"{REASON_NAV_ROW_CLOSED_DAY}:{cur_day.isoformat()}")
         return out
 
@@ -851,7 +854,7 @@ def build(
             proven_flow_free(i) for i in range(lo + 1, hi + 1)
         ):
             p_reasons.append(REASON_FLOWS)
-        off_basis = [r.day for r in rows[lo:hi + 1] if r.nav_basis != NAV_BASIS_SETTLED_CLOSE]
+        off_basis = [r.day for r in rows[lo:hi + 1] if r.nav_basis not in (NAV_BASIS_SETTLED_CLOSE, NAV_BASIS_LEDGER)]
         if off_basis:
             p_reasons.append(_dated(REASON_NAV_BASIS, off_basis))
         for i in range(lo + 1, hi + 1):
@@ -1098,11 +1101,16 @@ def build(
 # ── I/O ──────────────────────────────────────────────────────────────────────
 
 
+class Pages(Protocol):
+    paginate: Callable[..., Iterable[Mapping[str, Sequence[Mapping[str, str]]]]]
+
+
 class Store(Protocol):
-    """What ``perf_nav`` and :func:`put` need of boto3's S3 client."""
+    """What ``perf_nav``, :func:`put` and the kept days need of boto3's S3 client."""
 
     get_object: Callable[..., Mapping[str, IO[bytes]]]
     put_object: Callable[..., object]
+    get_paginator: Callable[[str], Pages]
 
 
 def _get(s3: Any, bucket: str, key: str) -> bytes:
@@ -1154,6 +1162,42 @@ def _optional_inputs(s3: Any, bucket: str) -> tuple[dict[str, dict[date, float] 
     return extra, personal
 
 
+def kept_nav_key(day: date) -> str:
+    return f"{KEPT_NAV_PREFIX}{day.isoformat()}.json"
+
+
+def _kept_row(s3: Store, bucket: str, key: str) -> NavRow:
+    """A kept day, exactly as it was kept. A damaged one fails the run and is never repaired."""
+    try:
+        doc = cast(object, json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read()))
+        day = date.fromisoformat(key.removeprefix(KEPT_NAV_PREFIX).removesuffix(".json"))
+    except Exception as e:
+        raise PerfInputError(f"cannot read {key}: {type(e).__name__}") from None
+    kept: Mapping[str, object] = cast(Mapping[str, object], doc) if isinstance(doc, dict) else {}
+    nav, cash, shares = kept.get("nav"), kept.get("cash_cents"), _share_counts(kept.get("shares"))
+    if (
+        kept.get("schema_version") != KEPT_NAV_SCHEMA_VERSION or kept.get("day") != day.isoformat()
+        or kept.get("nav_basis") != NAV_BASIS_LEDGER or not isinstance(nav, float) or not 0 < nav < math.inf
+        or type(cash) is not int or shares is None
+    ):
+        raise PerfInputError(f"{key} is not a kept day")
+    return NavRow(
+        day=day, nav=nav, nav_basis=NAV_BASIS_LEDGER, spy_close=None, spy_dividend=0.0, spy_return_pct=None,
+        cash_cents=cash, shares=shares,
+    )
+
+
+def _nav_rows(s3: Store, bucket: str) -> list[NavRow]:
+    """The export's rows, and a kept row for each day the export lacks."""
+    text = s3.get_object(Bucket=bucket, Key=NAV_KEY)["Body"].read().decode()
+    rows = {row.day: row for row in parse_nav_csv(text)}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=KEPT_NAV_PREFIX):
+        for item in page.get("Contents", ()):
+            row = _kept_row(s3, bucket, item["Key"])
+            _ = rows.setdefault(row.day, row)
+    return [rows[day] for day in sorted(rows)]
+
+
 def _v2_ledger_days(s3: Any, nav_rows: Sequence[NavRow]) -> dict[date, LedgerDay]:
     """The v2 reconciliation day for each NAV row since the ledger opened.
 
@@ -1174,7 +1218,7 @@ def _v2_ledger_days(s3: Any, nav_rows: Sequence[NavRow]) -> dict[date, LedgerDay
 
 
 def load_and_build(s3: Any, bucket: str, *, now: datetime, as_of: date | None = None) -> dict[str, Any]:
-    nav_rows = parse_nav_csv(_get(s3, bucket, NAV_KEY).decode())
+    nav_rows = _nav_rows(s3, bucket)
     flows, summary = flows_from_journal(_journal_entries(s3, bucket))
     spy = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="SPY"))))
     qqq = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="QQQ"))))
@@ -1199,7 +1243,7 @@ def publish(
 ) -> list[str]:
     """Dated copy first, then ``latest.json``. Returns the keys written.
 
-    ``include_latest=False`` writes the dated copy only (the backfill)."""
+    ``include_latest=False`` writes the dated copy only (the backfill, and a day asked for with ``--as-of``)."""
     body = encode(doc)
     keys = [DATED_KEY.format(as_of=doc["as_of"])] + ([LATEST_KEY] if include_latest else [])
     for key in keys:
@@ -1215,7 +1259,7 @@ def load_and_backfill(s3: Any, bucket: str, *, now: datetime) -> list[dict[str, 
     read as restated, so a backfilled document is the current view of that
     day, not a replay of what was published then; it says so in
     ``backfill``."""
-    nav_rows = parse_nav_csv(_get(s3, bucket, NAV_KEY).decode())
+    nav_rows = _nav_rows(s3, bucket)
     flows, summary = flows_from_journal(_journal_entries(s3, bucket))
     spy = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="SPY"))))
     qqq = parse_close_history(json.loads(_get(s3, bucket, CLOSE_HISTORY_KEY.format(symbol="QQQ"))))
@@ -1231,6 +1275,23 @@ def load_and_backfill(s3: Any, bucket: str, *, now: datetime) -> list[dict[str, 
         doc["backfill"] = {"recomputed_from_inputs_as_of": latest}
         docs.append(doc)
     return docs
+
+
+def store_code(error: Exception) -> str:
+    """The store's own error code, empty for any other failure."""
+    if not isinstance(error, ClientError):
+        return ""
+    return cast(Mapping[str, Mapping[str, str]], error.response).get("Error", {}).get("Code", "")
+
+
+def exit_code(run: Callable[[], int]) -> int:
+    """``run``'s exit code, or 1 when it fails. The run log is public, and this is the one way out for a failure:
+    its type and the store's code, or this module's own words, never the text of another library."""
+    try:
+        return run()
+    except Exception as e:
+        logger.error("failed: %s %s", type(e).__name__, e if isinstance(e, PerfInputError) else store_code(e))
+        return 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1266,7 +1327,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 publish(s3, args.bucket, doc, include_latest=False)
         logger.info("backfill: %s", "dry run, nothing written" if args.dry_run else f"wrote {len(docs)} dated keys")
         return 0
-    doc = load_and_build(s3, args.bucket, now=datetime.now(UTC), as_of=args.as_of)
+    now = datetime.now(UTC)
+    doc = load_and_build(s3, args.bucket, now=now, as_of=args.as_of)
+    newest = last_closed_trading_day(now).isoformat()
+    if args.as_of is None and doc["as_of"] != newest:
+        # Whatever the cause, an older session is never published as today's. Only now can perf_nav still keep the value.
+        raise PerfInputError(f"the newest session {newest} has no usable value; run the workflow again this evening")
     if args.out:
         with open(args.out, "wb") as fh:
             fh.write(encode(doc))
@@ -1278,10 +1344,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         logger.info("dry run: nothing written")
         return 0
-    for key in publish(s3, args.bucket, doc):
+    for key in publish(s3, args.bucket, doc, include_latest=args.as_of is None):
         logger.info("wrote %s", key)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(exit_code(main))

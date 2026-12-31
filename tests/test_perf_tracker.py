@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 
 import pytest
+from krepis.trading_calendar import is_trading_day
 
 from data.derived import perf_tracker as pt
 
@@ -21,7 +22,7 @@ NOW = datetime(2026, 10, 29, 6, 0, tzinfo=UTC)
 def weekdays(start: date, n: int) -> list[date]:
     out, d = [], start
     while len(out) < n:
-        if d.weekday() < 5:
+        if is_trading_day(d):
             out.append(d)
         d += timedelta(days=1)
     return out
@@ -510,8 +511,8 @@ def test_workflow_passes_the_store_uri_host_segment_as_the_bucket():
     import yaml
 
     wf = yaml.safe_load((pathlib.Path(__file__).resolve().parent.parent / ".github/workflows/perf-tracker.yml").read_text())
-    steps = [s for job in wf["jobs"].values() for s in job.get("steps", []) if "data.derived.perf_tracker" in s.get("run", "")]
-    assert len(steps) == 2
+    steps = [s for job in wf["jobs"].values() for s in job.get("steps", []) if "data.derived.perf_" in s.get("run", "")]
+    assert len(steps) == 3
     for step in steps:
         out = subprocess.run(
             ["bash", "-c", 'python() { printf "%s\\n" "$@"; }\n' + step["run"]],

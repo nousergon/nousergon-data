@@ -9,7 +9,9 @@ name: Performance tracker (daily)
 # WHY A GITHUB ACTIONS CRON. The job reads a handful of S3 objects (the
 # eod_pnl export, the ledger journal copies, the SPY/QQQ/ONEQ/IWM
 # close_history files, and Metron's metron/perf/personal_returns.json) and
-# writes two. The last three are optional: unreadable, their cells say so.
+# writes two, after perf_nav.py kept the value of each day the export lacks,
+# worked out from the v2 ledger (ops/perf/nav/{day}.json). The last three are
+# optional: unreadable, their cells say so.
 # No ArcticDB, no box, no vendor call: the same shape as
 # inst-ownership-weekly.yml, so the same answer, a GitHub-hosted runner under
 # a dedicated least-privilege OIDC role.
@@ -85,7 +87,16 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: python -m pip install --quiet "$(grep -i '^boto3' requirements.txt)"
+        run: >-
+          python -m pip install --quiet "$(grep -i '^boto3' requirements.txt)"
+          "krepis==$(sed -n 's/^krepis\[openai\]==\([0-9.]*\).*/\1/p' requirements.txt)"
+
+      - name: Keep the account's value of each day the export lacks
+        run: |
+          b="${STORE_URI#s3://}"
+          python -m data.derived.perf_nav --bucket "${b%%/*}"
+        env:
+          STORE_URI: ${{ vars.DATA_STORE_URI }}
 
       - name: Backfill dated documents (dispatch input)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.backfill }}
