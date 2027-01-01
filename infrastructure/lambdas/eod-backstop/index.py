@@ -11,9 +11,7 @@ event it receives:
     Needs only the close. Still started by the daemon's shutdown hook at
     ~16:00 ET; the 22:30 UTC scheduled firing below (the original backstop)
     covers the daemon never firing it. Its dispatch predicate is now the
-    SNAPSHOT (``trades/snapshots/{day}.json``), because the eod_pnl row is no
-    longer this machine's output — keying it on the row would re-dispatch it
-    every day before the reconcile half had run.
+    snapshot (trades/snapshots/{day}.json).
   * ``ne-postclose-reconcile-pipeline`` (``step_function_eod_reconcile.json``)
     — everything that depends on the standalone EOD collection
     (``ne-data-collection-eod``, 18:15 ET). Started HERE, event-driven: the
@@ -28,14 +26,11 @@ event it receives:
   * the RECONCILE BACKSTOP — ``alpha-engine-eod-reconcile-backstop-daily``
     (02:15 UTC TUE-SAT = 22:15 EDT / 21:15 EST, after the collection's cron plus
     the declared caps of every workload it runs) sends ``{"mode":
-    "reconcile-backstop"}``. If the day's eod_pnl row is still missing, no
+    "reconcile-backstop"}``. If the day's completion marker is still missing, no
     reconcile and no EOD collection is RUNNING, and this backstop has not
     already fired for the day, it starts the reconcile pipeline. That covers
     the collection's trigger never firing (the reconcile's own heal loop then
-    starts the collection) and this Lambda's event path failing. A second miss
-    is a page, not another boot: ``alpha-engine-eod-snapshot-existence-check``
-    (23:30 ET) pages on the missing eod_pnl row independently, and every raise
-    here trips the Lambda-error alarm.
+    starts the collection) and this Lambda's event path failing.
 
 The original post-close backstop's history follows, unchanged in substance.
 
@@ -45,19 +40,15 @@ The EOD Step Function (``ne-postclose-trading-pipeline``) is normally started by
 the trading daemon's shutdown hook (``daemon.py`` finally block). That is the
 SOLE trigger — a deliberate "no-backstop design". If the daemon dies before
 its shutdown hook, the SSM ``RunDaemon`` step never reaches the finally block,
-or the daemon never starts, the EOD SF never fires: no PostMarketData, no
-CaptureSnapshot, and — the load-bearing failure — NO ``eod_pnl`` ROW for the
-day. The next day's EOD reconcile then has no adjacent prior-day NAV baseline
-and the headline daily return/alpha span multiple sessions (the 2026-06-24
-gap → RGEN +14.92% class of bug; config#1229).
+or the daemon never starts, the post-close pipeline never captures the snapshot.
 
 This Lambda is the missing backstop. Triggered by EventBridge ~22:30 UTC on
 weekdays (well after the daemon's nominal ~20:15 UTC EOD), it starts the EOD
 SF IFF:
 
   1. it is a NYSE trading day (an expected-EOD day at all), AND
-  2. no EOD execution has STARTED today — so we never double-run after a
-     daemon-triggered EOD that already completed (or is mid-flight).
+  2. the snapshot is missing, no execution is running and this backstop
+     has not already started one today.
 
 WIDENED 2026-08-09 (alpha-engine-config-I6690): the original design also
 required the trading box to still be RUNNING before dispatching, on the
@@ -65,7 +56,7 @@ theory that a stopped box meant "EOD already ran" or "box never booted, so
 nothing to reconcile". That second premise was wrong: on 2026-08-05/06 the
 PREOPEN pipeline itself failed pre-boot (config-I6615), the trading box never
 started AT ALL, the daemon never ran, and this backstop's box-running gate
-made it a silent no-op too — no EOD, no ``eod_pnl`` row, and (with
+made it a silent no-op too — no EOD, no snapshot, and (with
 ``alpha-engine-pipeline-watchdog-daily`` paused under I6617) no alert of any
 kind. A box-never-started day is exactly the case this backstop most needs to
 cover, so the box-running condition is dropped entirely: the EOD SF's own
@@ -76,17 +67,10 @@ own, whether the box was up, down, or never started. ``_trading_box_running``
 is retained purely to TAG the dispatch (``triggered_by``) for observability,
 never to gate it.
 
-If the box is already stopped, EOD either ran (success or failure — both end
-in stopping the box, and a completed EOD leaves its eod_pnl row, caught by
-the ``_eod_did_its_job`` guard) or the box never
-booted (caught by the widened dispatch above). The late-discovery case (box
-long gone, gap found days later) is NOT this Lambda's job — that is the IBKR
-Flex Query ``eod_pnl`` backfill (config#1229).
-
 The EOD SF's own DynamoDB mutex (``AcquireMutex``) is the concurrency
 backstop: if a daemon-triggered EOD is mid-flight when this fires, our
 StartExecution would only hit ``MutexConflict`` and fail cleanly — but the
-``_eod_did_its_job`` guard means we don't even attempt it.
+``_eod_running`` guard means we don't even attempt it.
 
 CaptureSnapshot on a freshly-booted box (config-I6690 evidence, verified
 against crucible-executor + step_function_eod.json, not assumed): IB Gateway
@@ -110,11 +94,7 @@ tolerance. No explicit ``wait-for-ibgateway`` state exists inside
 ``CaptureSnapshot``'s own SSM command, so this is evidence of comfortable
 timing margin, not a guarantee — if a cold-boot CaptureSnapshot failure is
 ever observed in practice, the fix is to add an explicit gateway-readiness
-poll to ``CaptureSnapshot``'s SSM command, not to skip the snapshot (the
-I2700 skip shape assumes a snapshot ALREADY exists from an earlier attempt
-in the same execution — that is never true on a box that never booted, so
-skipping here would just hand ``EODReconcile`` no snapshot to read and it
-would hard-fail with no fallback, by design).
+poll to the capture command.
 
 Fail-loud (``feedback_no_silent_fails``): any AWS call failure raises so the
 EventBridge retry + Lambda-error CloudWatch alarm page the operator. We must
@@ -149,7 +129,7 @@ EOD_SF_ARN = os.environ.get(
     "EOD_SF_ARN",
     f"arn:aws:states:{REGION}:{ACCOUNT_ID}:stateMachine:ne-postclose-trading-pipeline",
 )
-# The trading box (CaptureSnapshot / EODReconcile / StopTradingInstance target)
+# The trading box (CaptureSnapshot / StopTradingInstance target)
 # and the dashboard box. ec2_instance_id (dashboard box) no longer targets an
 # SSM InstanceIds param directly since DailySubstrateHealthCheck was spun out
 # to a standalone dashboard-box systemd timer (alpha-engine-config-I2722,
@@ -174,7 +154,7 @@ COLLECTION_SF_ARN = os.environ.get(
 HEAL_COLLECTION_PREFIX = "v1-eod-heal-"
 #: Collection terminal status -> the reconcile's ``triggered_by``. ABORTED is
 #: deliberately absent: an operator stopped the collection on purpose, and the
-#: reconcile backstop still covers the day if that left the row missing.
+#: reconcile backstop still covers the day if that left the marker missing.
 COLLECTION_TRIGGERED_BY = {
     "SUCCEEDED": "collection-succeeded",
     "FAILED": "collection-failed",
@@ -205,57 +185,13 @@ _STARTED_STATUSES = ("RUNNING", "SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED")
 
 
 def _eod_did_its_job(trading_day: str, s3_client: Optional[object] = None) -> bool:
-    """True iff ``trading_day``'s EOD produced its load-bearing ARTIFACT.
-
-    alpha-engine-config-I7582. This replaced ``_eod_ran_today`` as the dispatch
-    predicate. That one asked "did an execution START today", which covers *the
-    EOD never fired* and not *the EOD fired and did not do its job* — and this
-    module's whole reason for existing, in its own words above, is "the
-    load-bearing failure — NO ``eod_pnl`` ROW for the day".
-
-    Measured 2026-08-17: the EOD SF started at 20:00 UTC and ended at 21:55 UTC
-    in ``DegradedRun`` (``reason: eod_reconcile_skipped_data_gap``) with no
-    ArcticDB append, no ``EODReconcile`` and no ``eod_pnl`` row. This Lambda's
-    22:30 UTC firing was a no-op, CORRECTLY per its own predicate, on exactly
-    the day it exists for.
-
-    Keyed on the ARTIFACT, not on the terminal's colour, and deliberately so: a
-    ``DegradedRun`` whose degradation is unrelated to the row
-    (``mutex_acquire_degraded``, ``weekly_exercise_launch_failed``) has already
-    produced it, and re-dispatching would cost a second live-IB snapshot
-    capture — the exact thing ``skip_capture_snapshot`` exists to avoid.
-
-    The check itself is ``eod_artifact_verification``, the same module
-    sf-telegram-notifier uses to decide whether a terminal message may read
-    clean. Two consumers, one definition of "did the EOD do its job": a
-    backstop that stands down on a day the notifier would call incomplete is
-    the gap this closes, reopened.
-
-    ``verify_eod_artifacts`` fails TOWARD absent on any non-404 S3 fault, which
-    is the correct direction here too — an unverifiable day dispatches a
-    backstop run rather than silently skipping one.
-
-    Since the 2026-09-30 split this is the RECONCILE backstop's predicate
-    (``_handle_reconcile_backstop``): the row is written by
-    ``ne-postclose-reconcile-pipeline``'s EODReconcile, and re-running that
-    machine never re-touches live IB. The post-close pipeline's own backstop
-    keys on the snapshot instead (``_snapshot_present``).
-    """
+    """Both normal and degraded runs write the marker checked by the notifier."""
     if s3_client is None:  # pragma: no cover — production path
         s3_client = boto3.client("s3", region_name=REGION)
     status = verify_eod_artifacts(s3_client, trading_day)
     if status is None:
-        logger.warning(
-            "EOD artifact verification returned no status for %s — treating as "
-            "NOT done so the backstop dispatches rather than silently skipping.",
-            trading_day,
-        )
-        return False
-    logger.info(
-        "EOD artifacts for %s: completion_marker=%s pnl_row=%s",
-        trading_day, status.completion_marker_present, status.pnl_row_present,
-    )
-    return status.pnl_row_present
+        raise RuntimeError("Could not verify the reconcile completion marker")
+    return status.all_present
 
 
 def _eod_running(sf_client: Optional[object] = None) -> bool:
@@ -282,7 +218,7 @@ def _backstop_already_fired_today(
     """True iff THIS Lambda already dispatched an EOD today.
 
     One retry per day. Without this the outcome predicate would re-dispatch on
-    every firing for as long as the row stayed missing, which on a genuinely
+    every firing for as long as the snapshot stayed missing, which on a genuinely
     broken day is an unbounded loop of trading-box boots. A second miss is a
     page, not another attempt.
     """
@@ -340,13 +276,6 @@ def _trading_box_running(ec2_client: Optional[object] = None) -> bool:
     return False
 
 
-# _eod_ran_today was REMOVED (alpha-engine-config-I7582). It answered "did an
-# EOD execution start since 00:00 UTC", which is not the question this Lambda
-# exists to ask, and on 2026-08-17 it correctly returned True for an execution
-# that produced no eod_pnl row — so the backstop stood down on exactly the day
-# it was written for. Replaced by _eod_did_its_job (the artifact) + _eod_running
-# (concurrency) + _backstop_already_fired_today (one retry per day). Deleted
-# rather than left dormant: champion-challenger-policy.md §6.
 def _start_eod(trading_day: str, triggered_by: str, sf_client: Optional[object] = None) -> str:
     """Start the EOD SF with the same input shape the daemon uses (config-I6690:
     identical regardless of whether the box was running — see the module
@@ -380,12 +309,6 @@ def _start_eod(trading_day: str, triggered_by: str, sf_client: Optional[object] 
 def _snapshot_present(trading_day: str, s3_client: Optional[object] = None) -> bool:
     """True iff the post-close pipeline's CaptureSnapshot wrote ``trading_day``'s
     snapshot (``trades/snapshots/{day}.json``).
-
-    The post-close dispatch predicate since the 2026-09-30 split. The eod_pnl
-    row it used to key on (alpha-engine-config-I7582) is the RECONCILE
-    pipeline's output now, written hours after this machine finishes; keying
-    the 22:30 UTC firing on it would re-dispatch the post-close pipeline — and
-    a second live-IB capture — on every normal day.
 
     A clean 404 is "absent". Any other S3 error RAISES (``feedback_no_silent_fails``):
     this predicate gates a live-IB capture, so "could not check" must page via
@@ -527,6 +450,10 @@ def _execution_name_for(trading_day: str, collection_execution_arn: str) -> str:
     return f"{EVENT_EXECUTION_PREFIX}{trading_day}-{digest}"
 
 
+def _execution_already_exists(exc: Exception) -> bool:
+    return (getattr(exc, "response", {}) or {}).get("Error", {}).get("Code") == "ExecutionAlreadyExists"
+
+
 def _handle_collection_terminal(event: dict) -> dict:
     """``ne-data-collection-eod`` reached a terminal state: start the reconcile."""
     detail = event.get("detail") or {}
@@ -575,8 +502,7 @@ def _handle_collection_terminal(event: dict) -> dict:
             collection_execution_arn=collection_arn or None,
         )
     except Exception as exc:  # noqa: BLE001 — classify, re-raise everything else
-        code = str((getattr(exc, "response", {}) or {}).get("Error", {}).get("Code", ""))
-        if code != "ExecutionAlreadyExists":
+        if not _execution_already_exists(exc):
             raise
         logger.info("Reconcile for collection %s already started — no-op.", name)
         return {"action": "noop", "reason": "already_started_for_this_collection", "trading_day": trading_day}
@@ -590,7 +516,7 @@ def _handle_collection_terminal(event: dict) -> dict:
 
 def _handle_reconcile_backstop(now_utc: datetime) -> dict:
     """Scheduled 02:15 UTC TUE-SAT: start the reconcile if nothing produced the
-    evening's eod_pnl row and nothing is still working on it."""
+    evening's completion marker and nothing is still working on it."""
     session_day = now_utc.astimezone(ET).date()
     if not is_trading_day(session_day):
         logger.info("Not a NYSE trading day (%s ET) — no reconcile expected; no-op.", session_day)
@@ -605,25 +531,31 @@ def _handle_reconcile_backstop(now_utc: datetime) -> dict:
         # against a collection that is still writing.
         return {"action": "noop", "reason": "collection_still_running", "trading_day": trading_day}
     if _eod_did_its_job(trading_day):
-        logger.info("eod_pnl row present for %s — no-op.", trading_day)
-        return {"action": "noop", "reason": "eod_row_present", "trading_day": trading_day}
+        logger.info("completion marker present for %s — no-op.", trading_day)
+        return dict(action="noop", reason="completion_marker_present", trading_day=trading_day)
     if _reconcile_backstop_already_fired(trading_day):
         logger.error(
             "EOD-RECONCILE-BACKSTOP EXHAUSTED: already started a reconcile for "
-            "trading_day=%s and the eod_pnl row is STILL missing. Not starting "
-            "again — operator action required (config#1229 NAV continuity).",
+            "trading_day=%s and the completion marker is STILL missing. Not starting "
+            "again — operator action required.",
             trading_day,
         )
         return {
             "action": "noop",
-            "reason": "backstop_already_fired_and_row_still_missing",
+            "reason": "backstop_already_fired_and_marker_still_missing",
             "trading_day": trading_day,
         }
-    execution_arn = _start_reconcile(
-        trading_day,
-        "reconcile-backstop",
-        f"{RECONCILE_BACKSTOP_PREFIX}{trading_day}-{int(time.time())}",
-    )
+    # Overlapping deliveries can both pass ListExecutions before either start is visible.
+    try:
+        execution_arn = _start_reconcile(
+            trading_day,
+            "reconcile-backstop",
+            f"{RECONCILE_BACKSTOP_PREFIX}{trading_day}-scheduled",
+        )
+    except Exception as exc:  # noqa: BLE001 — a concurrent start may already have finished
+        if not _execution_already_exists(exc):
+            raise
+        return dict(action="noop", reason="backstop_already_fired", trading_day=trading_day)
     return {"action": "started_reconcile", "trading_day": trading_day, "execution_arn": execution_arn}
 
 
@@ -656,10 +588,6 @@ def _handle_postclose_backstop(now_utc: datetime) -> dict:
 
     trading_day = last_closed_trading_day(now_utc).isoformat()
 
-    # alpha-engine-config-I7582: the dispatch predicate is the ARTIFACT, not the
-    # fact that something started. Since the 2026-09-30 split the post-close
-    # pipeline's artifact is the snapshot; the eod_pnl row is the reconcile
-    # pipeline's, and its own backstop (_handle_reconcile_backstop) keys on it.
     if _eod_running():
         return {"action": "noop", "reason": "eod_currently_running", "trading_day": trading_day}
 
