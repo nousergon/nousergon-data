@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import date, datetime, timezone
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,53 +19,19 @@ import pytest
 
 
 # ── _rag_scope ────────────────────────────────────────────────────────
-#
-# config-I5700: the corpus fetch set is the scanner DECISION SET, resolved
-# from universe_membership/{date}/membership.json — NOT signals.json::universe,
-# which is a 903-row sizing envelope. The old TestLoadSignalsTickers class
-# pinned the defective behaviour (including that `sorted(prefixes)[-1]`
-# list_objects_v2 scan, which silently returns the 1000th-oldest date once the
-# partition count crosses a page) and is replaced wholesale rather than
-# adapted.
-#
-# config-I6630: the cut is ``attractiveness_top_60``, not
-# ``scanner_candidates``. Both are 60 wide, but the latter is a tech_score
-# momentum GATE and the former is the attractiveness RANK the predictor's
-# scored cut is the head of. Scoping to the gate cut meant the corpus covered
-# 2 of the predictor's 20 names (measured live 2026-08-07).
 
 
 class TestLoadRagScope:
-    def _s3(self, *, cuts=None, holdings=("HELD",), membership=True,
-            predictor_cut="attractiveness_top_20", held_yf=None):
-        s3 = MagicMock()
-        payloads = {}
-        if membership:
-            payloads["universe_membership/latest.json"] = {
-                "run_date": "2026-07-29",
-                "predictor_universe_cut": predictor_cut,
-                "cuts": cuts if cuts is not None else {
-                    "attractiveness_top_60": {
-                        "basis": "attractiveness_rank", "size": 2,
-                        "tickers": ["msft", "AAPL"],
-                        "source": "scanner/universe/2026-07-29/universe.json::attractiveness_score",
-                    },
-                    # The predictor's scored cut — nested, as the funnel requires.
-                    "attractiveness_top_20": {
-                        "basis": "attractiveness_rank", "size": 1,
-                        "tickers": ["AAPL"],
-                    },
-                    # The momentum GATE cut is present and must NOT be picked up.
-                    "scanner_candidates": {
-                        "basis": "scanner_gate", "size": 3,
-                        "tickers": ["A", "B", "C"],
-                        "source": "candidates/2026-07-29/candidates.json::scanner_tickers",
-                    },
-                },
-            }
+    TODAY = date(2026, 12, 26)
+
+    def _s3(self, *, feeds=None, holdings=("HELD",), held_yf=None):
+        """Crucible's store and Metron's holdings; the listing honours Prefix and StartAfter as S3 does."""
+        feeds = {"2026-12-24": ["msft", "AAPL"]} if feeds is None else feeds
+        payloads = {f"crucible/universe/{d}/members.json": {"members": m} for d, m in feeds.items()}
+        payloads["crucible/universe/declared/2026-12-24/members.json"] = {"symbols": ["WHOLE", "BOARD"]}
         if holdings is not None:
             payloads["metron/holdings_universe.json"] = {
-                "as_of": "2026-07-29", "tickers": list(holdings),
+                "as_of": "2026-12-24", "tickers": list(holdings),
                 # Metron's yf-priced view of the same held set: foreign
                 # listings exchange-suffixed (SU.PA), US lines bare.
                 "holdings": [
@@ -72,118 +39,53 @@ class TestLoadRagScope:
                     for y in (held_yf if held_yf is not None else holdings)
                 ],
             }
+        s3 = MagicMock()
 
         def _get(Bucket, Key):
             if Key not in payloads:
                 raise RuntimeError(f"NoSuchKey {Key}")
             return {"Body": BytesIO(json.dumps(payloads[Key]).encode())}
 
+        def _list(Bucket, Prefix, StartAfter):
+            keys = sorted(k for k in payloads if k.startswith(Prefix) and k > StartAfter)
+            written = datetime(2026, 12, 26, 12, 4, tzinfo=timezone.utc)
+            return {"Contents": [{"Key": k, "LastModified": written} for k in keys]} if keys else {}
+
         s3.get_object.side_effect = _get
+        s3.list_objects_v2.side_effect = _list
         return s3
 
-    def test_resolves_feed_cut_union_holdings_uppercased_and_sorted(self):
-        from rag.pipelines._rag_scope import load_rag_scope_tickers
-
-        assert load_rag_scope_tickers(s3_client=self._s3()) == ["AAPL", "HELD", "MSFT"]
-
-    def test_reads_the_pointer_not_a_prefix_listing(self):
-        # The pagination bomb: list_objects_v2 caps CommonPrefixes at 1000, so
-        # a scan-and-sort silently goes STALE rather than failing. The resolver
-        # must never list.
-        from rag.pipelines._rag_scope import load_rag_scope_tickers
-
-        s3 = self._s3()
-        load_rag_scope_tickers(s3_client=s3)
-        s3.list_objects_v2.assert_not_called()
-        assert any(
-            c.kwargs.get("Key") == "universe_membership/latest.json"
-            for c in s3.get_object.call_args_list
-        )
-
-    def test_run_date_pins_the_dated_artifact(self):
-        from rag.pipelines._rag_scope import RagScopeUnavailable, load_rag_scope_tickers
-
-        s3 = self._s3(membership=False)
-        with pytest.raises(RagScopeUnavailable):
-            load_rag_scope_tickers(s3_client=s3, run_date="2026-07-29")
-        assert any(
-            c.kwargs.get("Key") == "universe_membership/2026-07-29/membership.json"
-            for c in s3.get_object.call_args_list
-        )
-
-    def test_takes_the_attractiveness_feed_cut_not_the_momentum_gate_cut(self):
-        # config-I6630. Both cuts are present and both are "the 60"; only the
-        # attractiveness rank cut is the decision set.
+    def _scope(self, s3):
         from rag.pipelines._rag_scope import load_rag_scope
 
-        scope = load_rag_scope(s3_client=self._s3())
-        assert scope["counts"]["attractiveness_top_60"] == 2
-        assert "scanner_candidates" not in scope["counts"]
-        assert not {"A", "B", "C"} & set(scope["tickers"])
+        return load_rag_scope(s3_client=s3, today=self.TODAY)
 
-    def test_scope_contains_the_cut_the_predictor_scores(self):
-        # The funnel invariant, consumer side. The corpus exists to give the
-        # SCORED names evidence; a scope that does not contain them is filling
-        # the wrong 60.
-        from rag.pipelines._rag_scope import load_rag_scope
+    def test_newest_feed_union_holdings(self):
+        scope = self._scope(self._s3(feeds={"2026-12-23": ["OLD"], "2026-12-24": ["msft", "AAPL"]}))
+        assert scope["tickers"] == ["AAPL", "HELD", "MSFT"]
+        assert scope["run_date"] == "2026-12-24"
+        assert scope["generated_at"] == "2026-12-26T12:04:00+00:00"
 
-        scope = load_rag_scope(s3_client=self._s3())
-        assert {"AAPL"} <= set(scope["tickers"])
+    def test_a_list_whose_writer_stopped_is_refused(self):
+        """2026-10-24 to 12-26: the loads ran on October's ranking and reported full coverage."""
+        from rag.pipelines._rag_scope import RagScopeUnavailable
 
-    def test_scope_not_covering_the_predictor_cut_raises(self):
-        # The exact live 2026-08-07 shape: scored cut and scope cut drawn from
-        # different rankings. Ingestion is off every decision pipeline's
-        # critical path, so raising costs a corpus fill, never a trading day.
-        from rag.pipelines._rag_scope import RagScopeUnavailable, load_rag_scope_tickers
+        assert self._scope(self._s3(feeds={"2026-12-16": ["AAPL"]}))["run_date"] == "2026-12-16"
+        with pytest.raises(RagScopeUnavailable, match="has stopped"):
+            self._scope(self._s3(feeds={"2026-12-15": ["AAPL"]}))
 
-        s3 = self._s3(cuts={
-            "attractiveness_top_60": {"tickers": ["ANF", "SN"]},
-            "attractiveness_top_20": {"tickers": ["ANF", "LULU", "ROKU"]},
-        })
-        with pytest.raises(RagScopeUnavailable, match="funnel invariant"):
-            load_rag_scope_tickers(s3_client=s3)
+    def test_an_empty_feed_raises_and_never_widens(self):
+        from rag.pipelines._rag_scope import RagScopeUnavailable
 
-    def test_an_arm_promotion_to_an_uncovered_cut_raises(self):
-        # A champion change that moves the decision set must move the corpus
-        # scope in the same change. This is the coupling that was missing.
-        from rag.pipelines._rag_scope import RagScopeUnavailable, load_rag_scope_tickers
-
-        s3 = self._s3(predictor_cut="thinktank_top_20", cuts={
-            "attractiveness_top_60": {"tickers": ["AAPL", "MSFT"]},
-            "thinktank_top_20": {"tickers": ["NVDA"]},
-        })
-        with pytest.raises(RagScopeUnavailable, match="funnel invariant"):
-            load_rag_scope_tickers(s3_client=s3)
-
-    def test_membership_without_a_named_predictor_cut_raises(self):
-        # A consumer guessing which cut is scored is how a cut change becomes
-        # invisible to half the fleet.
-        from rag.pipelines._rag_scope import RagScopeUnavailable, load_rag_scope_tickers
-
-        with pytest.raises(RagScopeUnavailable, match="predictor_universe_cut"):
-            load_rag_scope_tickers(s3_client=self._s3(predictor_cut=None))
-
-    def test_missing_membership_raises_never_widens(self):
-        from rag.pipelines._rag_scope import RagScopeUnavailable, load_rag_scope_tickers
-
-        with pytest.raises(RagScopeUnavailable, match="903-ticker"):
-            load_rag_scope_tickers(s3_client=self._s3(membership=False))
-
-    def test_empty_feed_cut_raises_and_names_the_available_cuts(self):
-        from rag.pipelines._rag_scope import RagScopeUnavailable, load_rag_scope_tickers
-
-        s3 = self._s3(cuts={"scanner_candidates": {"tickers": ["X"]}})
-        with pytest.raises(RagScopeUnavailable, match="scanner_candidates"):
-            load_rag_scope_tickers(s3_client=s3)
+        with pytest.raises(RagScopeUnavailable, match="names no members"):
+            self._scope(self._s3(feeds={"2026-12-23": ["AAPL"], "2026-12-24": []}))
 
     def test_missing_holdings_degrades_loudly_but_does_not_fail(self, caplog):
         # Held names losing fresh evidence narrows coverage; it cannot corrupt
         # it. Blocking the whole corpus fill on a cross-product artifact is the
         # worse failure — but the gap must be stated, not swallowed.
-        from rag.pipelines._rag_scope import load_rag_scope_tickers
-
         with caplog.at_level("WARNING"):
-            tickers = load_rag_scope_tickers(s3_client=self._s3(holdings=None))
+            tickers = self._scope(self._s3(holdings=None))["tickers"]
         assert tickers == ["AAPL", "MSFT"]
         assert any("HELD NAMES WILL NOT BE COVERED" in r.message for r in caplog.records)
 
@@ -192,11 +94,9 @@ class TestLoadRagScope:
         # Treasury CUSIP. Every ingestion source here is equity-only, so it is
         # a wasted request per source per run, forever — and a permanent
         # corpus gap no watermark can close. Dropped, but NAMED.
-        from rag.pipelines._rag_scope import load_rag_scope
-
         s3 = self._s3(holdings=("912828YK0", "HELD"))
         with caplog.at_level("WARNING"):
-            scope = load_rag_scope(s3_client=s3)
+            scope = self._scope(s3)
         assert "912828YK0" not in scope["tickers"]
         assert scope["counts"]["rejected_non_equity"] == 1
         assert any("912828YK0" in r.message for r in caplog.records)
@@ -207,14 +107,12 @@ class TestLoadRagScope:
         # US-only, so ``SU`` filled the corpus with SUNCOR's 40-Fs/8-Ks/Form 4s
         # as the position's evidence, and NOVN / RMS (Novartis, Hermès) went
         # to EDGAR as ``No CIK found``. Dropped from the HELD slice, and named.
-        from rag.pipelines._rag_scope import load_rag_scope
-
         s3 = self._s3(
             holdings=("HELD", "SU", "NOVN", "RMS"),
             held_yf=("HELD", "SU.PA", "NOVN.SW", "RMS.PA"),
         )
         with caplog.at_level("WARNING"):
-            scope = load_rag_scope(s3_client=s3)
+            scope = self._scope(s3)
         assert scope["tickers"] == ["AAPL", "HELD", "MSFT"]
         assert scope["counts"]["rejected_foreign_listing"] == 3
         assert any(
@@ -222,19 +120,14 @@ class TestLoadRagScope:
             for r in caplog.records
         )
 
-    def test_a_foreign_held_symbol_the_feed_cut_carries_is_kept(self):
-        # Only the held slice's bare symbol is wrong. When the scanner's own
-        # cut carries ``SU`` it is Suncor, a US listing, and stays in scope.
-        from rag.pipelines._rag_scope import load_rag_scope
-
+    def test_a_foreign_held_symbol_the_feed_carries_is_kept(self):
+        # Only the held slice's bare symbol is wrong. When the feed
+        # carries ``SU`` it is Suncor, a US listing, and stays in scope.
         s3 = self._s3(
-            cuts={
-                "attractiveness_top_60": {"tickers": ["AAPL", "SU"]},
-                "attractiveness_top_20": {"tickers": ["AAPL"]},
-            },
+            feeds={"2026-12-24": ["AAPL", "SU"]},
             holdings=("SU",), held_yf=("SU.PA",),
         )
-        assert load_rag_scope(s3_client=s3)["tickers"] == ["AAPL", "SU"]
+        assert self._scope(s3)["tickers"] == ["AAPL", "SU"]
 
     def test_a_symbol_held_on_both_a_us_and_a_foreign_line_is_kept(self):
         # A held US line of the same name keeps the symbol; share classes
@@ -254,20 +147,9 @@ class TestLoadRagScope:
     def test_share_class_tickers_survive_the_filter(self):
         # BRK.B / BF-B are real, resolvable tickers — the filter must not be
         # so strict that it silently drops legitimate holdings.
-        from rag.pipelines._rag_scope import load_rag_scope
-
-        scope = load_rag_scope(s3_client=self._s3(holdings=("BRK.B", "BF-B")))
+        scope = self._scope(self._s3(holdings=("BRK.B", "BF-B")))
         assert {"BRK.B", "BF-B"} <= set(scope["tickers"])
         assert scope["counts"]["rejected_non_equity"] == 0
-
-    def test_scope_is_far_narrower_than_the_sizing_envelope(self):
-        # The regression guard. 903 -> ~68 is the whole point; a resolver that
-        # silently returns board-scale output is the defect returning.
-        from rag.pipelines._rag_scope import load_rag_scope
-
-        board_scale = 903
-        scope = load_rag_scope(s3_client=self._s3())
-        assert scope["counts"]["total"] < board_scale / 5
 
 
 # ── run_news_pipeline CLI ──────────────────────────────────────────────

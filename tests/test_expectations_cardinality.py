@@ -417,6 +417,30 @@ def test_a_cvr_miss_is_a_named_class_rule_exclusion_not_an_undeclared_miss(
     assert "zero undeclared misses" in reading.detail
 
 
+def test_a_lagging_money_market_fund_no_longer_fails_the_eod_spine(
+    exclusions_path, suffix_map_path
+):
+    """2026-12-28: FDRXX's bar was two sessions old, D20 failed and the daily
+    panel was never published. The shipped class rule explains a money market
+    fund's miss; a five-letter symbol not ending in XX is still undeclared."""
+    shipped = expectations.load_class_rules(expectations._DEFAULT_EXCLUSIONS_PATH)
+    ok = _check(
+        exclusions_path=exclusions_path,
+        suffix_map_path=suffix_map_path,
+        denominator_symbols=["AAPL", "D05", "912810UJ5", "1299", "FDRXX"],
+        class_rules=shipped,
+    )
+    assert ok.verdict == "ok", ok.detail
+    assert "FDRXX (money_market_fund)" in ok.detail
+    bad = _check(
+        exclusions_path=exclusions_path,
+        suffix_map_path=suffix_map_path,
+        denominator_symbols=["AAPL", "D05", "912810UJ5", "1299", "FDRXY"],
+        class_rules=shipped,
+    )
+    assert bad.verdict != "ok"
+
+
 def test_a_new_bond_is_covered_by_the_cusip_rule_only_when_its_check_digit_verifies(
     exclusions_path, suffix_map_path, class_rules_path
 ):

@@ -164,3 +164,78 @@ def test_the_ungated_debt_register_does_not_grow_silently() -> None:
         "these are now gated and must be removed from _TRACKED_UNGATED: "
         f"{sorted(_TRACKED_UNGATED - still_ungated)}"
     )
+
+
+# What a deploy preflight gets without naming it: boto3 arrives with
+# nousergon-lib or krepis, both of which depend on it.
+_TRANSITIVE = {"boto3": {"nousergon-lib", "krepis"}}
+
+
+def _module_scope_imports(index: Path) -> set[str]:
+    import ast
+
+    names: set[str] = set()
+    for node in ast.parse(index.read_text()).body:
+        if isinstance(node, ast.Import):
+            names |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def _requirement_dists(req: Path) -> list[str]:
+    dists: list[str] = []
+    for line in req.read_text().splitlines():
+        match = re.match(r"\s*([A-Za-z0-9_.-]+)", line.split("#", 1)[0])
+        if match:
+            dists.append(match.group(1).lower())
+    return dists
+
+
+def _installed_by_preflight(body: str, call_args: str, dist: str) -> bool:
+    if re.search(r"(^|\s)-r(\s|$)", call_args) or dist in call_args.lower():
+        return True
+    variables = re.findall(
+        r"(\w+)=\$\(requirement_pin\s+[^)]*\b" + re.escape(dist) + r"\)", body)
+    return any(f"${{{v}}}" in call_args or f"${v}" in call_args for v in variables)
+
+
+def test_the_preflight_installs_what_the_handler_imports_at_module_scope() -> None:
+    """ci.yml installs `-r <lambda>/requirements.txt`; deploy.sh passes a
+    minimal list. A package the handler imports at module scope, that its tests
+    do not stub, and that deploy.sh does not pass, is green before merge and
+    fails every post-merge deploy at the preflight (canary-replay-dispatcher,
+    krepis, caught in review of nousergon-data#2668)."""
+    offenders: list[str] = []
+    for path in _deploy_scripts():
+        lam = path.parent
+        if lam.name in _DECLARED_CARVE_OUTS or not (lam / "test_handler.py").exists():
+            continue
+        req = lam / "requirements.txt"
+        if not req.exists():
+            continue
+        body = _code_only(path.read_text())
+        calls = " ".join(re.findall(r"^\s*run_handler_tests\s+(.*)$", body, re.M))
+        if not calls:
+            continue
+        imports = _module_scope_imports(lam / "index.py")
+        tests = "".join(p.read_text() for p in lam.glob("test_*.py"))
+        dists = _requirement_dists(req)
+        for dist in dists:
+            module = dist.replace("-", "_")
+            if module not in imports:
+                continue
+            if re.search(r"sys\.modules(\[|\.setdefault\()\s*[\"']" + module + r"[\"']", tests):
+                continue
+            if _installed_by_preflight(body, calls, dist):
+                continue
+            if any(_installed_by_preflight(body, calls, via)
+                   for via in _TRANSITIVE.get(dist, set()) if via in dists):
+                continue
+            offenders.append(f"{lam.name}: imports {module} at module scope")
+    assert not offenders, (
+        "deploy.sh preflights that would fail with ModuleNotFoundError after "
+        "merge (pass the pin: X=$(requirement_pin \"${SCRIPT_DIR}/requirements.txt\" "
+        "<dist>); run_handler_tests \"${SCRIPT_DIR}\" \"${X}\"):\n  "
+        + "\n  ".join(offenders)
+    )

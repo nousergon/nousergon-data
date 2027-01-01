@@ -9,8 +9,8 @@ small, high-value universe:
 and writes to a SEPARATE eval-artifact prefix (``data/news_aggregates_daily/``)
 with a ``latest.json`` sidecar, so the morning brief gets a stable pointer to the
 freshest pull without knowing the trading day. The Saturday
-``data/news_aggregates/`` artifact (full signals universe, 168h, RAG-ingested)
-is untouched — this is an additive daily companion.
+``data/news_aggregates/`` artifact stopped with the weekly document load
+(2026-12-26).
 
 The held-ticker source is Metron's nightly ``metron/holdings_universe.json``
 (config#1506) — the successor to the retired ``robodashboard/holdings_universe.json``
@@ -119,37 +119,29 @@ def _load_holdings_universe(bucket: str, s3_client: Any) -> list[str]:
         return []
 
 
-def assemble_universe(bucket: str, s3_client: Any) -> list[str]:
-    """Union Metron held tickers ∪ the AE decision set.
+def assemble_universe(bucket: str, s3_client: Any) -> tuple[list[str], str | None]:
+    """``(tickers, scope_error)``: Metron's held tickers and Crucible's list, as one list.
 
-    config-I5700: the AE slice now resolves through ``_rag_scope`` (the
-    scanner's ``cuts.attractiveness_top_60``) rather than ``signals.json``'s
-    ``universe`` array — a 903-row SIZING envelope that was never a scope.
-    The daily and weekly paths therefore resolve ONE identical set, which is
-    what ``rag-corpus-policy.md`` §2.3's one-fetch-one-corpus corollary needs
-    before the daily fetch can serve the corpus.
-
-    Each slice stays fail-soft HERE specifically: this is the morning digest,
-    and a degraded universe is better than no brief. The weekly corpus path
-    calls the same resolver WITHOUT this catch, so an unresolvable scope fails
-    the ingestion loudly instead of quietly filling for the wrong names.
+    Each part is fail-soft here, because a digest for fewer names beats no digest.
+    An unresolved scope is returned as ``scope_error``: the run still publishes what it
+    has, and ``collect`` then fails it, so the gap turns red instead of staying a log line.
     """
     from rag.pipelines._rag_scope import load_rag_scope_tickers
 
     holdings = _load_holdings_universe(bucket, s3_client)
+    scope: list[str] = []
+    scope_error = None
     try:
-        ae = load_rag_scope_tickers(bucket=bucket, s3_client=s3_client)
+        scope = load_rag_scope_tickers(bucket=bucket, s3_client=s3_client)
     except Exception as e:
-        logger.warning("[daily_news] AE decision set unavailable (%s)", e)
-        ae = []
-    universe = sorted(set(holdings) | set(ae))
+        logger.warning("[daily_news] company list unavailable (%s)", e)
+        scope_error = f"{type(e).__name__}: {e}"
+    universe = sorted(set(holdings) | set(scope))
     logger.info(
-        "[daily_news] universe = %d holdings ∪ %d AE-decision-set = %d unique",
-        len(holdings),
-        len(ae),
-        len(universe),
+        "[daily_news] universe = %d holdings ∪ %d on Crucible's list = %d unique",
+        len(holdings), len(scope), len(universe),
     )
-    return universe
+    return universe, scope_error
 
 
 def _build_aggregator() -> AsyncNewsAggregator:
@@ -205,6 +197,7 @@ def collect(
     dry_run: bool = False,
     require_digest: bool = False,
     s3_client: Any = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny] -- as _body returns it
     """Pull daily news for the held + tracked universe and write the daily
     aggregates parquet (``data/news_aggregates_daily/``).
@@ -257,7 +250,7 @@ def collect(
         else None
     )
 
-    universe = assemble_universe(bucket, s3_client)
+    universe, scope_error = assemble_universe(bucket, s3_client)
     if not universe:
         logger.warning("[daily_news] empty universe — skipping news pull")
         # Both slices log and return empty when they can't be read, so this is a fault, on any day.
@@ -371,69 +364,6 @@ def collect(
             type(e).__name__, e,
         )
 
-    # ── RAG corpus ingest — ONE FETCH, TWO WRITE TARGETS ─────────────────────
-    #
-    # config-I5702 / rag-corpus-policy.md §2.3. These are the SAME articles the
-    # weekly RAGIngestion step used to re-fetch: this job already pulls them
-    # every weekday for the same decision set, and used to write them only to
-    # the analytics prefix above. The weekly sweep then paid Polygon a second
-    # time for an overlapping window.
-    #
-    # That split was by WRITE TARGET, not by fetch — "waste dressed as
-    # separation of concerns" (§2.3). Splitting the writes is right; splitting
-    # the fetch was not. Ingesting here is what makes the corpus WARM, which is
-    # what lets Saturday read instead of fetch.
-    #
-    # FAIL-SOFT, same acceptable category as the two writes above: (a) failure
-    # mode swallowed — the corpus ingest fails (pgvector down, Voyage
-    # throttled); (b) the primary deliverable, the daily aggregate, already
-    # landed and the morning brief is unaffected; (c) recording surface — a
-    # WARN here, ``rag_status`` on the returned dict, and — load-bearing — the
-    # watermarks are NOT advanced, so the gap stays outstanding and the next
-    # run (daily or weekly) picks it up rather than it becoming a silent hole.
-    rag_status = "ok"
-    rag_stats: dict[str, int] = {}
-    if dry_run:
-        rag_status = "skipped_dry_run"
-        logger.info("[daily_news] dry-run — skipping RAG corpus ingest")
-    else:
-        try:
-            from rag.pipelines._watermarks import WatermarkStore
-            from rag.pipelines.ingest_news import ingest_articles
-            from rag.pipelines.run_news_pipeline import (
-                NEWS_DOC_TYPE,
-                NEWS_SOURCE,
-                _load_ticker_sector_map,
-            )
-
-            rag_stats = ingest_articles(
-                articles=articles,
-                filed_date=agg_date,
-                ticker_to_sector=_load_ticker_sector_map(universe),
-            )
-            logger.info("[daily_news] RAG corpus ingest: %s", rag_stats)
-
-            if rag_stats.get("n_failures"):
-                rag_status = "partial"
-                logger.warning(
-                    "[daily_news] %d RAG ingest failure(s) — watermarks NOT "
-                    "advanced; the gap stays outstanding for the next run",
-                    rag_stats["n_failures"],
-                )
-            else:
-                wm = WatermarkStore(NEWS_SOURCE, bucket=bucket, s3_client=s3_client)
-                for t in universe:
-                    wm.advance(t, NEWS_DOC_TYPE)
-                wm.flush()
-        except Exception as e:  # noqa: BLE001 — fail-soft secondary (see above)
-            rag_status = "error"
-            logger.warning(
-                "[daily_news] RAG corpus ingest FAILED (%s: %s) — daily "
-                "aggregate already landed; watermarks NOT advanced so the "
-                "weekly path still sees the gap",
-                type(e).__name__, e,
-            )
-
     # ── Podcast-ready combined digest (portfolio + macro + tech) ─────────────
     # Combines the per-ticker article records ALREADY in memory (portfolio
     # section) with curated macro/tech RSS headlines (topic_news) into a single
@@ -487,8 +417,9 @@ def collect(
             prefix=DIGEST_PREFIX,
         )
         logger.info(
-            "[daily_news] wrote digest to s3://%s/%s (portfolio=%d macro=%d tech=%d)",
-            bucket, digest_key,
+            "[daily_news] event=digest_write outcome=ok key=s3://%s/%s run_id=%s "
+            "portfolio=%d macro=%d tech=%d",
+            bucket, digest_key, run_id,
             len(_sections.get("portfolio", [])),
             len(_sections.get("macro", [])),
             len(_sections.get("tech", [])),
@@ -496,9 +427,9 @@ def collect(
     except Exception as e:  # noqa: BLE001 — fail-soft secondary artifact (see above)
         digest_status = "error"
         logger.warning(
-            "[daily_news] digest build/write FAILED (%s: %s) — "
+            "[daily_news] event=digest_write outcome=error run_id=%s (%s: %s) — "
             "aggregate + article artifacts already landed, continuing",
-            type(e).__name__, e,
+            run_id, type(e).__name__, e,
         )
 
     # By default the digest is secondary/fail-soft → overall status stays
@@ -518,9 +449,13 @@ def collect(
             "soft-failed/empty digest",
             digest_status, digest_total,
         )
+    if require_digest and scope_error:
+        status = "error"
+        logger.error("[daily_news] published for the held names only: %s", scope_error)
 
     return {
         "status": status,
+        "scope_error": scope_error,
         "tickers": len(universe),
         "articles": len(articles),
         "rows": int(len(df)),
@@ -532,15 +467,6 @@ def collect(
         "digest_key": digest_key,
         "digest_total": digest_total,
         "topic_status": topic_status,
-        # config-I5702: corpus-ingest outcome. `rag_status != "ok"` means the
-        # corpus did NOT warm this run, so Saturday's freshness assertion will
-        # see the gap — which is the intended, visible degradation rather than
-        # a silent one.
-        "rag_status": rag_status,
-        "rag_documents_ingested": int(rag_stats.get("n_documents_ingested", 0)),
-        "rag_documents_skipped_exists": int(
-            rag_stats.get("n_documents_skipped_exists", 0)
-        ),
     }
 
 
@@ -654,6 +580,7 @@ def main() -> int:
             hours=args.hours,
             dry_run=args.dry_run,
             require_digest=args.require_digest,
+            run_id=run_ctx.run_id,
         )
         _record_run(run_ctx, args.bucket, result)
         # A collector returning a non-ok status has FAILED — the manifest says

@@ -64,6 +64,7 @@ sys.path.insert(0, str(_REPO_ROOT))
 
 from infrastructure.sf_definitions import (  # noqa: E402
     CODIFIED_FUNCTION_TIMEOUTS_SEC,
+    all_lambda_invoke_states,
     DEFINITION_FILES as _DEFS,
     LAMBDA_SERVICE_MAX_SEC as _LAMBDA_SERVICE_MAX_SEC,
     lambda_invoke_states as _shared_lambda_invoke_states,
@@ -445,12 +446,13 @@ def test_every_codified_definition_is_walked() -> None:
     being added to the fleet and silently escaping this file.
 
     alpha-engine-config-I11269: five since the post-close split added
-    step_function_eod_reconcile.json.
+    step_function_eod_reconcile.json; four again since the groom-dispatch
+    definition was deleted with its state machine.
     """
     from infrastructure.sf_definitions import SF_DEFINITIONS
 
     assert set(_DEFS) == {d["definition_file"] for d in SF_DEFINITIONS}
-    assert len(_DEFS) == 5
+    assert len(_DEFS) == 4
 
 
 @pytest.mark.parametrize(
@@ -503,12 +505,11 @@ def test_no_state_resolves_to_a_placeholder_function_name() -> None:
 def test_wait_for_task_token_states_are_excluded_from_the_ordering_rule() -> None:
     """The carve-out is semantic and must stay narrow.
 
-    ``LaunchGroomSpot`` declares 13800s against a 300s function and is CORRECT:
-    the function returns after handing off a task token, so the state's timeout
-    bounds a callback wait the function is not part of. Every OTHER groom state
-    invokes the same Lambda synchronously and is governed. If this ever selects
-    more than the task-token states, the ordering rule has been quietly widened
-    into an exemption.
+    A ``.waitForTaskToken`` state's timeout bounds a callback wait the function
+    is not part of, so it is excluded from the ordering rule. The only such
+    state (``LaunchGroomSpot``) was deleted with the groom-dispatch definition,
+    so no state may be excluded now; if this ever selects one, the ordering
+    rule has been quietly widened into an exemption.
     """
     from infrastructure.sf_definitions import all_lambda_invoke_states
 
@@ -517,7 +518,7 @@ def test_wait_for_task_token_states_are_excluded_from_the_ordering_rule() -> Non
         for s in all_lambda_invoke_states()
         if not s.is_ordering_governed
     }
-    assert exempt == {("step_function_groom.json", "LaunchGroomSpot")}
+    assert exempt == set()
 
 
 # ── SSM sendCommand stages (alpha-engine-config-I6948) ───────────────────────
@@ -616,12 +617,8 @@ def test_ssm_kills_the_command_before_the_state_gives_up(definition: str) -> Non
     assert not violations, f"{definition}:\n  " + "\n  ".join(violations)
 
 
-# The groom dispatch SF drives spot boxes through its dispatcher Lambda and a
-# task token, never through ssm:sendCommand — so an empty scan there is the
-# correct answer, not a broken walk. Naming it explicitly rather than dropping
-# the assertion keeps the non-emptiness guarantee for every definition that
-# does carry sendCommand stages.
-_DEFS_WITH_SSM_SEND_COMMAND = tuple(d for d in _DEFS if d != "step_function_groom.json")
+# Every codified definition carries sendCommand stages.
+_DEFS_WITH_SSM_SEND_COMMAND = _DEFS
 
 
 @pytest.mark.parametrize("definition", _DEFS_WITH_SSM_SEND_COMMAND)
@@ -634,3 +631,15 @@ def test_the_ssm_scan_is_not_empty(definition: str) -> None:
     """
     found = list(_ssm_send_command_states(_states(definition)))
     assert found, f"{definition}: no ssm:sendCommand states found — the walk is broken"
+
+
+def test_every_codified_function_timeout_is_invoked_by_a_codified_state() -> None:
+    """A row no state invokes turns the daily SF-ARN Drift Check red.
+
+    The live checker (``check-lambda-timeout-drift.py``) reports it as
+    ``[codified-but-uninvoked]``, but only after merge. Deleting a definition
+    (the groom state machine, nousergon-data#2671) without its timeout row made
+    main's drift check red on 2026-12-26; this catches it on the PR.
+    """
+    invoked = {s.normalized_name for s in all_lambda_invoke_states()}
+    assert set(CODIFIED_FUNCTION_TIMEOUTS_SEC) - invoked == set()

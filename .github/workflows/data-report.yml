@@ -156,8 +156,8 @@ env:
   STORE_URI: ${{ vars.DATA_STORE_URI }}
   # Where the `ne-groomer` GitHub App's credentials live in SSM. It names WHERE
   # the credentials are, never what they are — the same reason the store URI is
-  # a variable. An Actions token cannot reach the private alpha-engine-config
-  # repository at all, which is why the rolling issue needs an App token.
+  # a variable. The rolling issue lives in the private nousergon/system-ops
+  # repository, which an Actions token cannot reach, so it needs an App token.
   DATA_TRACKER_APP_SSM_PREFIX: ${{ vars.DATA_TRACKER_APP_SSM_PREFIX }}
   # The fleet console's base URL. Unset means the full update says no console
   # is configured, in words, rather than linking nothing silently.
@@ -234,7 +234,7 @@ jobs:
           if [ -z "$STORE_URI" ]; then echo "::error::repository variable DATA_STORE_URI is not set - set it with: gh variable set DATA_STORE_URI --repo nousergon/nousergon-data --body '<s3-uri-of-the-data-collection-store>'"; missing=1; fi
           if [ -z "$TELEGRAM_BOT_TOKEN" ]; then echo "::error::repository secret TELEGRAM_BOT_TOKEN is not set - set it with: gh secret set TELEGRAM_BOT_TOKEN --repo nousergon/nousergon-data. Without it no message can be delivered and this report is silent."; missing=1; fi
           if [ -z "$TELEGRAM_CHAT_ID" ]; then echo "::error::repository secret TELEGRAM_CHAT_ID is not set - set it with: gh secret set TELEGRAM_CHAT_ID --repo nousergon/nousergon-data"; missing=1; fi
-          if [ -z "$DATA_TRACKER_APP_SSM_PREFIX" ]; then echo "::error::repository variable DATA_TRACKER_APP_SSM_PREFIX is not set - set it with: gh variable set DATA_TRACKER_APP_SSM_PREFIX --repo nousergon/nousergon-data --body '<ne-groomer app ssm prefix>'. The full update is posted to nousergon/alpha-engine-config, which an Actions token cannot reach."; missing=1; fi
+          if [ -z "$DATA_TRACKER_APP_SSM_PREFIX" ]; then echo "::error::repository variable DATA_TRACKER_APP_SSM_PREFIX is not set - set it with: gh variable set DATA_TRACKER_APP_SSM_PREFIX --repo nousergon/nousergon-data --body '<ne-groomer app ssm prefix>'. The full update is posted to nousergon/system-ops, which an Actions token cannot reach."; missing=1; fi
           exit "$missing"
 
       - name: Checkout data repo

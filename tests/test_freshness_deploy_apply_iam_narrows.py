@@ -79,7 +79,6 @@ def test_apply_iam_runs_before_packaging():
     [
         ("update-function-code", "a code deploy"),
         ("update-function-configuration", "an environment merge"),
-        ("ARTIFACT_REGISTRY.yaml", "a registry upload"),
         ("publish-version", "a version publish"),
     ],
 )
@@ -121,19 +120,3 @@ def test_apply_iam_dry_run_takes_no_other_action(tmp_path, forbidden, what):
         f"and nothing else (nous-ergon-ops-I520):\n{combined[-2000:]}"
     )
 
-
-def test_registry_upload_refuses_a_stale_source():
-    """The second-order half of I520: the upload publishes from a sibling
-    repo's mutable working copy, which concurrent sessions routinely leave
-    behind ``origin/main``. A publish step sourced from a local checkout is a
-    supply chain with no version in it, so it must fail closed.
-    """
-    assert "REFUSING to upload the registry" in _SRC, (
-        "the registry upload no longer guards against a stale ${CONFIG_REPO} — "
-        "it would silently republish an older registry over a newer one "
-        "(nous-ergon-ops-I520)"
-    )
-    assert "rev-list --count HEAD..origin/main" in _CODE, (
-        "the staleness guard must compare against origin/main, not merely "
-        "check that the checkout exists"
-    )

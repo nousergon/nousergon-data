@@ -89,8 +89,6 @@ DOCUMENT_SPLIT_DISPATCHERS = (
     "alert-drain-dispatcher",
     "arctic-migration-dispatcher",
     "canary-replay-dispatcher",
-    "ci-watch-dispatcher",
-    "scheduled-groom-dispatcher",
     "thinktank-spot-dispatcher",
     "substrate-health-gate",
 )

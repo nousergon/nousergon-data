@@ -40,7 +40,6 @@ _SF_DEFINITIONS = [
     _INFRA / "step_function.json",
     _INFRA / "step_function_daily.json",
     _INFRA / "step_function_eod.json",
-    _INFRA / "step_function_groom.json",
 ]
 
 _KREPIS_CALL = "ssm_log_capture run"

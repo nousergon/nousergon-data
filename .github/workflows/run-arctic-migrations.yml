@@ -130,9 +130,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_MIGRATION_NUMBER: ${{ steps.head.outputs.head_migration_number }}
         run: |
-          gh issue create --repo nousergon/alpha-engine-config \
+          gh issue create --repo "${{ github.repository }}" \
             --title "ArcticDB migration dispatch failed to launch (head ${HEAD_MIGRATION_NUMBER}, ${{ github.sha }})" \
-            --label P1 \
             --body "The run-arctic-migrations.yml workflow's synchronous Lambda invoke (alpha-engine-arctic-migration-dispatcher) did not report launched=true for head_migration_number=${HEAD_MIGRATION_NUMBER} merged_sha=${{ github.sha }} (dispatch invoke_rc=${{ steps.dispatch.outputs.invoke_rc }}, reason=${{ steps.dispatch.outputs.reason }}). Either the invoke itself failed (see this job's logs) or the Lambda declined to launch a spot box. No in-region migration ran for this merge — the schema-version stamp is UNBUMPED, so the next producer append will keep refusing cleanly (config-I3236 invariant) until this is resolved and re-triggered (workflow_dispatch, or re-run this job)."
 
       - name: Append to system-wide deploy changelog
