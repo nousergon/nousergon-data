@@ -185,6 +185,26 @@ class TestDerivePlan:
         assert "skip_eod_reconcile" not in plan.rerun_input()
         assert plan.emitted_role == "operator-replay"
 
+    def test_degraded_stage_does_not_inherit_its_skip_flag(self, mod):
+        """A replay whose input skipped the reconcile can still end that stage
+        degraded. The next recovery must send the flag as false, or it skips
+        all three stages and the vacuity guard refuses it."""
+        events = _synthetic_events(
+            {"run_date": "2027-01-04", "pipeline_role": "operator-replay",
+             "skip_eod_reconcile": True},
+            ["CheckSkipRefreshExecutorDeploy", "RefreshExecutorDeploy", "CaptureSnapshot",
+             "CheckSkipPostMarketData", "WaitForCollectionManifests",
+             "ProbeEODReconcilePrecondition", "SkipEODReconcileDataGap",
+             "CheckBoxOwnedBeforeStop", "DrainTraderReconcile", "StopTradingInstance"],
+        )
+        plan = mod.derive_plan(mod.EOD_RECONCILE, events)
+        assert plan.degraded == ["eod_reconcile"]
+        assert plan.cleared_flags == ["skip_eod_reconcile"]
+        out = plan.rerun_input()
+        assert out["skip_eod_reconcile"] is False
+        assert out["skip_refresh_executor_deploy"] is True
+        assert out["skip_post_market_data"] is True
+
     def test_postclose_capture_snapshot_failure(self, mod):
         """The post-close machine's own failure shape since the split:
         RefreshExecutorDeploy completed, CaptureSnapshot exhausted its retry
