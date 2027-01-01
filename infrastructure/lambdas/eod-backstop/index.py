@@ -514,7 +514,7 @@ def _handle_collection_terminal(event: dict) -> dict:
     }
 
 
-def _handle_reconcile_backstop(now_utc: datetime) -> dict:
+def _handle_reconcile_backstop(now_utc: datetime) -> dict[str, str]:
     """Scheduled 02:15 UTC TUE-SAT: start the reconcile if nothing produced the
     evening's completion marker and nothing is still working on it."""
     session_day = now_utc.astimezone(ET).date()
