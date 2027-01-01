@@ -1192,7 +1192,7 @@ def test_a_failed_read_of_the_components_prefix_raises_rather_than_reading_as_no
     error as "no declaration" would report every trigger as undeclared."""
     s3 = _FakeS3({_OBS + "other.yaml": "component_id: other\nlifecycle: in-service\n"},
                  list_fails=_COMPONENTS)
-    with pytest.raises(RuntimeError, match="AccessDenied"):
+    with pytest.raises(RuntimeError, match=r"could not read .*ops/registry/components/ \(RuntimeError\)$"):
         mod.load_registry(s3=s3)
 
 

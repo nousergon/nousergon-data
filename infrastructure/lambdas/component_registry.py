@@ -87,7 +87,7 @@ def fetch_prefix(s3: S3Client, bucket: str, prefix: str) -> dict[str, bytes]:
             return dict(zip(keys, pool.map(get, keys)))
     except Exception as exc:  # noqa: BLE001 — every read failure is "unreadable", never "no rows"
         raise RegistryUnreadable(
-            f"could not read s3://{bucket}/{prefix} ({type(exc).__name__}: {exc})"
+            f"could not read s3://{bucket}/{prefix} ({type(exc).__name__})"
         ) from exc
 
 
@@ -102,7 +102,7 @@ def merge(sources: Iterable[Mapping[str, str | bytes]], where: str) -> dict[str,
             try:
                 loaded = cast(object, yaml.safe_load(text))
             except yaml.YAMLError as exc:
-                raise RegistryUnreadable(f"registry object {name} is not YAML: {exc}") from exc
+                raise RegistryUnreadable(f"registry object {name} is not YAML ({type(exc).__name__})") from exc
             if not isinstance(loaded, dict):
                 raise RegistryUnreadable(f"registry object {name} has no component_id")
             row = cast(Row, loaded)
