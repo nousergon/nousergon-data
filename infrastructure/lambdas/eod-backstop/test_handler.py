@@ -414,14 +414,14 @@ class TestReconcileBackstop:
     NOW = datetime(2026, 9, 30, 2, 15, tzinfo=timezone.utc)
 
     def _run(self, *, trading_day=True, reconcile_running=False, collection_running=False,
-             marker_present=False, fired=False):
+             marker_present=False, fired=False, start_error=None):
         with patch("index.datetime") as dt, \
              patch("index.is_trading_day", return_value=trading_day) as itd, \
              patch("index._reconcile_running", return_value=reconcile_running), \
              patch("index._collection_running", return_value=collection_running), \
              patch("index._eod_did_its_job", return_value=marker_present), \
              patch("index._reconcile_backstop_already_fired", return_value=fired), \
-             patch("index._start_reconcile", return_value="arn:exec:rb") as start, \
+             patch("index._start_reconcile", return_value="arn:exec:rb", side_effect=start_error) as start, \
              patch("index._start_eod") as start_eod:
             dt.now.return_value = self.NOW
             result = index.handler({"mode": "reconcile-backstop"}, None)
@@ -435,7 +435,21 @@ class TestReconcileBackstop:
         itd.assert_called_once_with(datetime(2026, 9, 29).date())
         assert start.call_args.args[0] == "2026-09-29"
         assert start.call_args.args[1] == "reconcile-backstop"
-        assert start.call_args.args[2].startswith("eod-reconcile-backstop-2026-09-29-")
+        assert start.call_args.args[2] == "eod-reconcile-backstop-2026-09-29-scheduled"
+
+    def test_concurrent_backstop_already_finished_is_a_noop(self):
+        result, _, _ = self._run(start_error=_ClientError("ExecutionAlreadyExists"))
+        assert result["reason"] == "backstop_already_fired"
+
+    def test_backstop_start_denied_is_not_a_duplicate(self):
+        with pytest.raises(_ClientError):
+            self._run(start_error=_ClientError("AccessDeniedException"))
+
+    def test_unreadable_marker_cannot_authorize_another_start(self):
+        s3 = MagicMock()
+        s3.head_object.side_effect = _ClientError("AccessDenied", 403)
+        with pytest.raises(RuntimeError, match="Could not verify"):
+            index._eod_did_its_job("2026-09-29", s3)
 
     def test_noop_when_the_marker_is_present(self):
         result, start, _ = self._run(marker_present=True)

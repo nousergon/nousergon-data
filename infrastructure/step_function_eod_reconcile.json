@@ -1903,7 +1903,7 @@
     },
     "ExtractCollectionNotReadyError": {
       "Type": "Pass",
-      "Comment": "Budget exhausted, or the producer settled with a failed unit. Route into the fail-open normalizer (ExtractDataSpotError -> SetDataSpotDegradedFlag -> PublishDataSpotFailureImmediate -> ProbeEODReconcilePrecondition): the precondition probe, reconcile or the heal loop, and StopTradingInstance all still run, and the terminal is DegradedRun.",
+      "Comment": "Budget exhausted, or the producer settled with a failed unit. Route into the fail-open normalizer (ExtractDataSpotError -> SetDataSpotDegradedFlag -> PublishDataSpotFailureImmediate -> ProbeEODReconcilePrecondition): the probe still checks for missing closes and can trigger the heal loop. The terminal is DegradedRun.",
       "Next": "ExtractDataSpotError"
     },
     "HealStartCollection": {

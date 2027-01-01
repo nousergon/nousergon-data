@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -11,13 +12,13 @@ DEFINITION = json.loads((INFRA / "step_function_eod_reconcile.json").read_text()
 STATES = DEFINITION["States"]
 
 
-def _load_lambda(name, monkeypatch):
+def _load_lambda(name):
     root = INFRA / "lambdas"
-    monkeypatch.syspath_prepend(str(root))
     spec = importlib.util.spec_from_file_location(name, root / name / "index.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.object(sys, "path", [str(root), *sys.path]):
+        spec.loader.exec_module(module)
     return module
 
 
@@ -62,24 +63,31 @@ def test_good_evening_reaches_normal_success_without_stranded_states():
     assert STATES["NormalSucceeded"]["Type"] == "Succeed"
 
 
-def test_marker_alone_prevents_a_second_evening_start(monkeypatch):
-    backstop = _load_lambda("eod-backstop", monkeypatch)
+def test_marker_alone_prevents_a_second_evening_start():
+    backstop = _load_lambda("eod-backstop")
     now = datetime(2026, 9, 30, 2, 15, tzinfo=timezone.utc)
-    with patch.object(backstop, "is_trading_day", return_value=True), \
+    with patch.object(backstop, "datetime") as clock, \
+         patch.object(backstop, "is_trading_day", return_value=True), \
          patch.object(backstop, "_running", return_value=False), \
          patch.object(backstop.boto3, "client") as client, \
          patch.object(backstop, "_start_reconcile") as start:
+        clock.now.return_value = now
         s3 = client.return_value
         s3.head_object.return_value = {"ContentLength": 123}
-        result = backstop._handle_reconcile_backstop(now)
+        result = backstop.handler({"mode": "reconcile-backstop"}, None)
     assert result["action"] == "noop"
     assert result["reason"] == "completion_marker_present"
-    assert s3.head_object.call_args.kwargs["Key"].endswith("/2026-09-29.json")
+    s3.head_object.assert_called_once()
+    key = s3.head_object.call_args.kwargs["Key"]
+    assert key.endswith("/2026-09-29.json")
+    assert STATES["WriteCompletionMarkerNormal"]["Parameters"]["Key.$"] == (
+        "States.Format('" + key.replace("2026-09-29", "{}") + "', $.run_date)"
+    )
     s3.get_object.assert_not_called()
     start.assert_not_called()
 
 
-def test_missing_snapshot_is_retried_and_still_pages_if_absent(monkeypatch):
+def test_missing_snapshot_is_retried_and_still_pages_if_absent():
     from botocore.exceptions import ClientError
 
     success = STATES["CheckRefreshExecutorDeployStatus"]["Choices"][0]
@@ -88,7 +96,7 @@ def test_missing_snapshot_is_retried_and_still_pages_if_absent(monkeypatch):
     commands = STATES["CaptureSnapshot"]["Parameters"]["Parameters"]["commands.$"]
     assert commands.index("head-object") < commands.index("executor/snapshot_capturer.py")
 
-    check = _load_lambda("eod-snapshot-existence-check", monkeypatch)
+    check = _load_lambda("eod-snapshot-existence-check")
     with patch.object(check, "is_trading_day", return_value=True), \
          patch.object(check, "datetime") as clock, \
          patch.object(check.boto3, "client") as client, \

@@ -33,42 +33,26 @@ class EodArtifactStatus:
         return self.completion_marker_present
 
 
-def _check_completion_marker(s3_client: Any, run_date: str) -> bool:
-    key = COMPLETION_MARKER_KEY_TEMPLATE.format(run_date=run_date)
-    try:
-        s3_client.head_object(Bucket=S3_BUCKET, Key=key)
-        return True
-    except Exception as exc:  # noqa: BLE001 — classify, then fail toward loud
-        if _is_not_found(exc):
-            return False
-        logger.warning("Completion marker HEAD failed (%s)", type(exc).__name__)
-        return False
-
-
 def verify_eod_artifacts(
     s3_client: Any, run_date: str | None
 ) -> EodArtifactStatus | None:
-    """Check the completion marker for ``run_date``.
-
-    Returns ``None`` when ``run_date`` could not be resolved at all — there
-    is nothing to verify against, and that absence is itself an anomaly the
-    caller renders distinctly from a missing artifact.
-    """
+    """Return None if the date or marker presence cannot be determined."""
     if not run_date:
         return None
-    marker = _check_completion_marker(s3_client, run_date)
-    return EodArtifactStatus(
-        run_date=run_date,
-        completion_marker_present=marker,
-    )
+    key = COMPLETION_MARKER_KEY_TEMPLATE.format(run_date=run_date)
+    try:
+        s3_client.head_object(Bucket=S3_BUCKET, Key=key)
+    except Exception as exc:  # noqa: BLE001 — only a verified absence permits a retry
+        if _is_not_found(exc):
+            return EodArtifactStatus(run_date, completion_marker_present=False)
+        logger.warning("Completion marker HEAD failed (%s)", type(exc).__name__)
+        return None
+    return EodArtifactStatus(run_date, completion_marker_present=True)
 
 
 def format_eod_artifact_lines(status: EodArtifactStatus | None) -> list[str]:
     if status is None:
-        return [
-            "⚠️ *ARTIFACTS UNVERIFIED* — run_date not resolved from "
-            "execution input or name"
-        ]
+        return ["⚠️ *ARTIFACTS UNVERIFIED* — could not verify the completion marker"]
     if status.all_present:
         return [f"Artifacts: ✓ completion marker ({status.run_date})"]
     return [

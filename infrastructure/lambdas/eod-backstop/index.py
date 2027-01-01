@@ -190,12 +190,7 @@ def _eod_did_its_job(trading_day: str, s3_client: Optional[object] = None) -> bo
         s3_client = boto3.client("s3", region_name=REGION)
     status = verify_eod_artifacts(s3_client, trading_day)
     if status is None:
-        logger.warning(
-            "EOD artifact verification returned no status for %s — treating as "
-            "NOT done so the backstop dispatches rather than silently skipping.",
-            trading_day,
-        )
-        return False
+        raise RuntimeError("Could not verify the reconcile completion marker")
     return status.all_present
 
 
@@ -455,6 +450,10 @@ def _execution_name_for(trading_day: str, collection_execution_arn: str) -> str:
     return f"{EVENT_EXECUTION_PREFIX}{trading_day}-{digest}"
 
 
+def _execution_already_exists(exc: Exception) -> bool:
+    return (getattr(exc, "response", {}) or {}).get("Error", {}).get("Code") == "ExecutionAlreadyExists"
+
+
 def _handle_collection_terminal(event: dict) -> dict:
     """``ne-data-collection-eod`` reached a terminal state: start the reconcile."""
     detail = event.get("detail") or {}
@@ -503,8 +502,7 @@ def _handle_collection_terminal(event: dict) -> dict:
             collection_execution_arn=collection_arn or None,
         )
     except Exception as exc:  # noqa: BLE001 — classify, re-raise everything else
-        code = str((getattr(exc, "response", {}) or {}).get("Error", {}).get("Code", ""))
-        if code != "ExecutionAlreadyExists":
+        if not _execution_already_exists(exc):
             raise
         logger.info("Reconcile for collection %s already started — no-op.", name)
         return {"action": "noop", "reason": "already_started_for_this_collection", "trading_day": trading_day}
@@ -547,11 +545,17 @@ def _handle_reconcile_backstop(now_utc: datetime) -> dict:
             "reason": "backstop_already_fired_and_marker_still_missing",
             "trading_day": trading_day,
         }
-    execution_arn = _start_reconcile(
-        trading_day,
-        "reconcile-backstop",
-        f"{RECONCILE_BACKSTOP_PREFIX}{trading_day}-{int(time.time())}",
-    )
+    # Overlapping deliveries can both pass ListExecutions before either start is visible.
+    try:
+        execution_arn = _start_reconcile(
+            trading_day,
+            "reconcile-backstop",
+            f"{RECONCILE_BACKSTOP_PREFIX}{trading_day}-scheduled",
+        )
+    except Exception as exc:  # noqa: BLE001 — a concurrent start may already have finished
+        if not _execution_already_exists(exc):
+            raise
+        return {"action": "noop", "reason": "backstop_already_fired", "trading_day": trading_day}
     return {"action": "started_reconcile", "trading_day": trading_day, "execution_arn": execution_arn}
 
 

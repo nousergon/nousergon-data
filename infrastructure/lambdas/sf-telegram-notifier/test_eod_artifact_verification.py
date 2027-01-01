@@ -60,11 +60,11 @@ def test_marker_missing():
     assert status.all_present is False
 
 
-def test_head_object_non_404_error_fails_toward_absent_not_raise():
+def test_throttled_marker_check_is_unverified_instead_of_missing():
     s3 = MagicMock()
     s3.head_object.side_effect = _Throttled()
     status = verify_eod_artifacts(s3, "2026-08-08")
-    assert status.completion_marker_present is False
+    assert status is None
 
 
 def test_format_lines_healthy_is_one_line():
