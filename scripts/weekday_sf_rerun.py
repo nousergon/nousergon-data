@@ -14,8 +14,7 @@ established, covering the two weekday pipelines instead of the Saturday one:
   step_function_eod.json).
 - ``ne-postclose-reconcile-pipeline`` ("eod-reconcile", split out of the
   post-close pipeline 2026-09-30, alpha-engine-config-I11269 follow-up) —
-  skip gates: ``skip_refresh_executor_deploy``, ``skip_post_market_data``,
-  ``skip_eod_reconcile`` (infrastructure/step_function_eod_reconcile.json).
+  derived flags are ``skip_refresh_executor_deploy`` and ``skip_post_market_data``.
   Both post-close machines' gates structurally conjunct
   ``pipeline_role == "operator-replay"``
   (config#1614) — the proven shape a manual operator replay has always used
@@ -44,12 +43,8 @@ and the pipeline-appropriate ``pipeline_role``:
   execution's own stale mutex item. No mutex-steal decision matrix is
   needed here (unlike weekly_sf_rerun.py) for exactly this reason.
 
-A stage that DEGRADED rather than completing — EOD's ``EODReconcile`` skipped
-via ``SkipEODReconcileDataGap`` (the precondition-probe data-gap route, NOT
-an operator skip flag) because the day's macro-freshness sentinel was not
-yet verified-present — is recorded as degraded and NEVER skipped, mirroring
-weekly_sf_rerun.py's I6055 degraded-overrides-witness rule: the whole point
-of a mechanical rerun is to retry exactly the thing that didn't actually run.
+A missing close (``SkipEODReconcileDataGap``) degrades post_market_data so
+the rerun checks collection readiness again.
 
 COHERENCE VALIDATION
 ---------------------
@@ -59,13 +54,13 @@ multi-hop overshoot like the weekly SF's ``skip_backtester``), and no later
 stage's ``Parameters`` reads an earlier skippable stage's ``ResultPath`` via
 JSONPath (verified against the live definitions at the time this was
 written — grep for ``.$`` reads of ``$.scanner_result`` / ``$.predictor_
-result`` / ``$.planner_result`` / ``$.snapshot_result`` / ``$.eod_result``
+result`` / ``$.planner_result`` / ``$.snapshot_result``
 etc. outside each stage's own internal poll loop turns up none). So the one
 way a derived skip-set can leave a downstream JSONPath unresolvable in
 practice is a STALE flag from an even-earlier rerun's preserved input that
 this execution's own history is inconsistent with (e.g. an operator hand-
-edited ``skip_eod_reconcile: true`` into a fresh EOD invocation whose
-history shows EODReconcile actually failed) — ``_simulate_reachable_works``
+edited ``skip_post_market_data: true`` into a fresh EOD invocation whose
+history shows the collection wait was interrupted) — ``_simulate_reachable_works``
 below still catches this the same way weekly_sf_rerun.py's does: simulate
 the final flags (derived ∪ preserved original, gated by pipeline_role for
 EOD) against the stage chain and refuse if any FAILED stage's work state
@@ -149,10 +144,8 @@ OPERATOR_REPLAY_ROLE = "operator-replay"
 # witness = the state the SF enters iff the stage completed successfully OR
 # was skipped; either way the rerun must not re-run it (originally-skipped
 # stages carry their flag from the preserved original input anyway).
-# degraded_witness = a state entered iff the stage was bypassed WITHOUT an
-# operator skip flag (a data-gap / precondition-failure route) — entering
-# one OVERRIDES witness: the stage must RE-RUN, never be skipped (mirrors
-# weekly_sf_rerun.py's I6055 rule).
+# A degraded witness overrides both a completion witness and an inherited
+# skip flag. The next run must check readiness again.
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -221,10 +214,7 @@ DAILY_STAGES: tuple[Stage, ...] = (
 # alpha-engine-config-I11269 follow-up (Brian, 2026-09-30): the post-close
 # pipeline was split. ne-postclose-trading-pipeline keeps only what needs the
 # close alone — executor refresh + CaptureSnapshot — and everything that
-# depends on ne-data-collection-eod (the readiness wait, the reconcile
-# precondition probe, EODReconcile) moved to ne-postclose-reconcile-pipeline.
-# The stage NAMES and FLAGS are unchanged, so a recovery input stays readable
-# across the split; each stage now lives in exactly one of the two tables.
+# depends on the collection moved to the reconcile pipeline.
 EOD_STAGES: tuple[Stage, ...] = (
     Stage("refresh_executor_deploy", "skip_refresh_executor_deploy",
           "CheckSkipRefreshExecutorDeploy", "RefreshExecutorDeploy",
@@ -251,27 +241,7 @@ EOD_RECONCILE_STAGES: tuple[Stage, ...] = (
     Stage("post_market_data", "skip_post_market_data",
           "CheckSkipPostMarketData", "WaitForCollectionManifests",
           frozenset({"ProbeEODReconcilePrecondition"}),
-          degraded_witness=frozenset({"ExtractCollectionNotReadyError"})),
-    Stage(
-        "eod_reconcile", "skip_eod_reconcile",
-        "CheckSkipEODReconcile", "EODReconcile",
-        # alpha-engine-config-I12020: every non-failure route to the stop now
-        # enters DrainTraderReconcile first, so it witnesses the same thing.
-        # 2026-10-09: and since box ownership, every such route enters
-        # CheckBoxOwnedBeforeStop before the drain (a box this execution did
-        # not start is neither drained nor stopped), so it witnesses it too.
-        frozenset({"CheckBoxOwnedBeforeStop", "DrainTraderReconcile", "StopTradingInstance"}),
-        # config-I2702: precondition-probe data-gap route — EODReconcile was
-        # bypassed because run_date's SPY close wasn't yet verified-present
-        # in ArcticDB, NOT because an operator asked to skip it. The closed
-        # self-heal loop this enters may itself dispatch a SEPARATE
-        # reconcile-only replay execution (HealDispatchReplay, I2700 shape)
-        # that could already be handling it — but THIS execution's own
-        # history cannot prove that replay succeeded, so per the same
-        # never-skip-a-degraded-stage rule I6055 established, the rerun
-        # re-runs EODReconcile rather than gambling on an unverified sibling.
-        degraded_witness=frozenset({"SkipEODReconcileDataGap"}),
-    ),
+          degraded_witness=frozenset({"ExtractCollectionNotReadyError", "SkipEODReconcileDataGap"})),
 )
 
 DAILY = Pipeline(
@@ -343,6 +313,9 @@ class RerunPlan:
 
     def rerun_input(self) -> dict:
         out = dict(self.original_input)
+        # A heal replay can skip the collection wait and still find a data gap.
+        for name in self.degraded:
+            out.pop(STAGES_BY_NAME[self.pipeline_key][name].flag, None)
         out["run_date"] = self.run_date
         if self.emitted_role is not None:
             out["pipeline_role"] = self.emitted_role

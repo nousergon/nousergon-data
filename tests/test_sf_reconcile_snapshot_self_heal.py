@@ -11,8 +11,7 @@ which has no live-IB fallback, and failed. Brian captured it by hand at 01:32Z.
 Two halves of the fix, both pinned here:
 
 * the reconcile machine runs its own presence-gated ``CaptureSnapshot`` right
-  after the deploy refresh and before the collection wait, the heal loop and
-  EODReconcile (graph tests below);
+  after the deploy refresh and before the collection wait and heal loop.
 * the command it sends does nothing when the snapshot exists, refuses after
   ET midnight, and otherwise runs ``snapshot_capturer.py``, whose readiness
   wait (crucible-executor, ``GATEWAY_READY_TIMEOUT_S`` = 420 s) the SSM
@@ -80,11 +79,8 @@ def _reachable(states: dict, start: str, blocked: set[str] = frozenset()) -> set
 # ── where the self-heal sits ─────────────────────────────────────────────────
 
 
-def test_every_route_to_eodreconcile_passes_the_self_heal(reconcile, states):
-    """Snapshot missing -> the capture runs BEFORE EODReconcile: with the
-    capture removed, nothing reaches EODReconcile (or the heal loop that
-    dispatches the replay that runs it)."""
-    for downstream in ("EODReconcile", "CheckSkipPostMarketData", "HealDispatchReplay"):
+def test_every_route_to_collection_passes_the_self_heal(reconcile, states):
+    for downstream in ("CheckSkipPostMarketData", "HealDispatchReplay"):
         assert downstream in _reachable(states, reconcile["StartAt"])
         assert downstream not in _reachable(states, reconcile["StartAt"], blocked={"CaptureSnapshot"})
 

@@ -186,10 +186,10 @@ def test_a_shell_run_is_not_counted_either(mod):
 
 
 def _reconcile_succeeded_missing_artifacts(mod, monkeypatch):
-    monkeypatch.setattr(mod, "verify_eod_artifacts", lambda s3, run_date: types.SimpleNamespace(
-        all_present=False, completion_marker_present=True, pnl_row_present=False,
-        run_date=run_date))
-    monkeypatch.setattr(mod, "format_eod_artifact_lines", lambda st: ["⚠️ *ARTIFACT(S) MISSING*"])
+    from eod_artifact_verification import EodArtifactStatus
+
+    monkeypatch.setattr(mod, "verify_eod_artifacts", lambda s3, run_date: EodArtifactStatus(
+        run_date=run_date, completion_marker_present=False))
     monkeypatch.setattr(mod, "build_execution_digest", lambda **kw: ([], False, None))
     monkeypatch.setattr(mod, "terminal_resolution_line", lambda *a: None)
 

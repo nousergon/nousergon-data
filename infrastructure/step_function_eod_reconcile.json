@@ -1,5 +1,5 @@
 {
-  "Comment": "Alpha Engine post-close RECONCILE pipeline \u2014 the half of the day's close-out that depends on the standalone EOD collection (ne-data-collection-eod, 18:15 ET = dates.SETTLED_AFTER_ET). alpha-engine-config-I11269 follow-up (Brian, 2026-09-30: \"run all steps in the post close sf that can run immediately after close and just set up the part that relies on the collector as a separate sf\"). Started by alpha-engine-eod-backstop when that collection reaches a terminal state (SUCCEEDED / FAILED / TIMED_OUT; its own heal executions, named v1-eod-heal-*, excluded), and by the same Lambda's scheduled reconcile backstop (02:15 UTC TUE-SAT) if no reconcile produced the day's eod_pnl row. Re-runnable any time that evening: market-hours gate, mutex, trading-box start + SSM readiness, executor-checkout refresh, a short collection readiness grade, the reconcile precondition probe, EODReconcile (reads the snapshot ne-postclose-trading-pipeline captured at the close) or the self-heal loop, StopTradingInstance, the weekly-exercise cadence chain, and its own completion marker (_sf_completion/ne-postclose-reconcile-pipeline/{run_date}.json).",
+  "Comment": "Post-close reconcile checks the snapshot and collection after the EOD collection terminates. The scheduled backstop checks this pipeline's completion marker.",
   "StartAt": "MarketHoursGate",
   "TimeoutSeconds": 14400,
   "States": {
@@ -172,7 +172,7 @@
     },
     "NotifyMarketHoursUnverified": {
       "Type": "Task",
-      "Comment": "alpha-engine-config-I7111 \u2014 fails OPEN, DEGRADED, like the post-close pipeline: NAV continuity (sf-pipeline-policy \u00a71.3) needs the day's eod_pnl.csv row, and nothing else in this pipeline touches alpha-engine-predictor-inference, so refusing here would newly break settlement on an outage that is otherwise irrelevant to it. Both automated starters are evening-only by construction.",
+      "Comment": "An unverified market-hours gate degrades the run. Both automated starters run in the evening.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
         "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
@@ -206,7 +206,7 @@
     },
     "StampStartClockUtc": {
       "Type": "Pass",
-      "Comment": "2026-10-09 in-session box stop (alpha-engine-config-I12020 follow-up): the manual replay eod-heal-replay-2026-10-08-manual-1 started at 13:27:21Z (09:27 ET), passed MarketHoursGate (the gate Lambda only refuses [09:30, 16:00) ET), and its success path EODReconcile -> DrainTraderReconcile -> StopTradingInstance stopped the trading box the preopen pipeline had started at 12:15Z. The box stayed down the whole session: the v2 trader's 10:45 ET session never ran and the v1 intraday daemon never ticked. The gate Lambda's window starts at the 09:30 ET open, but the box is up from the preopen pipeline's start (alpha-engine-weekday, cron(15 5) America/Los_Angeles = 08:15 ET), so a box-stopping execution started between the two stops a box the session is about to trade on. This state stamps the execution's UTC start as HHMM (zero-padded, so Choice string comparison orders it correctly) for PreSessionWindowChoice. Pure arithmetic on $$.Execution.StartTime: it needs no Lambda and no DST table, so it also runs on the gate-unverified route, where the Lambda's own answer is missing.",
+      "Comment": "Stamp UTC execution start as HHMM so PreSessionWindowChoice can protect the trading box before the market opens.",
       "Parameters": {
         "start_time.$": "$$.Execution.StartTime",
         "hhmm.$": "States.Format('{}{}', States.ArrayGetItem(States.StringSplit(States.ArrayGetItem(States.StringSplit($$.Execution.StartTime, 'T'), 1), ':'), 0), States.ArrayGetItem(States.StringSplit($$.Execution.StartTime, ':'), 1))"
@@ -340,7 +340,7 @@
           "ErrorEquals": [
             "States.ALL"
           ],
-          "Comment": "Fail-open: DynamoDB outage / IAM drift / transient SDK error must NOT block the EOD reconcile + instance-stop path. The mutex is best-effort architectural insurance; per feedback_no_silent_fails 'secondary observability' carve-out, the primary deliverable (reconcile + stop trading EC2) survives a mutex-side failure. The error is captured in $.mutex_error for forensic review. alpha-engine-config#6722: routes through SetMutexAcquireDegradedFlag so CheckDegradedOutcome's terminal reflects it.",
+          "Comment": "Record mutex errors in $.mutex_error and degrade the run while allowing close-out to continue.",
           "Next": "SetMutexAcquireDegradedFlag",
           "ResultPath": "$.mutex_error"
         }
@@ -397,7 +397,7 @@
     },
     "ResolveBoxOwnership": {
       "Type": "Choice",
-      "Comment": "2026-10-09 in-session box stop (alpha-engine-config-I12020 follow-up): the manual replay eod-heal-replay-2026-10-08-manual-1 started at 13:27:21Z (09:27 ET), passed MarketHoursGate (the gate Lambda only refuses [09:30, 16:00) ET), and its success path EODReconcile -> DrainTraderReconcile -> StopTradingInstance stopped the trading box the preopen pipeline had started at 12:15Z. The box stayed down the whole session: the v2 trader's 10:45 ET session never ran and the v1 intraday daemon never ticked. Box ownership: this execution may stop the trading box only if it started it. ec2:StartInstances reports the state it found (StartingInstances[0].PreviousState.Name), so ownership is read off the start itself, atomically and within the role's existing ec2:StartInstances grant (no ec2:DescribeInstances needed). running/pending = someone else has the box up (the preopen pipeline in-session, an operator, a still-running sibling) and this execution does not own it. Anything else (stopped, stopping) = this execution started it and owns it. A heal replay inherits its dispatcher's ownership: HealDispatchReplay passes box_owned_by_dispatcher, because the dispatcher started the box and hands the stop to the replay (nousergon-data#2127), so the replay's own start always finds it running. Inheritance is honoured only together with pipeline_role=operator-replay. An unreadable PreviousState is NOT owned: wrongly stopping a box is a lost trading session, wrongly leaving one up is bounded by the 22:00 PT alpha-engine-stop-trading schedule.",
+      "Comment": "Box ownership: this execution may stop the trading box only if it started it. ec2:StartInstances reports the state it found (StartingInstances[0].PreviousState.Name), so ownership is read off the start itself, atomically and within the role's existing ec2:StartInstances grant (no ec2:DescribeInstances needed). running/pending = someone else has the box up (the preopen pipeline in-session, an operator, a still-running sibling) and this execution does not own it. Anything else (stopped, stopping) = this execution started it and owns it. A heal replay inherits its dispatcher's ownership: HealDispatchReplay passes box_owned_by_dispatcher, because the dispatcher started the box and hands the stop to the replay. Require operator-replay for inherited ownership. Treat an unreadable previous state as unowned.",
       "Choices": [
         {
           "And": [
@@ -543,7 +543,7 @@
     },
     "SSMReadyChoice": {
       "Type": "Choice",
-      "Comment": "PingStatus=Online -> CheckSkipRefreshExecutorDeploy (the executor-checkout refresh runs before any work step, so EODReconcile executes latest origin/main by construction). Otherwise wait + retry up to 12 attempts (~3 min total budget), then hard-fail to HandleFailure (notifies + ForceStopInstance). This NEVER silently skips EOD reconcile \u2014 an unreachable box fails the execution loud.",
+      "Comment": "Wait for SSM to come online before refreshing the executor checkout. Exhausting the retry budget routes to HandleFailure.",
       "Choices": [
         {
           "And": [
@@ -588,140 +588,9 @@
       "ResultPath": "$.ssm_poll",
       "Next": "DescribeInstanceInfo"
     },
-    "EODReconcile": {
-      "Type": "Task",
-      "Comment": "Run EOD reconciliation on trading EC2 \u2014 reads closes from ArcticDB + state from the S3 snapshot ne-postclose-trading-pipeline captured at the close (no live IB), computes P&L, writes the day's trades/eod_pnl.csv row, sends email. pipefail surfaces python crashes that tee would otherwise mask. Deploy-freshness is guaranteed UPSTREAM by this pipeline's own RefreshExecutorDeploy chokepoint (config#1549). eod_reconcile.py's ExecutorPreflight deploy-drift guard remains the authoritative fail-loud gate, and a missing snapshot (post-close pipeline failed twice) fails here loudly by design \u2014 there is no live-IB fallback.",
-      "Resource": "arn:aws:states:::aws-sdk:ssm:sendCommand",
-      "Parameters": {
-        "DocumentName": "AWS-RunShellScript",
-        "InstanceIds.$": "$.trading_instance_id",
-        "Parameters": {
-          "commands.$": "States.Array('set -o pipefail', 'cd /home/ec2-user/alpha-engine', 'export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1', 'export ALPHA_ENGINE_DEPLOYED=1', 'export FLOW_DOCTOR_ENABLED=1', 'source .venv/bin/activate', States.Format('python -m krepis.ssm_log_capture run --correlation-id {} --slug eod --log /var/log/eod.log -- python executor/eod_reconcile.py --date {}', $$.Execution.Name, $.run_date))",
-          "executionTimeout": [
-            "600"
-          ]
-        },
-        "TimeoutSeconds": 600
-      },
-      "TimeoutSeconds": 660,
-      "Retry": [
-        {
-          "ErrorEquals": [
-            "States.TaskFailed"
-          ],
-          "MaxAttempts": 1,
-          "IntervalSeconds": 30,
-          "BackoffRate": 1.0
-        }
-      ],
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "Next": "HandleFailure",
-          "ResultPath": "$.error"
-        }
-      ],
-      "ResultPath": "$.eod_result",
-      "Next": "WaitForEOD"
-    },
-    "WaitForEOD": {
-      "Type": "Task",
-      "Resource": "arn:aws:states:::aws-sdk:ssm:getCommandInvocation",
-      "Parameters": {
-        "CommandId.$": "$.eod_result.Command.CommandId",
-        "InstanceId.$": "$.trading_instance_id[0]"
-      },
-      "TimeoutSeconds": 60,
-      "Retry": [
-        {
-          "ErrorEquals": [
-            "Ssm.InvocationDoesNotExistException",
-            "Ssm.InvocationDoesNotExist"
-          ],
-          "MaxAttempts": 10,
-          "IntervalSeconds": 10,
-          "BackoffRate": 1.5
-        },
-        {
-          "ErrorEquals": [
-            "Ssm.SdkClientException",
-            "States.Timeout"
-          ],
-          "MaxAttempts": 2,
-          "IntervalSeconds": 5,
-          "BackoffRate": 1.5
-        }
-      ],
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "Next": "HandleFailure",
-          "ResultPath": "$.error"
-        }
-      ],
-      "ResultSelector": {
-        "Status.$": "$.Status",
-        "ResponseCode.$": "$.ResponseCode",
-        "StatusDetails.$": "$.StatusDetails",
-        "CommandId.$": "$.CommandId",
-        "InstanceId.$": "$.InstanceId"
-      },
-      "ResultPath": "$.eod_poll",
-      "Next": "CheckEODStatus"
-    },
-    "CheckEODStatus": {
-      "Type": "Choice",
-      "Comment": "Default routes to HandleFailure so any unexpected SSM status (Failed, Cancelled, TimedOut, ...) is surfaced, not silently swallowed.",
-      "Choices": [
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Success",
-          "Next": "CheckBoxOwnedBeforeStop"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "InProgress",
-          "Next": "EODWait"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Pending",
-          "Next": "EODWait"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Delayed",
-          "Next": "EODWait"
-        }
-      ],
-      "Default": "EODStatusError"
-    },
-    "EODStatusError": {
-      "Type": "Pass",
-      "Comment": "Choice Default path \u2014 synthesize $.error from poll result so HandleFailure's JsonToString($.error) has something to stringify.",
-      "Parameters": {
-        "source": "eod_status",
-        "status.$": "$.eod_poll.Status",
-        "status_details.$": "$.eod_poll.StatusDetails",
-        "response_code.$": "$.eod_poll.ResponseCode",
-        "command_id.$": "$.eod_poll.CommandId",
-        "instance_id.$": "$.eod_poll.InstanceId"
-      },
-      "ResultPath": "$.error",
-      "Next": "HandleFailure"
-    },
-    "EODWait": {
-      "Type": "Wait",
-      "Seconds": 10,
-      "Next": "WaitForEOD"
-    },
     "CheckSkipRefreshExecutorDeploy": {
       "Type": "Choice",
-      "Comment": "Per-task rerun gate (L4607) for the executor-deploy refresh (config#1549). Input {\"skip_refresh_executor_deploy\": true} (operator-replay only) routes past RefreshExecutorDeploy to CaptureSnapshot (the missing-snapshot self-heal); missing flag = run as normal. Kept in this machine even though the post-close pipeline refreshed the checkout hours earlier: this pipeline may be the one that BOOTS the box (backstop, rerun, heal replay), and alpha-engine-config-I7586 measured what a booted box does to the frozen pin \u2014 boot-pull moves the checkout, .frozen_executor_sha stays behind, and EODReconcile's ExecutorPreflight drift guard fails. Refreshing here re-freezes the pin to what is actually on the box.",
+      "Comment": "Operator replays can skip the executor refresh and proceed to CaptureSnapshot.",
       "Choices": [
         {
           "And": [
@@ -749,7 +618,7 @@
     },
     "RefreshExecutorDeploy": {
       "Type": "Task",
-      "Comment": "Hoisted deploy-drift chokepoint (config#1549), NARROWED to a conditional refresh (alpha-engine-config-I2722, 2026-07-16): fetches origin and compares local HEAD to origin/main FIRST; the expensive boot-pull.sh (multi-repo pull + pip install + systemd-unit sync + trades.db restore, up to the full 600s budget) only runs when the checkout has actually drifted. A hard-fail-on-any-invocation reading would false-fail every day an intraday executor merge lands (the exact scenario this chokepoint exists to catch), since boot-pull.sh's own boot-pull.service only fires on instance boot. Original rationale retained below for the drifted path, which is UNCHANGED byte-for-byte.\n\nRefreshes the trading instance's crucible-executor checkout to origin/main via the canonical boot-pull.sh ONCE at the top of the EOD pipeline, before any work step runs. The trading instance boot-pulls once each morning (boot-pull.service, ~6:10 AM PT), but executor PRs that merge during the trading day leave the checkout stale by EOD (2026-06-30 incident: 3 executor PRs merged 08:07\u201308:54 PT after the morning boot-pull). nousergon-data#574 patched only the EODReconcile step (the one work step carrying a drift guard); the earlier PostMarketData / PostMarketArcticAppend / CaptureSnapshot steps had no guard and would run stale intraday code silently. Refreshing here makes the whole run execute latest main by construction. FAIL-LOUD: boot-pull runs WITHOUT a `|| echo` swallow, so a failed refresh (auth/network/dep-install) surfaces as a non-zero SSM status \u2192 HandleFailure \u2192 ForceStopInstance BEFORE any stale-code work step runs (stronger than #574, whose swallow relied on the downstream reconcile guard). boot-pull runs as ec2-user (matching boot-pull.service User=ec2-user + the ec2-user-owned checkout / ~/.netrc); a root git fetch/reset would trip git's dubious-ownership guard (CVE-2022-24765). Re-freezes /home/ec2-user/.frozen_executor_sha to the just-refreshed HEAD (2026-07-09 incident, config#2042): config#1955's morning CodeFreshnessGate pin is what eod_reconcile.py's ExecutorPreflight.check_deploy_drift actually validates against \u2014 this step's premise ('the guard remains authoritative because the box now matches latest main') silently stopped holding the moment #1955 shipped a FIXED T0 pin file instead of a live-origin/main comparison. Two same-day executor PRs (#345, #346) merged between the morning freeze and this step, so the box moved past the stale morning pin and EODReconcile hard-failed 36min later with zero eod_report.json for the day. Re-freezing here \u2014 mirroring CodeFreshnessGate's own rev-parse-HEAD-to-pin-file line exactly \u2014 keeps the pin in lockstep with what this step just deployed, restoring the invariant the chokepoint comment already assumed. The fast (not-drifted) path also re-freezes the pin unconditionally (cheap, idempotent) rather than assuming it's already correct, so the lockstep invariant holds regardless of which branch ran.",
+      "Comment": "Refresh the executor checkout if it drifted and freeze the deployed revision on both paths. A failed refresh routes to HandleFailure before capture.",
       "Resource": "arn:aws:states:::aws-sdk:ssm:sendCommand",
       "Parameters": {
         "DocumentName": "AWS-RunShellScript",
@@ -895,7 +764,7 @@
     },
     "CaptureSnapshot": {
       "Type": "Task",
-      "Comment": "Missing-snapshot SELF-HEAL (alpha-engine-config-I12220; Brian 2026-10-10: \"we should make this failure heal itself\"). EODReconcile reads trades/snapshots/{run_date}.json and has no live-IB fallback, so a day whose post-close CaptureSnapshot failed (2026-10-09: the 22:30Z backstop cold-started the box and its ~30 s connect retry hit IB Gateway before login) used to fail here two hours later. This state runs on the box this execution has just started (or inherited, see ResolveBoxOwnership), right after the deploy refresh and BEFORE the collection wait, the heal loop and EODReconcile, so the capture lands as early in the evening as possible. One SSM command, three steps: (1) the snapshot is already in S3 -> exit 0 and NO capture, no IB session (the normal day); (2) the ET date is no longer run_date -> exit non-zero with the reason on stderr, because a capture is live-only and after ET midnight it would record the wrong session (snapshot_capturer.py refuses it too); (3) otherwise run snapshot_capturer.py, which waits up to 420 s for IB Gateway READINESS (API port open AND logged in past the paper-trading disclaimer) and fails with gateway_not_ready naming the last state if it never comes. Write-once: the capturer's create-only put keeps any snapshot that raced in first. Market hours: this state is downstream of MarketHoursGate and PreSessionWindowChoice (nousergon-data#2129), so it never runs in or just before a session. Box ownership (nousergon-data#2127/#2129): this state starts and stops nothing; a heal replay that inherits the box finds the snapshot present and exits at step (1). Failure is fail-CLOSED: PageCaptureSnapshotIrreversibleFailure -> HandleFailure -> CheckBoxOwnedBeforeForceStop.",
+      "Comment": "Retry capture before the collection wait. Exit if the snapshot exists and refuse a live capture after the session date changes. Page on failure.",
       "Resource": "arn:aws:states:::aws-sdk:ssm:sendCommand",
       "Parameters": {
         "DocumentName": "AWS-RunShellScript",
@@ -1032,7 +901,7 @@
     },
     "PageCaptureSnapshotIrreversibleFailure": {
       "Type": "Task",
-      "Comment": "The self-heal could not produce the snapshot: the post-close capture already failed (that is why it was missing) and this same-evening capture failed too, so EODReconcile cannot run for run_date and the window closes at ET midnight. Distinct page from the generic HandleFailure one, carrying the capture's stderr (gateway_not_ready reason or the past-deadline line). Own Catch so an SNS failure cannot block HandleFailure.",
+      "Comment": "Page before the live capture window closes at ET midnight. An SNS failure must still reach HandleFailure.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
         "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
@@ -1082,7 +951,7 @@
     },
     "ExtractDataSpotError": {
       "Type": "Pass",
-      "Comment": "FAIL-OPEN normalizer (config#1767 #4), repointed by alpha-engine-config-I11269: the standalone EOD collection had not published every unit this pipeline reads within the bounded wait (or published a failed one). Record as DATA, best-effort alert, then CONTINUE to the precondition probe \u2014 which decides reconcile vs self-heal on the one fact EODReconcile hard-depends on \u2014 then instance-stop. A data-phase miss must NOT block the EOD close-out. $.collection_readiness is always present here (SeedCollectionReadiness).",
+      "Comment": "Record the collection readiness failure, alert and continue to the precondition probe.",
       "Parameters": {
         "phase": "CollectionReadiness",
         "source": "WaitForCollectionManifests (budget exhausted or producer settled not-ok)",
@@ -1094,7 +963,7 @@
     },
     "SetDataSpotDegradedFlag": {
       "Type": "Pass",
-      "Comment": "alpha-engine-config#6715 (config#6692 Option-A parity): threads $.degraded_summary onto the collection-not-ready fail-open path WITHOUT changing its continuation \u2014 Next still leads to PublishDataSpotFailureImmediate and on to ProbeEODReconcilePrecondition, so the run still proceeds to reconcile-or-heal and instance-stop. The flag is only read later by CheckDegradedOutcome, which routes the eventual TERMINAL to WriteCompletionMarkerDegraded -> DegradedRun instead of a plain SUCCEEDED execution. Does not clobber $.data_spot_error. Last write wins if a later stage also degrades; degraded=true is preserved either way.",
+      "Comment": "Mark the run degraded before notifying and probing for missing closes.",
       "Parameters": {
         "degraded": true,
         "reason": "eod_collection_not_ready_fail_open",
@@ -1128,7 +997,7 @@
     },
     "ProbeEODReconcilePrecondition": {
       "Type": "Task",
-      "Comment": "config-I2702 deliverable #1: verify-by-artifact EOD-reconcile precondition probe. Replaces the old $.data_spot_error launch-phase flag test with a fresh S3 read (via alpha-engine-eod-precondition-probe) of the macro-freshness sentinel builders/daily_append.py writes only AFTER readback-verifying run_date's SPY close is queryable in ArcticDB \u2014 the actual precondition eod_reconcile.py's _spy_close hard-depends on, not merely 'did the launch/poll path see an error'. Called fresh at every reconcile-gate entry (including each HealReProbe iteration in the heal loop below) \u2014 never cached, never trusted from an earlier point in the execution.",
+      "Comment": "Check the freshness sentinel written after readback of the session's SPY close. Each heal attempt probes again.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "alpha-engine-eod-precondition-probe",
@@ -1153,7 +1022,7 @@
           "ErrorEquals": [
             "States.ALL"
           ],
-          "Comment": "SWALLOW (feedback_no_silent_fails): (a) failure mode swallowed = the precondition-probe Lambda itself errored (IAM drift, S3 outage, malformed sentinel JSON) \u2014 NOT a data-gap signal; (c) recording surface = $.precondition_probe is left ABSENT on this path, so CheckSkipEODReconcile's BooleanEquals-false test does not match and control falls through to its Default (EODReconcile) rather than silently skipping a possibly-fine reconcile. This is deliberately fail-SAFE-toward-reconcile, not fail-open: eod_reconcile.py's own _spy_close hard-fail (no fallback, by design) remains the authoritative backstop if the data is genuinely absent \u2014 a probe-infra failure can at worst cause one more HandleFailure page, never a silent false-green.",
+          "Comment": "A probe error leaves the result absent. Only an explicit false result triggers the data-gap route.",
           "ResultPath": null,
           "Next": "CheckSkipEODReconcile"
         }
@@ -1163,7 +1032,7 @@
     },
     "CheckSkipEODReconcile": {
       "Type": "Choice",
-      "Comment": "Per-task rerun gate (L4607). Input {\"skip_eod_reconcile\": true} (operator-replay only) routes past EODReconcile to StopTradingInstance; missing flag = run as normal. REPLACED 2026-07-15 (config-I2702 deliverable #1): gates on $.precondition_probe.Payload.precondition_met \u2014 a FRESH S3 read of the readback-verified macro-freshness sentinel, taken immediately before this Choice by ProbeEODReconcilePrecondition. IsPresent+BooleanEquals(false) (not merely absent) \u2014 a probe that never ran (its own Catch swallow) falls through to Default (EODReconcile), deliberately fail-safe-toward-reconcile; see ProbeEODReconcilePrecondition's Catch comment.",
+      "Comment": "Honor the operator replay override. Otherwise send a confirmed data gap to the heal loop and continue to box ownership on the default route.",
       "Choices": [
         {
           "And": [
@@ -1200,11 +1069,11 @@
           "Next": "SkipEODReconcileDataGap"
         }
       ],
-      "Default": "EODReconcile"
+      "Default": "CheckBoxOwnedBeforeStop"
     },
     "SkipEODReconcileDataGap": {
       "Type": "Task",
-      "Comment": "Loud, distinctly-labeled alert for a known/self-healing condition \u2014 NOT a silent swallow (feedback_no_silent_fails): the precondition probe confirmed run_date's SPY close is not yet verified-present in ArcticDB, so EODReconcile is skipped rather than left to guarantee-crash into the generic HandleFailure/FailExecution path. Control proceeds into the closed self-heal loop (SetDegradedFlag -> CheckHealLoopEligible -> InitHealLoop -> ...) which re-runs the standalone collection, re-probes, and auto-starts a reconcile-only replay execution of THIS machine the moment the precondition lands \u2014 paging only if it fails to converge within 2 attempts or by the probe-computed 09:00 UTC deadline (HealNonConvergent).",
+      "Comment": "Alert on an unverified close and enter the bounded collection retry loop even if the alert fails.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
         "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
@@ -1227,7 +1096,7 @@
     },
     "SetDegradedFlag": {
       "Type": "Pass",
-      "Comment": "config-I2702 deliverable #4: an execution that skips ANY load-bearing state (here: EODReconcile) must not end plain ExecutionSucceeded. Sets a persistent $.degraded_summary flag, checked once by CheckDegradedOutcome AFTER the cost-guard tail (StopTradingInstance) always completes, to route to the distinct DegradedRun terminal (Type: Fail) instead of NormalSucceeded. The DISTINCT NOTIFICATION half already fired above (SkipEODReconcileDataGap) and will fire again from HealConvergedNotify or HealNonConvergent.",
+      "Comment": "Keep this execution degraded even if the collection retry succeeds.",
       "Parameters": {
         "degraded": true,
         "reason": "eod_reconcile_skipped_data_gap",
@@ -1362,7 +1231,7 @@
     },
     "HealDispatchReplay": {
       "Type": "Task",
-      "Comment": "config-I2702 deliverable #3(c): auto-start the reconcile-only replay execution of THIS machine ($$.StateMachine.Id) with pipeline_role=operator-replay + skip_post_market_data=true. Deliberately a SEPARATE execution rather than looping this one back: the replay's own terminal is the convergence signal, independently observable by name (eod-heal-replay-{run_date}-*). Fire-and-forget (non-.sync). alpha-engine-config-I11269 follow-up (Brian, 2026-09-30: \"run all steps in the post close sf that can run immediately after close and just set up the part that relies on the collector as a separate sf\"): skip_capture_snapshot is gone from this Input because CaptureSnapshot is not in this machine \u2014 the post-close pipeline captured the snapshot at the close, and this replay never re-touches live IB. alpha-engine-config-I7586: skip_refresh_executor_deploy stays OUT of this Input \u2014 the replay's own RefreshExecutorDeploy is what makes its EODReconcile drift guard meaningful, and it is cheap on a box already on the frozen SHA. Since the 2026-10-08 heal-replay stop race the parent no longer stops the box after this state (HealConvergedNotify routes around DrainTraderReconcile and StopTradingInstance): the replay inherits the running box and owns its stop. skip_post_market_data is correct: the heal loop just re-ran the collection. box_owned_by_dispatcher hands this execution's box ownership to the replay (ResolveBoxOwnership): the replay's own start finds the box running, and without it the replay would never stop the box this execution started.",
+      "Comment": "Start a separate replay after the collection retry succeeds. It inherits box ownership and skips the collection wait.",
       "Resource": "arn:aws:states:::states:startExecution",
       "Parameters": {
         "StateMachineArn.$": "$$.StateMachine.Id",
@@ -1415,7 +1284,7 @@
     },
     "HealConvergedNotify": {
       "Type": "Task",
-      "Comment": "config-I2702 closes-when 'convergence notification': informational (non-paging) \u2014 the self-heal re-dispatched the missing workload(s) and the replay execution named here does the actual EODReconcile. alpha-engine-config-I7586: this used to assert 'No operator action required' on the strength of a DISPATCH. Under the deploy-refresh defect that claim was false in every case this state could be reached, and it is a claim this state structurally cannot make \u2014 the dispatch is fire-and-forget, so the convergence signal belongs to the replay's own terminal, independently observable by execution name. 2026-10-08 heal-replay stop race (eod-reconcile-backstop-2026-10-08-1791512138): both edges go to ReadExerciseCadence, AROUND DrainTraderReconcile and StopTradingInstance. Reaching this state means HealDispatchReplay succeeded, so the trading box now belongs to the replay, which drains and stops it at its own end (or force-stops it on failure). This execution used to drain and stop it anyway: on 2026-10-09 the replay's StartTradingInstance was a no-op on the running box at 03:19:17Z, this execution's StopTradingInstance stopped it at 03:19:30Z, the replay's RefreshExecutorDeploy was sent to a stopping box at 03:19:32Z and ended DeliveryTimedOut, and the replay FAILED at 03:39:42Z with no eod_pnl row for 2026-10-08. HealReplayDispatchFailed and HealNonConvergent still drain and stop: no replay owns the box on those routes.",
+      "Comment": "Notify on dispatch. The replay owns the box stop and reports its own outcome.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
         "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
@@ -1459,7 +1328,7 @@
     },
     "CheckBoxOwnedBeforeStop": {
       "Type": "Choice",
-      "Comment": "Box ownership, success side: every route that used to enter DrainTraderReconcile (EODReconcile succeeded, the skip/data-gap routes, HealReplayDispatchFailed, HealNonConvergent) comes here first. Owned -> drain and stop as before. Not owned (or no record, which no success route can produce) -> NotifyStopSkippedNotBoxOwner and the exercise-cadence tail, with the box left exactly as this execution found it. The drain is skipped too: it exists only to hold the stop back for the v2 trader's reconcile.",
+      "Comment": "Drain and stop only a box this execution owns.",
       "Choices": [
         {
           "And": [
@@ -1505,7 +1374,7 @@
     },
     "StopTradingInstance": {
       "Type": "Task",
-      "Comment": "Stop the trading EC2 instance after EOD reconcile (or its skip/heal routes). alpha-engine-config-I11269 follow-up (Brian, 2026-09-30: \"run all steps in the post close sf that can run immediately after close and just set up the part that relies on the collector as a separate sf\"): this is now the ONLY success-path stop of the evening \u2014 ne-postclose-trading-pipeline leaves the box running after CaptureSnapshot so the co-tenant post-close timers on it keep the uptime window they were scheduled into (see that definition's CheckDegradedOutcome). Routes to the exercise-cadence tail and then CheckDegradedOutcome so a run that skipped EODReconcile ends in the distinct DegradedRun terminal (Type: Fail) (Brian's 2026-07-28 Option-A ruling, alpha-engine-config#2699).",
+      "Comment": "Stop the trading box before checking the weekly exercise cadence and degraded outcome.",
       "Resource": "arn:aws:states:::aws-sdk:ec2:stopInstances",
       "Parameters": {
         "InstanceIds.$": "$.trading_instance_id"
@@ -1656,7 +1525,7 @@
     },
     "LaunchWeeklyExerciseRun": {
       "Type": "Task",
-      "Comment": "alpha-engine-config-I5489 (Brian ruling 2026-07-29): kick the FULL weekly pipeline after every trading day's EOD close-out, gated by the declared cadence (CheckExerciseCadence). WHY CHAINED HERE: this machine only runs on a day the EOD collection ran, and by this point the collection + EODReconcile have settled the day's data, which is exactly what the weekly pipeline's data stages want. alpha-engine-config-I11269 follow-up (Brian, 2026-09-30: \"run all steps in the post close sf that can run immediately after close and just set up the part that relies on the collector as a separate sf\"): moved here with the rest of the tail rather than left in ne-postclose-trading-pipeline, which now ends ~16:10 ET \u2014 an exercise launched there would read the day BEFORE the collector had written it. pipeline_role='exercise' (NOT 'weekly') is load-bearing: step_function.json's CheckWeeklyRunDayGate applies the run-day gate ONLY when pipeline_role=='weekly'. FIRE-AND-FORGET on purpose: states:startExecution WITHOUT .sync.",
+      "Comment": "Launch the weekly pipeline asynchronously after the collection window. The exercise role bypasses its weekly run-day gate.",
       "Resource": "arn:aws:states:::states:startExecution",
       "Parameters": {
         "StateMachineArn": "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline",
@@ -1726,7 +1595,7 @@
     },
     "CheckDegradedOutcome": {
       "Type": "Choice",
-      "Comment": "config-I2702 deliverable #4: the ONE place that decides which terminal this execution reaches. $.degraded_summary is set by any Set*DegradedFlag state this execution passed \u2014 most importantly SetDegradedFlag, iff the precondition probe ever found the SPY close not-yet-verified-present this execution, regardless of whether the self-heal loop subsequently converged (HealConvergedNotify) or paged (HealNonConvergent): EODReconcile was skipped IN THIS EXECUTION either way.",
+      "Comment": "A data gap or any other degraded flag selects the degraded terminal after the completion marker is written.",
       "Choices": [
         {
           "And": [
@@ -1747,7 +1616,7 @@
     },
     "WriteCompletionMarkerNormal": {
       "Type": "Task",
-      "Comment": "config#2857: SF-envelope completion marker \u2014 an end-of-SF terminal artifact, independent of downstream pipeline deliverables, that proves THIS Step Functions execution reached its real success terminal (config#1724 independent-signal doctrine). Written on the normal outcome, immediately before the distinct NormalSucceeded terminal (config-I2702 deliverable #4 keeps Normal/Degraded as separate named states for the console/notification signal \u2014 this marker preserves that split rather than converging them, since both routes must still each reach their own named Succeed). The key is this machine's own prefix, _sf_completion/ne-postclose-reconcile-pipeline/ \u2014 it is the marker infrastructure/lambdas/eod_artifact_verification.py (sf-telegram-notifier and alpha-engine-eod-backstop) reads beside the eod_pnl.csv row. The post-close pipeline keeps writing its own sf_completion_ne_postclose_trading_pipeline marker. No swallow-all Catch here (unlike the SNS notifiers' config#1819 pattern): Retry covers transient S3 faults, but a marker that genuinely cannot be written means this execution's own completion is unverifiable \u2014 exactly the ambiguity this feature exists to surface, not mask.",
+      "Comment": "Write the completion marker checked by the notifier and backstop.",
       "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
       "Parameters": {
         "Bucket": "alpha-engine-research",
@@ -1771,11 +1640,11 @@
     },
     "NormalSucceeded": {
       "Type": "Succeed",
-      "Comment": "The ordinary, fully-green terminal \u2014 EODReconcile ran (or was validly skipped via an operator-replay skip_eod_reconcile flag), nothing degraded."
+      "Comment": "The run completed without degradation."
     },
     "WriteCompletionMarkerDegraded": {
       "Type": "Task",
-      "Comment": "config#2857: SF-envelope completion marker \u2014 an end-of-SF terminal artifact, independent of downstream pipeline deliverables, that proves THIS Step Functions execution reached its real success terminal (config#1724 independent-signal doctrine). Written on the degraded outcome, immediately before the DegradedRun Fail terminal (config-I2702 deliverable #4 + Brian's 2026-07-28 Option-A ruling, alpha-engine-config#2699: the marker still fires so the completion artifact exists, but DegradedRun is Type: Fail so status-keyed watchers engage). The key is this machine's own prefix, _sf_completion/ne-postclose-reconcile-pipeline/ \u2014 it is the marker infrastructure/lambdas/eod_artifact_verification.py (sf-telegram-notifier and alpha-engine-eod-backstop) reads beside the eod_pnl.csv row. The post-close pipeline keeps writing its own sf_completion_ne_postclose_trading_pipeline marker. No swallow-all Catch here (unlike the SNS notifiers' config#1819 pattern): Retry covers transient S3 faults, but a marker that genuinely cannot be written means this execution's own completion is unverifiable \u2014 exactly the ambiguity this feature exists to surface, not mask. ResultPath is LOAD-BEARING, not hygiene (alpha-engine-config-I6891): a Task with no ResultPath defaults to $, so the putObject result REPLACES the whole state input and the DegradedRun terminal's CausePath dereference of $.degraded_summary.reason cannot resolve. The execution then fails with States.Runtime instead of DegradedRun \u2014 and Error: DegradedRun is a consumer contract: sf-telegram-notifier's _is_degraded_run() keys its DEGRADED rendering off exactly that string, so every honestly-degraded run rendered as an ordinary crash-red FAILED with a truncated cause. Shipped in both weekday definitions since config#6692/#6722; the weekly one inherited it by mirroring them and it is fixed in all three here.",
+      "Comment": "Write the completion marker checked by the notifier and backstop. Preserve the input for DegradedRun CausePath.",
       "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
       "Parameters": {
         "Bucket": "alpha-engine-research",

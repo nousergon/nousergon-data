@@ -29,7 +29,7 @@ This test pins, structurally (no live infra needed):
      launcher now; M0 data contract preserved).
 
 alpha-engine-config-I11269 (post-close split): the EOD readiness wait, the
-precondition probe and EODReconcile now live in the collector-gated
+precondition probe and heal loop now live in the collector-gated
 ne-postclose-reconcile-pipeline (step_function_eod_reconcile.json); the 16:00
 ne-postclose-trading-pipeline (step_function_eod.json) keeps CaptureSnapshot
 and waits for nothing. The ``eod`` fixture is therefore the reconcile machine,
@@ -288,12 +288,8 @@ class TestEODDataPhaseOffTrading:
         assert gone not in eod_postclose, f"{gone} must not run from the v1 post-close SF"
 
     def test_reconcile_snapshot_stop_path_intact(self, eod, eod_postclose):
-        # Deliverable #2: the reconcile/snapshot/instance-stop path stays on the box.
-        # alpha-engine-config-I11269: split across the two EOD machines —
-        # CaptureSnapshot at 16:00, EODReconcile + the box stop after the
-        # collection.
         assert "CaptureSnapshot" in eod_postclose, "CaptureSnapshot must remain in the 16:00 post-close SF"
-        for kept in ("EODReconcile", "StopTradingInstance"):
+        for kept in ("CaptureSnapshot", "StopTradingInstance"):
             assert kept in eod, f"{kept} must remain in the EOD reconcile SF"
 
     @pytest.mark.parametrize("machine", ["eod", "eod_postclose"])
@@ -328,15 +324,7 @@ class TestEODFailureIsolation(_WaitBlockIsolation):
     SKIP_GATE = "CheckSkipPostMarketData"
 
 
-class TestEODReconcileSkippedOnDataGap:
-    """2026-07-14 incident fix, part 2: even with the retry budget above, the
-    data-spot phase can still end in $.data_spot_error (retry exhausted). That
-    condition GUARANTEES eod_reconcile.py's _spy_close hard-fail (no fallback
-    by design — today's SPY close was never written to ArcticDB), so
-    CheckSkipEODReconcile must route around EODReconcile entirely instead of
-    letting a guaranteed crash fall through to the generic HandleFailure ->
-    FailExecution path (which mislabels a known, self-healing data gap as a
-    pipeline defect — the false 'EOD Pipeline — FAILED' page from 2026-07-14)."""
+class TestEODDataGap:
 
     def test_data_gap_branch_precedes_default(self, eod):
         # config-I2702 (2026-07-15): the $.data_spot_error launch-phase flag
@@ -359,8 +347,7 @@ class TestEODReconcileSkippedOnDataGap:
         assert gap_choices[0]["Next"] == "SkipEODReconcileDataGap"
         # No leftover reference to the old flag anywhere in this Choice.
         assert not any(c.get("Variable") == "$.data_spot_error" for c in st["Choices"])
-        # The pre-existing operator-replay skip_eod_reconcile branch is untouched.
-        assert st["Default"] == "EODReconcile"
+        assert st["Default"] == "CheckBoxOwnedBeforeStop"
 
     def test_skip_state_is_sns_publish_not_a_swallow(self, eod):
         # feedback_no_silent_fails: a skip must still be LOUD — a distinct,

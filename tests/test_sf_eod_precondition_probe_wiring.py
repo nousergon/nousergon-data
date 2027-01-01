@@ -11,7 +11,7 @@ trusting a text match, 2026-07-11). Recovery bottomed out in a MANUAL
 operator-replay step. This test pins the replacement: a fresh S3 read of a
 readback-verified artifact (deliverable #1), an automatic dispatch-reprobe-
 replay loop bounded by attempts + a deadline (deliverable #3), and a
-terminal state that can never look plain-green when EODReconcile was skipped
+terminal state that can never look plain-green when the probe finds a gap
 (deliverable #4).
 
 Companion tests:
@@ -130,12 +130,7 @@ class TestPreconditionProbe:
         assert st["ResultPath"] == "$.precondition_probe"
         assert st["Next"] == "CheckSkipEODReconcile"
 
-    def test_probe_infra_failure_falls_through_to_reconcile_not_skip(self, states):
-        # Deliberately fail-SAFE-toward-reconcile: a probe-infra failure must
-        # NOT set $.precondition_probe at all, so CheckSkipEODReconcile's
-        # IsPresent+BooleanEquals(false) test cannot match and falls through
-        # to Default (EODReconcile) — the proven _spy_close hard-fail remains
-        # the backstop if data is genuinely absent.
+    def test_probe_error_leaves_no_data_gap_verdict(self, states):
         st = states["ProbeEODReconcilePrecondition"]
         catches = [c for c in st["Catch"] if c["ErrorEquals"] == ["States.ALL"]]
         assert len(catches) == 1

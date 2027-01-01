@@ -171,8 +171,53 @@
    }
   },
   {
-   "type": "ChoiceStateEntered",
+   "type": "TaskStateEntered",
    "id": 20,
+   "timestamp": "2026-08-07T13:05:00Z",
+   "stateEnteredEventDetails": {
+    "name": "CaptureSnapshot",
+    "input": "{}"
+   }
+  },
+  {
+   "type": "TaskStateExited",
+   "id": 21,
+   "timestamp": "2026-08-07T13:05:00Z",
+   "stateExitedEventDetails": {
+    "name": "CaptureSnapshot",
+    "output": "{}"
+   }
+  },
+  {
+   "type": "TaskStateEntered",
+   "id": 22,
+   "timestamp": "2026-08-07T13:05:00Z",
+   "stateEnteredEventDetails": {
+    "name": "WaitForCaptureSnapshot",
+    "input": "{}"
+   }
+  },
+  {
+   "type": "TaskStateExited",
+   "id": 23,
+   "timestamp": "2026-08-07T13:05:00Z",
+   "stateExitedEventDetails": {
+    "name": "WaitForCaptureSnapshot",
+    "output": "{\"Status\": \"Success\"}"
+   }
+  },
+  {
+   "type": "ChoiceStateEntered",
+   "id": 24,
+   "timestamp": "2026-08-07T13:05:00Z",
+   "stateEnteredEventDetails": {
+    "name": "CheckSnapshotStatus",
+    "input": "{}"
+   }
+  },
+  {
+   "type": "ChoiceStateEntered",
+   "id": 25,
    "timestamp": "2026-08-07T13:05:00Z",
    "stateEnteredEventDetails": {
     "name": "CheckSkipPostMarketData",
@@ -181,289 +226,37 @@
   },
   {
    "type": "PassStateEntered",
-   "id": 21,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "InitDataSpotRetryCounter",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "PassStateExited",
-   "id": 22,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "InitDataSpotRetryCounter",
-    "output": "{\"attempts\": 0, \"force_on_demand\": false}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 23,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "LaunchPostMarketDataSpot",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 24,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "LaunchPostMarketDataSpot",
-    "output": "{\"data_spot\": {\"launched\": true}}"
-   }
-  },
-  {
-   "type": "ChoiceStateEntered",
-   "id": 25,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CheckPostMarketDataSpotLaunched",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
    "id": 26,
    "timestamp": "2026-08-07T13:05:00Z",
    "stateEnteredEventDetails": {
-    "name": "PollPostMarketDataSpot",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 27,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "PollPostMarketDataSpot",
-    "output": "{\"Status\": \"Success\"}"
-   }
-  },
-  {
-   "type": "ChoiceStateEntered",
-   "id": 28,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CheckPostMarketDataSpotStatus",
+    "name": "InitCollectionReadinessPoll",
     "input": "{}"
    }
   },
   {
    "type": "PassStateEntered",
+   "id": 27,
+   "timestamp": "2026-08-07T13:05:00Z",
+   "stateEnteredEventDetails": {
+    "name": "SeedCollectionReadiness",
+    "input": "{}"
+   }
+  },
+  {
+   "type": "TaskStateEntered",
+   "id": 28,
+   "timestamp": "2026-08-07T13:05:00Z",
+   "stateEnteredEventDetails": {
+    "name": "WaitForCollectionManifests",
+    "input": "{}"
+   }
+  },
+  {
+   "type": "ExecutionTimedOut",
    "id": 29,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "InitDataSpotArcticRetryCounter",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "PassStateExited",
-   "id": 30,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "InitDataSpotArcticRetryCounter",
-    "output": "{\"attempts\": 0, \"force_on_demand\": false}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 31,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "LaunchPostMarketArcticAppendSpot",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 32,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "LaunchPostMarketArcticAppendSpot",
-    "output": "{\"data_spot\": {\"launched\": true}}"
-   }
-  },
-  {
-   "type": "ChoiceStateEntered",
-   "id": 33,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CheckPostMarketArcticAppendSpotLaunched",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 34,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "PollPostMarketArcticAppendSpot",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 35,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "PollPostMarketArcticAppendSpot",
-    "output": "{\"Status\": \"Success\"}"
-   }
-  },
-  {
-   "type": "ChoiceStateEntered",
-   "id": 36,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CheckPostMarketArcticAppendSpotStatus",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "ChoiceStateEntered",
-   "id": 37,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CheckSkipCaptureSnapshot",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 38,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CaptureSnapshot",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 39,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "CaptureSnapshot",
-    "output": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 40,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "WaitForCaptureSnapshot",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 41,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "WaitForCaptureSnapshot",
-    "output": "{\"Status\": \"Success\"}"
-   }
-  },
-  {
-   "type": "ChoiceStateEntered",
-   "id": 42,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CheckSnapshotStatus",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 43,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "ProbeEODReconcilePrecondition",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 44,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "ProbeEODReconcilePrecondition",
-    "output": "{\"Payload\": {\"precondition_met\": true}}"
-   }
-  },
-  {
-   "type": "ChoiceStateEntered",
-   "id": 45,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "CheckSkipEODReconcile",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 46,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "EODReconcile",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 47,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "HandleFailure",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 48,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "HandleFailure",
-    "output": "{}"
-   }
-  },
-  {
-   "type": "TaskStateEntered",
-   "id": 49,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "ForceStopInstance",
-    "input": "{}"
-   }
-  },
-  {
-   "type": "TaskStateExited",
-   "id": 50,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateExitedEventDetails": {
-    "name": "ForceStopInstance",
-    "output": "{}"
-   }
-  },
-  {
-   "type": "FailStateEntered",
-   "id": 51,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "stateEnteredEventDetails": {
-    "name": "FailExecution"
-   }
-  },
-  {
-   "type": "ExecutionFailed",
-   "id": 52,
-   "timestamp": "2026-08-07T13:05:00Z",
-   "executionFailedEventDetails": {
-    "error": "EODPipelineFailure",
-    "cause": "..."
+   "timestamp": "2026-08-07T14:05:00Z",
+   "executionTimedOutEventDetails": {
+    "error": "States.Timeout"
    }
   }
  ]

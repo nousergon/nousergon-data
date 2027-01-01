@@ -14,32 +14,10 @@ so the checkout only refreshes once per day at boot; any executor PR that
 merges during the trading day leaves EOD reconcile on stale code and the
 (correct, fail-loud) drift guard refuses to reconcile NAV.
 
-The 2026-06-30 same-day recovery (nousergon-data#574) patched ONLY the
-``EODReconcile`` step (the one work step that happens to carry a drift
-guard). But the broader class is that the EOD pipeline refreshes the
-executor/data code only once per day at morning boot, so EVERY EOD step —
-``PostMarketData`` / ``PostMarketArcticAppend`` / ``CaptureSnapshot``,
-which run BEFORE the reconcile and have NO drift guard — executed stale
-intraday code *silently* (no fail-loud surface), and a stale-code snapshot
-that a fresh-code reconcile then reads is a latent cross-version
-consistency risk.
-
-Root-cause fix at the correct layer (config#1549): hoist the refresh out
-of the reconcile step into a single ``RefreshExecutorDeploy`` SSM state at
-the TOP of the pipeline — right after the SSM-readiness gate, before the
-first work gate ``CheckSkipPostMarketData`` — invoking the canonical,
-tested ``infrastructure/boot-pull.sh`` ONCE (as ``ec2-user``) so the
-*entire* EOD run (postmarket → arctic → snapshot → reconcile) executes on
-latest ``origin/main`` by construction. #574's per-step refresh is removed
-from ``EODReconcile`` (the top-level step subsumes it). This lifts the
-invariant "EOD runs latest main" to one chokepoint instead of N per-step
-patches, and closes the silent-stale-code exposure on the non-guarded
-steps.
 
 Load-bearing details this test pins so the fix cannot silently rot:
 
-1. The refresh lives in its OWN ``RefreshExecutorDeploy`` state (not
-   inline in ``EODReconcile``), wired via the async
+1. The refresh runs in its own state, wired via the async
    send → ``WaitFor…`` → ``Check…Status`` triplet like every other EOD
    SSM work step, and gated by ``CheckSkipRefreshExecutorDeploy`` for
    per-task rerunnability.
@@ -50,16 +28,13 @@ Load-bearing details this test pins so the fix cannot silently rot:
    boot-pull.sh has no ``safe.directory``/``sudo`` shim, so a root
    invocation would trip git's dubious-ownership guard (CVE-2022-24765).
 
-3. It runs **before** any work step (topologically upstream of
-   ``PostMarketData``), and ``EODReconcile`` no longer carries an inline
-   boot-pull.
+3. It runs before snapshot capture.
 
 4. **FAIL-LOUD is strengthened**: because the non-guarded work steps now
    depend on this refresh having succeeded, ``RefreshExecutorDeploy`` must
    NOT swallow a boot-pull failure with ``|| echo`` — a failed refresh
    surfaces as a non-zero SSM status → HandleFailure → ForceStopInstance
-   BEFORE any stale-code work step runs. (The drift guard in
-   ``eod_reconcile.py`` remains the authoritative gate downstream.)
+   BEFORE any stale-code work step runs.
 
 alpha-engine-config-I2722 (2026-07-16): NARROWED to a conditional refresh.
 A hard-fail/always-refresh reading of "refresh at the top of every EOD run"
@@ -78,8 +53,7 @@ caring which branch of the if/else contains the matched line.
 alpha-engine-config-I11269 (post-close split): the EOD run is two machines
 now, and EACH one boots/uses the trading box and so EACH one carries its own
 top-of-pipeline RefreshExecutorDeploy. Every refresh pin below runs against
-both (the ``states`` fixture is parametrized); the reconcile-specific pins
-read the reconcile machine, where EODReconcile lives.
+both machines.
 """
 
 from __future__ import annotations
@@ -114,14 +88,7 @@ def states(machine) -> dict:
 
 
 @pytest.fixture(scope="module")
-def reconcile_states() -> dict:
-    return json.loads(_RECONCILE_PATH.read_text())["States"]
-
-
-@pytest.fixture(scope="module")
 def refresh_commands(states) -> list[str]:
-    # RefreshExecutorDeploy uses a plain `commands` JSON array (no $.run_date
-    # splice needed, unlike EODReconcile's States.Array/States.Format form).
     return states["RefreshExecutorDeploy"]["Parameters"]["Parameters"]["commands"]
 
 
@@ -133,8 +100,7 @@ class TestRefreshHoistedToChokepoint:
     def test_refresh_state_exists(self, states):
         assert "RefreshExecutorDeploy" in states, (
             "config#1549: the executor-deploy refresh must be a dedicated "
-            "top-of-pipeline RefreshExecutorDeploy state, not inline in "
-            "EODReconcile."
+            "top-of-pipeline RefreshExecutorDeploy state."
         )
         st = states["RefreshExecutorDeploy"]
         assert "ssm:sendCommand" in st["Resource"]
@@ -190,26 +156,6 @@ class TestRefreshHoistedToChokepoint:
         online = [c["Next"] for c in states["SSMReadyChoice"]["Choices"]
                   if any(x.get("StringEquals") == "Online" for x in c.get("And", []))]
         assert online == ["CheckSkipRefreshExecutorDeploy"]
-
-
-class TestReconcileNoLongerCarriesInlineRefresh:
-    """#574's per-step boot-pull is removed from EODReconcile — the top-level
-    RefreshExecutorDeploy chokepoint subsumes it (config#1549)."""
-
-    def test_eod_reconcile_has_no_inline_boot_pull(self, reconcile_states):
-        params = reconcile_states["EODReconcile"]["Parameters"]["Parameters"]
-        # EODReconcile uses commands.$ (States.Array/States.Format for $.run_date).
-        blob = params.get("commands.$") or json.dumps(params.get("commands", []))
-        assert "boot-pull.sh" not in blob, (
-            "EODReconcile must NOT carry an inline boot-pull refresh — it is "
-            "hoisted to RefreshExecutorDeploy at the top of the pipeline "
-            "(config#1549). Leaving both would double-refresh."
-        )
-
-    def test_eod_reconcile_still_runs_reconcile(self, reconcile_states):
-        params = reconcile_states["EODReconcile"]["Parameters"]["Parameters"]
-        blob = params.get("commands.$") or json.dumps(params.get("commands", []))
-        assert "executor/eod_reconcile.py" in blob
 
 
 class TestConditionalRefresh:

@@ -62,8 +62,7 @@ config#1767 Phase 2 (nousergon-data#643) wired `step_function_eod.json` to
 invoke `alpha-engine-data-spot-dispatcher` before that Lambda had ever been
 deployed. The IAM grant reached live AWS late (config#1446); once that was
 fixed, the SF step still 404'd (`ResourceNotFoundException`) because the
-function itself didn't exist — fail-open at that step masked it until it
-surfaced two hops downstream as a hard `EODReconcile` failure.
+function itself didn't exist. The failure only surfaced two steps later.
 
 ## Scope + source of truth
 
