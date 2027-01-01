@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import io
 import json
 import sys
 from pathlib import Path
@@ -1117,3 +1118,81 @@ def test_the_workflow_settles_on_push_only(mod):
     assert "github.event_name == 'push' && '300' || '0'" in text, (
         "scheduled runs race no deploy; only a push grades a change its own "
         "on-merge deploy is still applying")
+
+
+# ── a trigger declared in the system-ops registry (ops/registry/components/) ──
+#
+# Measured 2026-12-23: `nousergon-krepis-edge-exposure` and
+# `nousergon-sf-recovery-dispatcher-drill` were reported `undeclared-enabled`
+# because the reconciler read only the frozen `observability.d/` copy.
+
+def _drill_trigger() -> dict:
+    return {"surface": "events", "name": "fn-drill", "state": "ENABLED"}
+
+
+_OBS = "ops/registry/observability.d/"
+_COMPONENTS = "ops/registry/components/"
+
+
+class _FakeS3:
+    """The two S3 calls `component_registry.load_rows` makes, over a key -> text map."""
+
+    def __init__(self, objects: dict[str, str], list_fails: str | None = None):
+        self.objects, self.list_fails = objects, list_fails
+
+    def get_paginator(self, _name):
+        fake = self
+
+        class _P:
+            def paginate(self, *, Bucket, Prefix):  # noqa: N803 — boto3 kwargs
+                if Prefix == fake.list_fails:
+                    raise RuntimeError("AccessDenied")
+                return [{"Contents": [{"Key": k} for k in sorted(fake.objects)
+                                      if k.startswith(Prefix)]}]
+
+        return _P()
+
+    def get_object(self, *, Bucket, Key):  # noqa: N803
+        return {"Body": io.BytesIO(self.objects[Key].encode())}
+
+
+def test_a_rule_declared_only_in_the_components_prefix_is_not_undeclared(mod):
+    rows = mod.load_registry(s3=_FakeS3({
+        _OBS + "other.yaml": "component_id: other\nlifecycle: in-service\n",
+        _COMPONENTS + "fn-drill.yaml": "component_id: fn-drill\nlifecycle: in-service\n",
+    }))
+    findings = mod.reconcile(
+        manifest=_manifest(), rows=rows, triggers=[_drill_trigger()],
+        targets_of=lambda t: [], sf_invoked=set(),
+        invocations_of=lambda cid: 1, alarm_actions_of=lambda n: None, noted=[],
+    )
+    assert "undeclared-enabled" not in [f["kind"] for f in findings]
+
+
+def test_the_components_prefix_wins_a_repeated_component_id(mod, monkeypatch):
+    """The frozen copy must not override the maintained one: a component
+    retired in system-ops would otherwise still read in-service here."""
+    rows = mod.load_registry(s3=_FakeS3({
+        _OBS + "fn.yaml": "component_id: fn\nlifecycle: in-service\n",
+        _COMPONENTS + "fn.yaml": "component_id: fn\nlifecycle: retired\n",
+    }))
+    assert rows["fn"]["lifecycle"] == "retired"
+
+
+def test_a_failed_read_of_the_components_prefix_raises_rather_than_reading_as_no_rows(
+        mod, monkeypatch):
+    """pause_reconcile stops (exit 2) on the shared reader's error: reading the
+    error as "no declaration" would report every trigger as undeclared."""
+    s3 = _FakeS3({_OBS + "other.yaml": "component_id: other\nlifecycle: in-service\n"},
+                 list_fails=_COMPONENTS)
+    with pytest.raises(RuntimeError, match=r"could not read .*ops/registry/components/ \(RuntimeError\)$"):
+        mod.load_registry(s3=s3)
+
+
+def test_an_impossible_date_in_a_registry_row_stops_the_detector_without_its_value(mod):
+    """PyYAML raises ValueError, not YAMLError, for 2028-02-30: it must still
+    be RegistryUnreadable (exit 2), and its message must not hold the value."""
+    s3 = _FakeS3({_COMPONENTS + "odd.yaml": "component_id: odd\nlifecycle_reexam: 2028-02-30\n"})
+    with pytest.raises(RuntimeError, match=r"odd\.yaml is not YAML \(ValueError\)$"):
+        mod.load_registry(s3=s3)
+

@@ -13,7 +13,10 @@ until this module nothing compared them:
      observability.d/*.yaml``, read here from the copy
      ``observability-registry-publish.yml`` syncs to
      ``s3://alpha-engine-research/ops/registry/observability.d/`` on every merge
-     that changes it. Each row declares a ``lifecycle`` — ``in-service`` or one
+     that changes it, merged with the system-ops registry at
+     ``s3://alpha-engine-research/ops/registry/components/`` by
+     ``lambdas/component_registry.py``, the one home of that rule. Each row
+     declares a ``lifecycle`` — ``in-service`` or one
      of the three non-service states (``disabled``/``deprecated``/``retired``),
      which ``observability-policy.md`` §8.3 requires be DECLARED, never inferred.
   3. Live AWS — the actual ``State`` of every EventBridge rule and EventBridge
@@ -89,11 +92,11 @@ from pathlib import Path
 from typing import Any, Protocol, TypedDict, cast
 
 import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 ships without inline types
-import yaml
 
 HERE = Path(__file__).parent.resolve()
 sys.path.insert(0, str(HERE))
 import automation_pause as ap  # noqa: E402
+from lambdas import component_registry  # noqa: E402  # also bundled into the freshness-monitor Lambda
 
 # Manifest JSON, registry YAML and AWS CLI/boto3 responses are untyped JSON.
 JsonDict = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # raw manifest / registry / AWS response JSON
@@ -154,7 +157,6 @@ _live_alarm_actions = cast(
 
 REGION = _ap.REGION
 REGISTRY_BUCKET = "alpha-engine-research"
-REGISTRY_PREFIX = "ops/registry/observability.d/"
 
 #: `observability_registry.py::LIFECYCLE_NEEDS_REASON` — the three states that
 #: declare a component is not expected to run. Duplicated as a literal rather
@@ -514,50 +516,35 @@ def trigger_targets(trigger: JsonDict) -> list[str]:
 
 # ── register 2: the published observability registry ─────────────────────────
 
-def load_registry(local_dir: Path | None = None) -> dict[str, JsonDict]:
+def load_registry(
+    local_dir: Path | None = None, s3: component_registry.S3Client | None = None,
+) -> dict[str, JsonDict]:
     """component_id -> row, from S3 (or a local directory, for tests).
 
-    Reads the SAME copy the console reads. A local checkout of
+    From S3 it reads both published registries through
+    ``component_registry.load_rows``: the frozen ``observability.d/`` copy and
+    the system-ops ``components/`` copy, the latter winning a repeated
+    component_id. A row declared only in the system-ops registry is still a
+    declaration: reading one copy reported such triggers `undeclared-enabled`.
+    A failed read of EITHER copy raises (``RegistryUnreadable``, a
+    ``RuntimeError``), so this detector exits 2; it is never "that copy has no
+    rows", which would report every trigger it declares as undeclared.
+
+    Reads the SAME copies the console reads. A local checkout of
     `nous-ergon-ops/governance/observability.d/` is deliberately NOT the default:
     this runs in CI for `nousergon-data`, where that checkout does not exist, and
     an optional local path that silently wins when present is how two readers of
     "the registry" end up grading different content.
     """
-    if local_dir is not None:
-        blobs = {p.name: p.read_text(encoding="utf-8") for p in sorted(local_dir.glob("*.yaml"))}
-    else:
-        blobs = _fetch_registry_from_s3()
-    rows: dict[str, JsonDict] = {}
-    for name, text in blobs.items():
-        raw_row = cast(object, yaml.safe_load(text))
-        if not isinstance(raw_row, dict):
-            raise RuntimeError(f"registry object {name} has no component_id")
-        row = cast(JsonDict, raw_row)
-        component_id = row.get("component_id")
-        if not isinstance(component_id, str) or not component_id:
-            raise RuntimeError(f"registry object {name} has no component_id")
-        rows[component_id] = row
-    if not rows:
-        raise RuntimeError(
-            f"the published registry at s3://{REGISTRY_BUCKET}/{REGISTRY_PREFIX} is "
-            "empty — grading a trigger's declaration against an empty registry "
-            "would report every component as undeclared, so this raises instead"
-        )
-    return rows
-
-
-def _fetch_registry_from_s3() -> dict[str, str]:
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        proc = subprocess.run(
-            ["aws", "s3", "sync", f"s3://{REGISTRY_BUCKET}/{REGISTRY_PREFIX}", tmp,
-             "--exclude", "*", "--include", "*.yaml", "--region", REGION],
-            capture_output=True, text=True, check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"aws s3 sync of the published registry: {proc.stderr.strip()}")
-        return {p.name: p.read_text(encoding="utf-8")
-                for p in sorted(Path(tmp).glob("*.yaml"))}
+    if local_dir is None:
+        client = s3 if s3 is not None else cast(
+            component_registry.S3Client,
+            cast(Callable[..., object], getattr(boto3, "client"))("s3", region_name=REGION))
+        return cast(dict[str, JsonDict], component_registry.load_rows(client, REGISTRY_BUCKET))
+    rows = component_registry.merge([{p.name: p.read_text(encoding="utf-8")
+                                      for p in sorted(local_dir.glob("*.yaml"))}],
+                                    str(local_dir))
+    return cast(dict[str, JsonDict], rows)
 
 
 def _lifecycle(row: JsonDict | None) -> str | None:
