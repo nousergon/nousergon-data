@@ -699,8 +699,6 @@ class TestEODSFTopLevelFieldsClosed:
             "drift_result",
             "deploy_drift_degraded_notify",
             "ec2_instance_id",
-            "eod_poll",
-            "eod_result",
             "error",
             "failure_notify",
             "failure_notify_error",
@@ -872,7 +870,7 @@ class TestEODSFTopLevelFieldsClosed:
         "collection_readiness", "collection_readiness_error", "collection_readiness_poll",
         "data_spot_error", "data_spot_failure_notify",
         # EODReconcile, its precondition probe and the heal loop.
-        "eod_result", "eod_poll", "eod_skip_notify", "skip_eod_reconcile",
+        "eod_skip_notify", "skip_eod_reconcile",
         "skip_post_market_data", "precondition_probe", "ec2_instance_id",
         "heal_loop", "heal_collection", "heal_error", "heal_replay_dispatch",
         "heal_replay_dispatch_error", "heal_replay_dispatch_failed_notify",

@@ -473,14 +473,7 @@ def _build_message(
                     exc,
                 )
 
-        # nousergon-data-i5289 (alpha-engine-config#5289 scope item 4): a
-        # post-close RECONCILE SUCCEEDED/DEGRADED terminal (EOD_PIPELINE_NAME is
-        # ne-postclose-reconcile-pipeline since the 2026-09-30 split — the
-        # machine that writes the eod_pnl row) additionally gets its day's
-        # artifacts verified — a "SUCCESS" that did not write eod_pnl.csv is
-        # the failure mode this issue exists to catch. s3_client is already a
-        # real client here (eod is never preflight, so the block above always
-        # provisions one).
+        # Verify the reconcile completion marker on normal and degraded runs.
         if sm_name == EOD_PIPELINE_NAME and (status == "SUCCEEDED" or is_degraded):
             artifact_status = verify_eod_artifacts(s3_client, run_date)
             lines.extend(format_eod_artifact_lines(artifact_status))
