@@ -589,7 +589,7 @@ def market_is_open(sf_region: str, when: str | None = None) -> tuple[bool, dict]
     return bool(body.get("is_market_hours")), body
 
 
-def pipeline_is_preopen(pipeline) -> bool:
+def pipeline_is_preopen(pipeline: Pipeline) -> bool:
     """Only the preopen pipeline can cross the market-hours boundary — the
     postclose one runs after the close by construction."""
     return getattr(pipeline, "sm_arn", "").endswith("ne-preopen-trading-pipeline")
