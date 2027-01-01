@@ -101,6 +101,8 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
+from collections.abc import Mapping
 
 # sys.path insertion (not a package import) so this resolves identically
 # whether run directly (`python scripts/weekday_sf_rerun.py`) or loaded by
@@ -330,6 +332,11 @@ class RerunPlan:
     degraded: list = field(default_factory=list)    # stage names (re-run!)
     failed: list = field(default_factory=list)       # stage names
     skip_flags: dict = field(default_factory=dict)   # flag -> True
+    # Skip flags of DEGRADED stages that the original input carried. A stage
+    # can end degraded although its flag was set (a route that runs before its
+    # gate), so the flag is not evidence that the stage is done: the rerun
+    # sends it as False instead of inheriting it.
+    cleared_flags: list[str] = field(default_factory=list[str])
     warnings: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     # config-I7807: populated only for a preopen recovery started while the
@@ -347,6 +354,8 @@ class RerunPlan:
         if self.emitted_role is not None:
             out["pipeline_role"] = self.emitted_role
         out.update(self.skip_flags)
+        for flag in self.cleared_flags:
+            out[flag] = False
         # alpha-engine-config-I7807. A recovery started while the NYSE session
         # is open halts at MarketHoursBoundary without this field, so a helper
         # whose whole purpose is "recovery is ONE mechanical command"
@@ -385,6 +394,13 @@ def _simulate_reachable_works(pipeline: Pipeline, flags: dict, original_input: d
     return ran
 
 
+def _inherited_degraded_skips(
+    stages: tuple[Stage, ...], degraded: list[str], original_input: Mapping[str, object],
+) -> list[str]:
+    """The skip flags that the original input set for stages that still ended degraded."""
+    return [st.flag for st in stages if st.name in degraded and original_input.get(st.flag) is True]
+
+
 def derive_plan(pipeline: Pipeline, events: list, start_time: datetime | None = None) -> RerunPlan:
     entered = entered_states(events)
     original_input = execution_input(events)
@@ -410,6 +426,9 @@ def derive_plan(pipeline: Pipeline, events: list, start_time: datetime | None = 
         elif stage.work in entered:
             plan.failed.append(stage.name)
 
+    plan.cleared_flags = _inherited_degraded_skips(
+        cast("tuple[Stage, ...]", pipeline.stages), cast("list[str]", plan.degraded), original_input)
+
     if not plan.failed and not plan.degraded:
         plan.warnings.append(
             "no failed or degraded WORK stage identified — the failure was "
@@ -432,7 +451,9 @@ def derive_plan(pipeline: Pipeline, events: list, start_time: datetime | None = 
             "other in scripts/weekday_sf_rerun.py."
         )
 
-    reachable = _simulate_reachable_works(pipeline, plan.skip_flags, original_input, role)
+    reachable = _simulate_reachable_works(
+        pipeline, {**cast("dict[str, bool]", plan.skip_flags), **dict.fromkeys(plan.cleared_flags, False)},
+        original_input, role)
     unreachable_failed = [f for f in plan.failed if f not in reachable]
     if unreachable_failed:
         raise SystemExit(
@@ -587,7 +608,7 @@ def market_is_open(sf_region: str, when: str | None = None) -> tuple[bool, dict]
     return bool(body.get("is_market_hours")), body
 
 
-def pipeline_is_preopen(pipeline) -> bool:
+def pipeline_is_preopen(pipeline: Pipeline) -> bool:
     """Only the preopen pipeline can cross the market-hours boundary — the
     postclose one runs after the close by construction."""
     return getattr(pipeline, "sm_arn", "").endswith("ne-preopen-trading-pipeline")
