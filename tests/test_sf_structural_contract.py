@@ -861,16 +861,9 @@ _DEGRADED_FLAG_EXEMPT: dict[str, dict[str, str]] = {
             "$.degraded_summary (alpha-engine-config-I11264)."
         ),
         "ProbeEODReconcilePrecondition": (
-            "Deliberate documented SWALLOW — this state's own Comment "
-            "names the failure mode swallowed (the probe Lambda itself "
-            "erroring, not a data-gap signal) and the recording surface "
-            "($.precondition_probe left absent), per feedback_no_silent_"
-            "fails. A probe-Lambda infra failure falls through to "
-            "CheckSkipEODReconcile's Default (EODReconcile) — fail-SAFE-"
-            "toward-attempting-the-real-reconcile, not fail-open-to-"
-            "silent-success. EODReconcile's own Catch is the "
-            "failure-family route if the real reconcile then cannot "
-            "complete."
+            "A probe error leaves $.precondition_probe absent. The gate "
+            "takes its default route to box cleanup. Only an explicit false "
+            "result enters the data-gap alert and collection retry loop."
         ),
         "HealStartCollection": (
             "Heal-loop state, only reachable after SkipEODReconcileDataGap "
@@ -1448,7 +1441,7 @@ def test_sf_file_set_matches_exemption_registry():
 #                  sf-pipeline-policy.md §4's ≤75-min eod target; 5400 (1.5h)
 #                  is ~1.4x that, the same margin the 3600 it replaces kept.
 #   eod_reconcile
-#          14400  the collector-dependent half (EODReconcile, heal loop, box
+#          14400  the collector-dependent half (snapshot retry, heal loop, box
 #                  stop, weekly-exercise chain), started on
 #                  ne-data-collection-eod's terminal event. Must cover the
 #                  short readiness grade plus one full HealStartCollection

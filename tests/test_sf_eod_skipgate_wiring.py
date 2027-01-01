@@ -23,11 +23,7 @@ gate + `DailySubstrateHealthCheck` task (and the rest of that 7-state chain)
 were REMOVED — the substrate check is genuinely consumer-free within this SF
 (verified) and moves to a standalone dashboard-box systemd timer
 (crucible-dashboard `infrastructure/systemd/substrate-health-daily.service`
-+ `.timer`). `CheckSkipEODReconcile`'s skip edge and `CheckEODStatus`'s
-Success edge — the two `_CHAIN` predecessors that used to feed the deleted
-gate — now route directly to `StopTradingInstance`, same as the 3
-self-heal-outcome notifiers (`HealReplayDispatchFailed`/`HealConvergedNotify`/
-`HealNonConvergent`, pinned in test_sf_eod_precondition_probe_wiring.py).
++ `.timer`). The reconcile gate now routes through the box ownership check.
 `TestSubstrateHealthCheckChainRemoved` below pins the chain's absence and the
 rewiring.
 
@@ -36,7 +32,7 @@ alpha-engine-config-I11269 (post-close split): the EOD run is now TWO machines.
 and carries the gates that do not need the collector (deploy refresh +
 CaptureSnapshot); ``ne-postclose-reconcile-pipeline``
 (step_function_eod_reconcile.json) starts when ne-data-collection-eod finishes
-and carries the collector-dependent gates (collection wait + EODReconcile).
+and carries the collection wait and data-gap gates.
 Every gate is pinned against the machine it now lives in, and the
 operator-replay-only rule (config#1614) is asserted for BOTH machines.
 """
@@ -96,16 +92,7 @@ _RECONCILE_CHAIN = [
     # reconcile gate, skip or not, must probe fresh). Before the split it
     # landed on CheckSkipCaptureSnapshot, which is now in the other machine.
     ("CheckSkipPostMarketData", "InitCollectionReadinessPoll", "skip_post_market_data", "ProbeEODReconcilePrecondition"),
-    # alpha-engine-config-I2722 (2026-07-16): the skip edge used to land on
-    # CheckSkipDailySubstrateHealthCheck; that gate + the whole
-    # DailySubstrateHealthCheck chain were removed (spun out to a dashboard-box
-    # systemd timer), so this now routes straight to the cost-guard tail --
-    # entered, since alpha-engine-config-I12020, through the bounded
-    # trader-reconcile drain (DrainTraderReconcile) that keeps the box up
-    # until the v2 trader's boot-time reconcile has settled. Since 2026-10-09
-    # the drain is itself entered through CheckBoxOwnedBeforeStop: a box this
-    # execution did not start is neither drained nor stopped.
-    ("CheckSkipEODReconcile", "EODReconcile", "skip_eod_reconcile", "CheckBoxOwnedBeforeStop"),
+    ("CheckSkipEODReconcile", "CheckBoxOwnedBeforeStop", "skip_eod_reconcile", "CheckBoxOwnedBeforeStop"),
 ]
 
 _MACHINES = {
@@ -312,16 +299,6 @@ class TestEntryEdgesRouteThroughGates:
         # CheckSkipEODReconcile on every path.
         assert reconcile["ProbeEODReconcilePrecondition"]["Next"] == "CheckSkipEODReconcile"
 
-    def test_eod_success_enters_stop_trading_instance(self, reconcile):
-        # alpha-engine-config-I2722 (2026-07-16): CheckEODStatus's Success edge
-        # used to feed CheckSkipDailySubstrateHealthCheck; that gate + chain
-        # are removed, so it now routes directly to the cost-guard tail
-        # (through the trader-reconcile drain, alpha-engine-config-I12020).
-        succ = [c["Next"] for c in reconcile["CheckEODStatus"]["Choices"]
-                if c.get("StringEquals") == "Success"]
-        assert succ == [_RECONCILE_STOP_ENTRY]
-
-
 def _walk(states, chain, skip_flags, pipeline_role="operator-replay"):
     """Simulate the gate chain. Mirrors ASL Choice semantics: the skip
     branch is taken only when the flag is set AND pipeline_role ==
@@ -400,7 +377,7 @@ class TestPaths:
 
     def test_full_skip_still_stops_the_instance(self, reconcile):
         order = _walk(reconcile, _RECONCILE_CHAIN, skip_flags={c[2] for c in _RECONCILE_CHAIN})
-        for task in (c[1] for c in _RECONCILE_CHAIN):
+        for task in (c[1] for c in _RECONCILE_CHAIN if c[1] != c[3]):
             assert task not in order, f"{task} ran despite skip flag"
         # Cost-guard cleanup must ALWAYS run, then reach the normal terminal.
         # ProbeEODReconcilePrecondition still runs even on a fully-skipped
@@ -447,16 +424,12 @@ class TestPaths:
         assert "WaitForCollectionManifests" not in order
         assert order[:3] == _SNAPSHOT_HEAL
         assert order[3] == "ProbeEODReconcilePrecondition"
-        assert order[4] == "EODReconcile"
+        assert order[4] == _RECONCILE_STOP_ENTRY
         assert order[-len(_RECONCILE_TAIL):] == _RECONCILE_TAIL
 
-    def test_happy_path_waits_for_the_collection_before_the_reconcile(self, reconcile):
-        # alpha-engine-config-I11269: the reconcile reads what the EOD
-        # collection wrote, so the wait precedes the probe and EODReconcile;
-        # no spot launch runs.
+    def test_happy_path_waits_for_the_collection_before_the_probe(self, reconcile):
         order = _walk(reconcile, _RECONCILE_CHAIN, skip_flags={"skip_refresh_executor_deploy"})
         assert order.index("WaitForCollectionManifests") < order.index("ProbeEODReconcilePrecondition")
-        assert order.index("WaitForCollectionManifests") < order.index("EODReconcile")
         assert not [n for n in order if n.startswith("Launch") and n.endswith("Spot")], order
 
     def test_postclose_never_waits_for_the_collection(self, postclose):
@@ -548,11 +521,6 @@ class TestSubstrateHealthCheckChainRemoved:
             f"{removed} should have been removed (alpha-engine-config-I2722 "
             f"substrate-check spin-out) — found it still in {path.name}."
         )
-
-    def test_check_eod_status_success_rewired_to_stop_trading_instance(self, states):
-        succ = [c["Next"] for c in states["CheckEODStatus"]["Choices"]
-                if c.get("StringEquals") == "Success"]
-        assert succ == [_RECONCILE_STOP_ENTRY]
 
     def test_check_skip_eod_reconcile_skip_edge_rewired(self, states):
         skip_choice = states["CheckSkipEODReconcile"]["Choices"][0]

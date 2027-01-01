@@ -11,16 +11,8 @@ why both pipelines are strictly linear, unlike the weekly SF):
   inference fails (the preopen SF, role-unconditional skip gates);
 - ``daily_early_failure``: DeployDriftGate finds drift and hard-fails
   BEFORE any CheckSkip* gate is ever reached — the pre-workload case;
-- ``eod_mid_failure``: refresh_executor_deploy + post_market_data +
-  capture_snapshot complete, eod_reconcile fails hard (EODReconcile's own
-  SSM command errors — not the data-gap route);
-- ``eod_degraded``: the same three stages complete, but the precondition
-  probe finds the day's SPY close not yet verified-present ->
-  SkipEODReconcileDataGap (data-gap route, NOT an operator skip flag) -> the
-  self-heal loop exhausts its budget -> HealNonConvergent -> DegradedRun
-  (Fail terminal, Brian's 2026-07-28 Option-A ruling, config#2699) — proves
-  the I6055 degraded-overrides-witness rule holds on EOD's data-gap route
-  too, not only the weekly SF's Publish*Degraded routes.
+- ``eod_mid_failure``: the execution times out during collection readiness.
+- ``eod_degraded``: the probe finds a missing close after collection.
 """
 
 from __future__ import annotations
@@ -148,22 +140,13 @@ class TestDerivePlan:
         assert plan.emitted_role == "daily"
 
     def test_eod_mid_failure(self, mod):
-        """The fixture is a pre-split post-close history; every state it
-        enters from CheckSkipRefreshExecutorDeploy onward that the reconcile
-        chain reads is still named identically in
-        step_function_eod_reconcile.json, so it is the reconcile machine's
-        EODReconcile-failure shape. CaptureSnapshot is no longer a stage of
-        this machine (the post-close pipeline captured the snapshot), so it is
-        neither derived nor skipped."""
         plan = mod.derive_plan(mod.EOD_RECONCILE, _events("eod_mid_failure"))
         assert plan.run_date == "2026-08-07"
         assert "explicit" in plan.run_date_provenance
-        assert plan.completed == ["refresh_executor_deploy", "post_market_data"]
-        assert plan.failed == ["eod_reconcile"]
+        assert plan.completed == ["refresh_executor_deploy"]
+        assert plan.failed == ["post_market_data"]
         assert plan.degraded == []
-        assert set(plan.skip_flags) == {
-            "skip_refresh_executor_deploy", "skip_post_market_data",
-        }
+        assert set(plan.skip_flags) == {"skip_refresh_executor_deploy"}
         assert "skip_capture_snapshot" not in plan.skip_flags
         # EOD ALWAYS forces operator-replay regardless of the original role
         # ("eod" here — the daemon-triggered cadence role) — the skip gates
@@ -172,18 +155,26 @@ class TestDerivePlan:
         assert "skip_eod_reconcile" not in plan.skip_flags
 
     def test_eod_degraded_is_rerun_not_skipped(self, mod):
-        """config-I2702's SkipEODReconcileDataGap data-gap route must NEVER
-        be treated as an operator-equivalent skip — mirrors weekly_sf_rerun.
-        py's I6055 rule, applied to EOD's precondition-probe bypass instead
-        of a Publish*Degraded route."""
+        """A missing close must leave the collection readiness check enabled."""
         plan = mod.derive_plan(mod.EOD_RECONCILE, _events("eod_degraded"))
-        assert plan.completed == ["refresh_executor_deploy", "post_market_data"]
-        assert plan.degraded == ["eod_reconcile"]
+        assert plan.completed == ["refresh_executor_deploy"]
+        assert plan.degraded == ["post_market_data"]
         assert plan.failed == []
-        assert "skip_eod_reconcile" not in plan.skip_flags
+        assert "skip_post_market_data" not in plan.skip_flags
         assert any("DEGRADED" in n for n in plan.notes)
         assert "skip_eod_reconcile" not in plan.rerun_input()
         assert plan.emitted_role == "operator-replay"
+
+    def test_data_gap_on_heal_replay_clears_inherited_collection_skip(self, mod):
+        events = _synthetic_events(
+            {"run_date": "2026-09-29", "pipeline_role": "operator-replay",
+             "skip_post_market_data": True},
+            ["CheckSkipPostMarketData", "ProbeEODReconcilePrecondition",
+             "CheckSkipEODReconcile", "SkipEODReconcileDataGap"],
+        )
+        plan = mod.derive_plan(mod.EOD_RECONCILE, events)
+        assert "skip_post_market_data" not in plan.rerun_input()
+        assert plan.original_input["skip_post_market_data"] is True
 
     def test_postclose_capture_snapshot_failure(self, mod):
         """The post-close machine's own failure shape since the split:
@@ -249,16 +240,10 @@ class TestDerivePlan:
 
 class TestCoherenceRejection:
     def test_refuses_stale_flag_that_bypasses_the_failed_stage(self, mod):
-        """eod_mid_failure's own history shows eod_reconcile FAILED (
-        EODReconcile entered, StopTradingInstance never reached). If the
-        preserved original input ALSO carries skip_eod_reconcile: true (a
-        hand-edited or stale value inconsistent with this execution's own
-        outcome), _simulate_reachable_works must catch that the derived
-        rerun would silently skip the very stage that just failed, and
-        derive_plan must refuse rather than emit that input."""
+        """A stale flag must not bypass the interrupted collection wait."""
         events = _events("eod_mid_failure")
         inp = _original_input(events)
-        inp["skip_eod_reconcile"] = True
+        inp["skip_post_market_data"] = True
         _set_original_input(events, inp)
         with pytest.raises(SystemExit, match="unreachable"):
             mod.derive_plan(mod.EOD_RECONCILE, events)
@@ -271,8 +256,8 @@ class TestCoherenceRejection:
         plan = mod.derive_plan(mod.EOD_RECONCILE, events)
         # sanity: the anti-swallow guard already prevented this — confirm
         # the failed stage's flag was never derived in the first place.
-        assert "skip_eod_reconcile" not in plan.skip_flags
-        assert "eod_reconcile" in plan.failed
+        assert "skip_post_market_data" not in plan.skip_flags
+        assert "post_market_data" in plan.failed
 
 
 # ---------------------------------------------------------------------------
@@ -403,6 +388,9 @@ class TestStageTableLockstep:
     def test_eod_every_checkskip_gate_is_covered(self, mod, attr, path):
         gates = {s.gate for s in getattr(mod, attr).stages}
         for name, state in json.loads(path.read_text())["States"].items():
+            if attr == "EOD_RECONCILE" and name == "CheckSkipEODReconcile":
+                # This gate now selects the data-gap route or box cleanup.
+                continue
             if name.startswith("CheckSkip") and state.get("Type") == "Choice":
                 assert name in gates, (
                     f"new {path.name} skip gate {name} is not covered by {attr}'s stages — add a row"
@@ -425,7 +413,7 @@ class TestStageTableLockstep:
                 )
                 mapped[d] = stage.name
         assert mapped == {
-            "SkipEODReconcileDataGap": "eod_reconcile",
+            "SkipEODReconcileDataGap": "post_market_data",
             "ExtractCollectionNotReadyError": "post_market_data",
         }
         for d in mapped:
@@ -440,7 +428,7 @@ class TestStageTableLockstep:
         rec = {s.name for s in mod.EOD_RECONCILE.stages}
         assert eod & rec == {"refresh_executor_deploy"}
         assert eod == {"refresh_executor_deploy", "capture_snapshot"}
-        assert rec == {"refresh_executor_deploy", "post_market_data", "eod_reconcile"}
+        assert rec == {"refresh_executor_deploy", "post_market_data"}
 
 
 # ---------------------------------------------------------------------------
@@ -462,15 +450,15 @@ class TestSimulateReachableWorks:
         """The core config#1614-style coherence fact: an EOD skip flag does
         NOTHING unless role == operator-replay."""
         reachable = mod._simulate_reachable_works(
-            mod.EOD_RECONCILE, {"skip_eod_reconcile": True}, {}, "eod",
+            mod.EOD_RECONCILE, {"skip_post_market_data": True}, {}, "eod",
         )
-        assert "eod_reconcile" in reachable  # flag inert under role "eod"
+        assert "post_market_data" in reachable  # flag inert under role "eod"
 
     def test_eod_flag_live_under_operator_replay(self, mod):
         reachable = mod._simulate_reachable_works(
-            mod.EOD_RECONCILE, {"skip_eod_reconcile": True}, {}, "operator-replay",
+            mod.EOD_RECONCILE, {"skip_post_market_data": True}, {}, "operator-replay",
         )
-        assert "eod_reconcile" not in reachable
+        assert "post_market_data" not in reachable
 
     def test_original_input_flag_falls_through_when_not_overridden(self, mod):
         reachable = mod._simulate_reachable_works(

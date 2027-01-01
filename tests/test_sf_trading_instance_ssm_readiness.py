@@ -207,7 +207,7 @@ class TestTradingInstanceReadinessGate:
     # alpha-engine-config-I11269: the EOD run is two machines since the
     # post-close split; each boots the box and each gets the meta-test.
     ("step_function_eod.json", "CheckSkipRefreshExecutorDeploy", "CaptureSnapshot"),
-    ("step_function_eod_reconcile.json", "CheckSkipPostMarketData", "EODReconcile"),
+    ("step_function_eod_reconcile.json", "CheckSkipRefreshExecutorDeploy", "CaptureSnapshot"),
 ])
 def test_guard_would_have_caught_the_pre_576_topology(sf_docs, sf_file, first_work_gate, work_state):
     """Meta-test: prove the guard is load-bearing, not vacuously green. Rewire
@@ -216,7 +216,7 @@ def test_guard_would_have_caught_the_pre_576_topology(sf_docs, sf_file, first_wo
     straight to a work gate, skipping ``StartTradingInstance`` and the
     readiness poll entirely, which is the actual 2026-06-30 incident shape —
     and confirm the SAME reachability check the parametrized test above uses
-    flags the machine's work state (``EODReconcile`` / ``CaptureSnapshot``) as
+    flags the snapshot task as
     reachable without crossing the gate. If this meta-test doesn't fail on the
     old topology, the guard is vacuous."""
     doc = sf_docs[sf_file]

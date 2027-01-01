@@ -6,7 +6,7 @@ day's CaptureSnapshot artifact is missing — regardless of trading-box state
 (StartTradingInstance boots it either way). Since the alpha-engine-config-I11269
 follow-up split, the same Lambda also starts ne-postclose-reconcile-pipeline:
 on ne-data-collection-eod's terminal event, and from a 02:15 UTC reconcile
-backstop keyed on the eod_pnl row. No-op otherwise; fail-loud on AWS errors.
+backstop keyed on the completion marker. No-op otherwise; fail-loud on AWS errors.
 """
 
 from __future__ import annotations
@@ -103,20 +103,20 @@ class TestHandler:
     TRADING_NOW = datetime(2026, 6, 25, 22, 30, tzinfo=timezone.utc)  # Thursday
 
     def _run(self, *, trading_day=True, box="running", eod_started=None,
-             row_present=False, running=False, backstop_fired=False):
+             snapshot_present=False, running=False, backstop_fired=False):
         with patch("index.datetime") as dt, \
              patch("index.is_trading_day", return_value=trading_day), \
              patch("index.last_closed_trading_day", return_value=self.TRADING_NOW.date()), \
              patch("index._trading_box_running", return_value=(box == "running")), \
              patch("index._eod_running", return_value=running), \
-             patch("index._snapshot_present", return_value=row_present), \
+             patch("index._snapshot_present", return_value=snapshot_present), \
              patch("index._backstop_already_fired_today", return_value=backstop_fired), \
              patch("index._start_eod", return_value="arn:exec:backstop") as start:
             dt.now.return_value = self.TRADING_NOW
             result = index.handler({}, None)
         return result, start
 
-    def test_starts_eod_when_box_up_and_no_row(self):
+    def test_starts_eod_when_box_up_and_no_snapshot(self):
         # box running + no execution + trading day -> dispatch (existing
         # behavior preserved), tagged triggered_by="backstop".
         result, start = self._run(box="running", eod_started=None)
@@ -136,12 +136,8 @@ class TestHandler:
         start.assert_called_once_with(self.TRADING_NOW.date().isoformat(), "backstop-box-stopped")
 
     def test_noop_when_the_snapshot_is_present(self):
-        # The artifact decides, regardless of box state. Since the 2026-09-30
-        # split the post-close pipeline's artifact is the snapshot; keying on
-        # the eod_pnl row would re-dispatch it every day before the reconcile
-        # half (18:15 ET collection onward) had written the row.
         for box in ("running", "stopped"):
-            result, start = self._run(box=box, row_present=True)
+            result, start = self._run(box=box, snapshot_present=True)
             assert result["action"] == "noop"
             assert result["reason"] == "snapshot_present"
             start.assert_not_called()
@@ -149,17 +145,15 @@ class TestHandler:
     def test_an_execution_that_ran_and_produced_no_snapshot_is_redispatched(self):
         """The I7582 principle — the ARTIFACT decides, not the fact that an
         execution started — on the post-close half: a post-close run that ended
-        without writing the snapshot must be redispatched. (The 2026-08-17
-        eod_pnl-row case now belongs to the reconcile backstop — see
-        TestReconcileBackstop.test_THE_2026_08_17_CASE_*.)"""
-        result, start = self._run(box="stopped", row_present=False, running=False)
+        without writing the snapshot must be redispatched."""
+        result, start = self._run(box="stopped", snapshot_present=False, running=False)
         assert result["action"] == "started_eod"
         start.assert_called_once()
 
     def test_noop_while_an_eod_is_still_running(self):
         """A degraded run still inside its self-heal loop must not be
         re-dispatched underneath itself."""
-        result, start = self._run(running=True, row_present=False)
+        result, start = self._run(running=True, snapshot_present=False)
         assert result["action"] == "noop"
         assert result["reason"] == "eod_currently_running"
         start.assert_not_called()
@@ -167,15 +161,15 @@ class TestHandler:
     def test_one_retry_per_day_then_page(self):
         """A second miss is a page, not another trading-box boot. Without this
         the outcome predicate would re-dispatch on every firing for as long as
-        the row stayed missing."""
-        result, start = self._run(row_present=False, backstop_fired=True)
+        the snapshot stayed missing."""
+        result, start = self._run(snapshot_present=False, backstop_fired=True)
         assert result["action"] == "noop"
         assert result["reason"] == "backstop_already_fired_and_snapshot_still_missing"
         start.assert_not_called()
 
     def test_running_is_checked_before_the_artifact(self):
         """Cheapest and most decisive first: a RUNNING execution may still be
-        about to write the row, so reading S3 to decide is both wasted and
+        about to write the snapshot, so reading S3 to decide is both wasted and
         misleading."""
         with patch("index.datetime") as dt, \
              patch("index.is_trading_day", return_value=True), \
@@ -195,7 +189,7 @@ class TestHandler:
 
     def test_snapshot_present_checked_before_box_state(self):
         # The artifact predicate is decisive on its own — box state must not
-        # even be consulted once the row is confirmed (avoids an unnecessary
+        # even be consulted once the snapshot is confirmed (avoids an unnecessary
         # EC2 describe_instances call on the common no-op path).
         with patch("index.datetime") as dt, \
              patch("index.is_trading_day", return_value=True), \
@@ -420,40 +414,46 @@ class TestReconcileBackstop:
     NOW = datetime(2026, 9, 30, 2, 15, tzinfo=timezone.utc)
 
     def _run(self, *, trading_day=True, reconcile_running=False, collection_running=False,
-             row_present=False, fired=False):
+             marker_present=False, fired=False, start_error=None):
         with patch("index.datetime") as dt, \
              patch("index.is_trading_day", return_value=trading_day) as itd, \
              patch("index._reconcile_running", return_value=reconcile_running), \
              patch("index._collection_running", return_value=collection_running), \
-             patch("index._eod_did_its_job", return_value=row_present), \
+             patch("index._eod_did_its_job", return_value=marker_present), \
              patch("index._reconcile_backstop_already_fired", return_value=fired), \
-             patch("index._start_reconcile", return_value="arn:exec:rb") as start, \
+             patch("index._start_reconcile", return_value="arn:exec:rb", side_effect=start_error) as start, \
              patch("index._start_eod") as start_eod:
             dt.now.return_value = self.NOW
             result = index.handler({"mode": "reconcile-backstop"}, None)
         start_eod.assert_not_called()
         return result, start, itd
 
-    def test_starts_the_reconcile_when_the_row_is_missing(self):
+    def test_starts_the_reconcile_when_the_marker_is_missing(self):
         result, start, itd = self._run()
         assert result["action"] == "started_reconcile"
         assert result["trading_day"] == "2026-09-29"
         itd.assert_called_once_with(datetime(2026, 9, 29).date())
         assert start.call_args.args[0] == "2026-09-29"
         assert start.call_args.args[1] == "reconcile-backstop"
-        assert start.call_args.args[2].startswith("eod-reconcile-backstop-2026-09-29-")
+        assert start.call_args.args[2] == "eod-reconcile-backstop-2026-09-29-scheduled"
 
-    def test_THE_2026_08_17_CASE_a_run_that_produced_no_row_is_redispatched(self):
-        """The defect alpha-engine-config-I7582 exists for, re-homed with the
-        eod_pnl row it keys on: an execution RAN and wrote no row (2026-08-17:
-        DegradedRun, no EODReconcile). The backstop must start the reconcile."""
-        result, start, _ = self._run(row_present=False)
-        assert result["action"] == "started_reconcile"
-        start.assert_called_once()
+    def test_concurrent_backstop_already_finished_is_a_noop(self):
+        result, _, _ = self._run(start_error=_ClientError("ExecutionAlreadyExists"))
+        assert result["reason"] == "backstop_already_fired"
 
-    def test_noop_when_the_row_is_present(self):
-        result, start, _ = self._run(row_present=True)
-        assert result["reason"] == "eod_row_present"
+    def test_backstop_start_denied_is_not_a_duplicate(self):
+        with pytest.raises(_ClientError):
+            self._run(start_error=_ClientError("AccessDeniedException"))
+
+    def test_unreadable_marker_cannot_authorize_another_start(self):
+        s3 = MagicMock()
+        s3.head_object.side_effect = _ClientError("AccessDenied", 403)
+        with pytest.raises(RuntimeError, match="Could not verify"):
+            index._eod_did_its_job("2026-09-29", s3)
+
+    def test_noop_when_the_marker_is_present(self):
+        result, start, _ = self._run(marker_present=True)
+        assert result["reason"] == "completion_marker_present"
         start.assert_not_called()
 
     def test_noop_while_a_reconcile_is_running(self):
@@ -470,7 +470,7 @@ class TestReconcileBackstop:
 
     def test_one_retry_per_day_then_page(self):
         result, start, _ = self._run(fired=True)
-        assert result["reason"] == "backstop_already_fired_and_row_still_missing"
+        assert result["reason"] == "backstop_already_fired_and_marker_still_missing"
         start.assert_not_called()
 
     def test_not_a_trading_day(self):

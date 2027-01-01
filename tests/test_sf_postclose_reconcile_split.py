@@ -23,7 +23,7 @@ After, two machines:
   started by the eod-backstop Lambda when ``ne-data-collection-eod`` reaches a
   terminal state (``alpha-engine-eod-reconcile-trigger``), or by the 02:15 UTC
   backstop (``alpha-engine-eod-reconcile-backstop-daily``). Short readiness
-  guard, precondition probe, EODReconcile or the heal loop, box stop, the
+  guard, precondition probe, the heal loop, box stop, the
   weekly exercise launch, completion marker.
 
 This file pins the shape of the split; the per-stage wiring stays pinned in
@@ -105,8 +105,7 @@ _COLLECTOR_DEPENDENT = {
     "CheckCollectionReadinessBudget", "CollectionReadinessPollWait",
     "IncrementCollectionReadinessPoll", "ExtractCollectionNotReadyError",
     "ExtractDataSpotError", "SetDataSpotDegradedFlag", "PublishDataSpotFailureImmediate",
-    "ProbeEODReconcilePrecondition", "CheckSkipEODReconcile", "EODReconcile", "WaitForEOD",
-    "CheckEODStatus", "EODStatusError", "EODWait", "SkipEODReconcileDataGap",
+    "ProbeEODReconcilePrecondition", "CheckSkipEODReconcile", "SkipEODReconcileDataGap",
     "SetDegradedFlag", "CheckHealLoopEligible", "InitHealLoop", "HealLoopGate",
     "HealStartCollection", "HealReProbe", "HealCheckConverged", "HealLoopIncrement",
     "HealDispatchReplay", "HealReplayDispatchFailed", "HealConvergedNotify",
@@ -296,8 +295,6 @@ def test_each_machine_writes_its_own_completion_marker(path, name):
 
 
 def test_the_eod_artifact_check_follows_the_reconcile_marker():
-    """eod_pnl.csv is produced by EODReconcile, so the notifier / watchdog
-    artifact verification keys on the machine that runs it."""
     src = (INFRA / "lambdas" / "eod_artifact_verification.py").read_text(encoding="utf-8")
     assert f'EOD_PIPELINE_NAME = "{RECONCILE_NAME}"' in src
 
