@@ -533,9 +533,9 @@ def run_sweep(
         declared_off = declared_off_map(rows)
         event_driven = event_driven_ids(rows)
     except Exception as exc:  # noqa: BLE001 — fail toward paging: default floor, no declared_off
-        logger.warning("component registry unreadable; grading by the clock: %s", exc)
+        logger.warning("component registry unreadable; grading by the clock: %s", type(exc).__name__)
         substrates, declared_off, event_driven = {}, {}, set()
-        notes.append(f"component registry unreadable ({type(exc).__name__}: {exc}); "
+        notes.append(f"component registry unreadable ({type(exc).__name__}); "
                      "every envelope graded on the default floor and none as "
                      "declared_off")
 

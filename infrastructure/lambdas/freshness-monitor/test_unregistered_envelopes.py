@@ -706,3 +706,17 @@ def test_handler_does_not_page_on_an_idle_drain(monkeypatch):
     _, publish_mock, rows = _run_handler(monkeypatch, objects)
     assert _row(rows, ue.SWEEP_ARTIFACT_ID)["state"] == "fresh"
     assert not publish_mock.called
+
+
+def test_an_impossible_date_in_the_registry_is_reported_without_its_value():
+    """PyYAML raises ValueError, not YAMLError, for 2028-02-30; its text holds
+    the value, which must reach neither the log nor the stored report."""
+    s3 = _FakeS3({
+        "ops/checks/odd/latest.json": _envelope_obj(1),
+        "ops/registry/components/odd.yaml": (
+            NOW, b"component_id: odd\nlifecycle: in-service\nlifecycle_reexam: 2028-02-30\n"),
+    })
+    _, _, report = ue.run_sweep(s3, BUCKET, [], NOW)
+    notes = " ".join(report["notes"])
+    assert "registry unreadable (RegistryUnreadable)" in notes
+    assert "2028" not in notes and "day is out of range" not in notes

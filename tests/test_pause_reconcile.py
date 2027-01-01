@@ -1209,3 +1209,11 @@ def test_a_rule_whose_target_is_not_an_in_service_component_is_still_undeclared(
     )
     assert ("undeclared-enabled", "fn-drill") in [(f["kind"], f["trigger"]) for f in findings]
     assert noted == []
+
+
+def test_an_impossible_date_in_a_registry_row_stops_the_detector_without_its_value(mod):
+    """PyYAML raises ValueError, not YAMLError, for 2028-02-30: it must still
+    be RegistryUnreadable (exit 2), and its message must not hold the value."""
+    s3 = _FakeS3({_COMPONENTS + "odd.yaml": "component_id: odd\nlifecycle_reexam: 2028-02-30\n"})
+    with pytest.raises(RuntimeError, match=r"odd\.yaml is not YAML \(ValueError\)$"):
+        mod.load_registry(s3=s3)

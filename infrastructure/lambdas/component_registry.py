@@ -101,7 +101,8 @@ def merge(sources: Iterable[Mapping[str, str | bytes]], where: str) -> dict[str,
         for name, text in blobs.items():
             try:
                 loaded = cast(object, yaml.safe_load(text))
-            except yaml.YAMLError as exc:
+            # Not only YAMLError: an impossible date in a scalar raises ValueError. Its text may hold the value.
+            except Exception as exc:  # noqa: BLE001 — any parse failure is "unreadable", never a row
                 raise RegistryUnreadable(f"registry object {name} is not YAML ({type(exc).__name__})") from exc
             if not isinstance(loaded, dict):
                 raise RegistryUnreadable(f"registry object {name} has no component_id")
