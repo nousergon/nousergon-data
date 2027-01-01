@@ -192,24 +192,15 @@ class TestRefreshHoistedToChokepoint:
         assert online == ["CheckSkipRefreshExecutorDeploy"]
 
 
-class TestReconcileNoLongerCarriesInlineRefresh:
-    """#574's per-step boot-pull is removed from EODReconcile — the top-level
-    RefreshExecutorDeploy chokepoint subsumes it (config#1549)."""
+class TestReconcileNoLongerRunsTheV1Reconcile:
+    """The v1 reconcile step is retired: EODReconcile is a Pass that runs
+    nothing on the trading box, so neither a boot-pull nor the reconcile
+    script can come back inside it."""
 
-    def test_eod_reconcile_has_no_inline_boot_pull(self, reconcile_states):
-        params = reconcile_states["EODReconcile"]["Parameters"]["Parameters"]
-        # EODReconcile uses commands.$ (States.Array/States.Format for $.run_date).
-        blob = params.get("commands.$") or json.dumps(params.get("commands", []))
-        assert "boot-pull.sh" not in blob, (
-            "EODReconcile must NOT carry an inline boot-pull refresh — it is "
-            "hoisted to RefreshExecutorDeploy at the top of the pipeline "
-            "(config#1549). Leaving both would double-refresh."
-        )
-
-    def test_eod_reconcile_still_runs_reconcile(self, reconcile_states):
-        params = reconcile_states["EODReconcile"]["Parameters"]["Parameters"]
-        blob = params.get("commands.$") or json.dumps(params.get("commands", []))
-        assert "executor/eod_reconcile.py" in blob
+    def test_eod_reconcile_runs_nothing(self, reconcile_states):
+        state = reconcile_states["EODReconcile"]
+        assert state["Type"] == "Pass"
+        assert "executor/eod_reconcile.py" not in json.dumps(reconcile_states)
 
 
 class TestConditionalRefresh:

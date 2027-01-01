@@ -105,8 +105,7 @@ _COLLECTOR_DEPENDENT = {
     "CheckCollectionReadinessBudget", "CollectionReadinessPollWait",
     "IncrementCollectionReadinessPoll", "ExtractCollectionNotReadyError",
     "ExtractDataSpotError", "SetDataSpotDegradedFlag", "PublishDataSpotFailureImmediate",
-    "ProbeEODReconcilePrecondition", "CheckSkipEODReconcile", "EODReconcile", "WaitForEOD",
-    "CheckEODStatus", "EODStatusError", "EODWait", "SkipEODReconcileDataGap",
+    "ProbeEODReconcilePrecondition", "CheckSkipEODReconcile", "EODReconcile", "SkipEODReconcileDataGap",
     "SetDegradedFlag", "CheckHealLoopEligible", "InitHealLoop", "HealLoopGate",
     "HealStartCollection", "HealReProbe", "HealCheckConverged", "HealLoopIncrement",
     "HealDispatchReplay", "HealReplayDispatchFailed", "HealConvergedNotify",
@@ -114,6 +113,8 @@ _COLLECTOR_DEPENDENT = {
 }
 
 _RECONCILE_ONLY = _COLLECTOR_DEPENDENT | {
+    # An unconfirmed close ends the reconcile degraded, with one alert.
+    "SetPreconditionUnconfirmedDegraded", "PublishPreconditionUnconfirmed",
     # The weekly exercise tail after the box stop.
     "ReadExerciseCadence", "SetCadenceReadDegraded",
     "PublishCadenceReadDegraded", "CheckExerciseCadence", "SetCadenceUnknownValueDegraded",

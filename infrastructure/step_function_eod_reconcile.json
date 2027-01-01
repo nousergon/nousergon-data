@@ -589,135 +589,9 @@
       "Next": "DescribeInstanceInfo"
     },
     "EODReconcile": {
-      "Type": "Task",
-      "Comment": "Run EOD reconciliation on trading EC2 \u2014 reads closes from ArcticDB + state from the S3 snapshot ne-postclose-trading-pipeline captured at the close (no live IB), computes P&L, writes the day's trades/eod_pnl.csv row, sends email. pipefail surfaces python crashes that tee would otherwise mask. Deploy-freshness is guaranteed UPSTREAM by this pipeline's own RefreshExecutorDeploy chokepoint (config#1549). eod_reconcile.py's ExecutorPreflight deploy-drift guard remains the authoritative fail-loud gate, and a missing snapshot (post-close pipeline failed twice) fails here loudly by design \u2014 there is no live-IB fallback.",
-      "Resource": "arn:aws:states:::aws-sdk:ssm:sendCommand",
-      "Parameters": {
-        "DocumentName": "AWS-RunShellScript",
-        "InstanceIds.$": "$.trading_instance_id",
-        "Parameters": {
-          "commands.$": "States.Array('set -o pipefail', 'cd /home/ec2-user/alpha-engine', 'export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1', 'export ALPHA_ENGINE_DEPLOYED=1', 'export FLOW_DOCTOR_ENABLED=1', 'source .venv/bin/activate', States.Format('python -m krepis.ssm_log_capture run --correlation-id {} --slug eod --log /var/log/eod.log -- python executor/eod_reconcile.py --date {}', $$.Execution.Name, $.run_date))",
-          "executionTimeout": [
-            "600"
-          ]
-        },
-        "TimeoutSeconds": 600
-      },
-      "TimeoutSeconds": 660,
-      "Retry": [
-        {
-          "ErrorEquals": [
-            "States.TaskFailed"
-          ],
-          "MaxAttempts": 1,
-          "IntervalSeconds": 30,
-          "BackoffRate": 1.0
-        }
-      ],
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "Next": "HandleFailure",
-          "ResultPath": "$.error"
-        }
-      ],
-      "ResultPath": "$.eod_result",
-      "Next": "WaitForEOD"
-    },
-    "WaitForEOD": {
-      "Type": "Task",
-      "Resource": "arn:aws:states:::aws-sdk:ssm:getCommandInvocation",
-      "Parameters": {
-        "CommandId.$": "$.eod_result.Command.CommandId",
-        "InstanceId.$": "$.trading_instance_id[0]"
-      },
-      "TimeoutSeconds": 60,
-      "Retry": [
-        {
-          "ErrorEquals": [
-            "Ssm.InvocationDoesNotExistException",
-            "Ssm.InvocationDoesNotExist"
-          ],
-          "MaxAttempts": 10,
-          "IntervalSeconds": 10,
-          "BackoffRate": 1.5
-        },
-        {
-          "ErrorEquals": [
-            "Ssm.SdkClientException",
-            "States.Timeout"
-          ],
-          "MaxAttempts": 2,
-          "IntervalSeconds": 5,
-          "BackoffRate": 1.5
-        }
-      ],
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "Next": "HandleFailure",
-          "ResultPath": "$.error"
-        }
-      ],
-      "ResultSelector": {
-        "Status.$": "$.Status",
-        "ResponseCode.$": "$.ResponseCode",
-        "StatusDetails.$": "$.StatusDetails",
-        "CommandId.$": "$.CommandId",
-        "InstanceId.$": "$.InstanceId"
-      },
-      "ResultPath": "$.eod_poll",
-      "Next": "CheckEODStatus"
-    },
-    "CheckEODStatus": {
-      "Type": "Choice",
-      "Comment": "Default routes to HandleFailure so any unexpected SSM status (Failed, Cancelled, TimedOut, ...) is surfaced, not silently swallowed.",
-      "Choices": [
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Success",
-          "Next": "CheckBoxOwnedBeforeStop"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "InProgress",
-          "Next": "EODWait"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Pending",
-          "Next": "EODWait"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Delayed",
-          "Next": "EODWait"
-        }
-      ],
-      "Default": "EODStatusError"
-    },
-    "EODStatusError": {
       "Type": "Pass",
-      "Comment": "Choice Default path \u2014 synthesize $.error from poll result so HandleFailure's JsonToString($.error) has something to stringify.",
-      "Parameters": {
-        "source": "eod_status",
-        "status.$": "$.eod_poll.Status",
-        "status_details.$": "$.eod_poll.StatusDetails",
-        "response_code.$": "$.eod_poll.ResponseCode",
-        "command_id.$": "$.eod_poll.CommandId",
-        "instance_id.$": "$.eod_poll.InstanceId"
-      },
-      "ResultPath": "$.error",
-      "Next": "HandleFailure"
-    },
-    "EODWait": {
-      "Type": "Wait",
-      "Seconds": 10,
-      "Next": "WaitForEOD"
+      "Comment": "Retired 2027-01: the v1 reconcile no longer runs. It compared the old book with an account that the new trader trades, failed every evening, and nothing read its result. The state keeps its name, and the routes into it, until nousergon-lib's pipeline registry no longer names it; then it goes.",
+      "Next": "CheckBoxOwnedBeforeStop"
     },
     "CheckSkipRefreshExecutorDeploy": {
       "Type": "Choice",
@@ -1153,9 +1027,9 @@
           "ErrorEquals": [
             "States.ALL"
           ],
-          "Comment": "SWALLOW (feedback_no_silent_fails): (a) failure mode swallowed = the precondition-probe Lambda itself errored (IAM drift, S3 outage, malformed sentinel JSON) \u2014 NOT a data-gap signal; (c) recording surface = $.precondition_probe is left ABSENT on this path, so CheckSkipEODReconcile's BooleanEquals-false test does not match and control falls through to its Default (EODReconcile) rather than silently skipping a possibly-fine reconcile. This is deliberately fail-SAFE-toward-reconcile, not fail-open: eod_reconcile.py's own _spy_close hard-fail (no fallback, by design) remains the authoritative backstop if the data is genuinely absent \u2014 a probe-infra failure can at worst cause one more HandleFailure page, never a silent false-green.",
-          "ResultPath": null,
-          "Next": "CheckSkipEODReconcile"
+          "Comment": "A probe that errors (IAM drift, S3 outage, timeout) has not confirmed the close, and the retired reconcile no longer checks it. Re-running collection cannot repair the probe, so the run ends degraded: SetPreconditionUnconfirmedDegraded marks it, PublishPreconditionUnconfirmed says so without the error's text, and the degraded completion marker is written.",
+          "ResultPath": "$.precondition_probe_error",
+          "Next": "SetPreconditionUnconfirmedDegraded"
         }
       ],
       "ResultPath": "$.precondition_probe",
@@ -1163,7 +1037,7 @@
     },
     "CheckSkipEODReconcile": {
       "Type": "Choice",
-      "Comment": "Per-task rerun gate (L4607). Input {\"skip_eod_reconcile\": true} (operator-replay only) routes past EODReconcile to StopTradingInstance; missing flag = run as normal. REPLACED 2026-07-15 (config-I2702 deliverable #1): gates on $.precondition_probe.Payload.precondition_met \u2014 a FRESH S3 read of the readback-verified macro-freshness sentinel, taken immediately before this Choice by ProbeEODReconcilePrecondition. IsPresent+BooleanEquals(false) (not merely absent) \u2014 a probe that never ran (its own Catch swallow) falls through to Default (EODReconcile), deliberately fail-safe-toward-reconcile; see ProbeEODReconcilePrecondition's Catch comment.",
+      "Comment": "Per-task rerun gate. Input {\"skip_eod_reconcile\": true} with pipeline_role operator-replay routes past EODReconcile. precondition_met == false (a confirmed gap) goes to SkipEODReconcileDataGap and its heal loop. A missing or non-boolean verdict goes to SetPreconditionUnconfirmedDegraded. Only an explicit true reaches Default (EODReconcile, then the normal completion marker): since the v1 reconcile retired, this probe is the only check of the close on this path.",
       "Choices": [
         {
           "And": [
@@ -1198,6 +1072,32 @@
             }
           ],
           "Next": "SkipEODReconcileDataGap"
+        },
+        {
+          "Or": [
+            {
+              "Not": {
+                "Variable": "$.precondition_probe.Payload.precondition_met",
+                "IsPresent": true
+              }
+            },
+            {
+              "And": [
+                {
+                  "Variable": "$.precondition_probe.Payload.precondition_met",
+                  "IsPresent": true
+                },
+                {
+                  "Not": {
+                    "Variable": "$.precondition_probe.Payload.precondition_met",
+                    "IsBoolean": true
+                  }
+                }
+              ]
+            }
+          ],
+          "Comment": "A verdict that is missing or not a boolean is not a confirmed close: the run ends degraded, without re-running collection.",
+          "Next": "SetPreconditionUnconfirmedDegraded"
         }
       ],
       "Default": "EODReconcile"
@@ -2306,6 +2206,40 @@
       },
       "ResultPath": "$.degraded_summary",
       "Next": "PublishTraderReconcileDrainUnsettled"
+    },
+    "SetPreconditionUnconfirmedDegraded": {
+      "Type": "Pass",
+      "Comment": "The close could not be confirmed (probe error or no usable verdict). Marks the run degraded so CheckDegradedOutcome writes the DEGRADED completion marker; no collection is re-run.",
+      "Parameters": {
+        "degraded": true,
+        "reason": "eod_precondition_unconfirmed",
+        "run_date.$": "$.run_date"
+      },
+      "ResultPath": "$.degraded_summary",
+      "Next": "PublishPreconditionUnconfirmed"
+    },
+    "PublishPreconditionUnconfirmed": {
+      "Type": "Task",
+      "Comment": "One alert, with a fixed text: neither the probe's error cause nor its raw output is sent.",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn.$": "States.Format('arn:aws:sns:{}:{}:alpha-engine-alerts', States.ArrayGetItem(States.StringSplit($$.StateMachine.Id, ':'), 3), States.ArrayGetItem(States.StringSplit($$.StateMachine.Id, ':'), 4))",
+        "Subject": "Alpha Engine EOD close UNCONFIRMED (run ended degraded)",
+        "Message.$": "States.Format('The EOD precondition probe could not confirm the SPY close for {}: it errored or returned no true/false verdict. The run ended DEGRADED without re-running collection. Check the alpha-engine-eod-precondition-probe log for this date, then run an operator-replay of ne-postclose-reconcile-pipeline if the close is missing.', $.run_date)"
+      },
+      "ResultPath": "$.precondition_unconfirmed_notify",
+      "TimeoutSeconds": 60,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Comment": "Best-effort alert: the degraded marker still records the outcome.",
+          "ResultPath": "$.precondition_unconfirmed_notify_error",
+          "Next": "CheckBoxOwnedBeforeStop"
+        }
+      ],
+      "Next": "CheckBoxOwnedBeforeStop"
     }
   }
 }

@@ -14,7 +14,7 @@ import json
 import sys
 import types
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 import nousergon_lib.pipeline_status as _pipeline_status_mod
@@ -63,8 +63,7 @@ from flow_doctor_telegram import reset_flow_doctor_cache  # noqa: E402
 SATURDAY_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-weekly-freshness-pipeline"
 WEEKDAY_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-preopen-trading-pipeline"
 EOD_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-postclose-trading-pipeline"
-# 2026-09-30 split (alpha-engine-config-I11269 follow-up): the collector-dependent
-# half, which writes the eod_pnl row — and so carries the EOD artifact check.
+# Only the collector-dependent pipeline verifies its completion marker.
 RECONCILE_ARN = "arn:aws:states:us-east-1:711398986525:stateMachine:ne-postclose-reconcile-pipeline"
 
 
@@ -105,7 +104,6 @@ def _eod_client_stubs(
     *,
     describe_return=None,
     marker_present=True,
-    csv_body=b"date,nav\n",
 ):
     """Wire index.boto3.client to a fresh (sf, s3) mock pair, overriding the
     autouse reset_send_message fixture's own client() closure for this test
@@ -118,7 +116,6 @@ def _eod_client_stubs(
         s3.head_object.return_value = {}
     else:
         s3.head_object.side_effect = _NotFoundS3Error()
-    s3.get_object.return_value = {"Body": io.BytesIO(csv_body)}
 
     def client(name, region_name=None):
         if name == "stepfunctions":
@@ -661,10 +658,9 @@ class TestDegradedRunMapping:
             describe_return={
                 "input": '{"run_date": "2026-08-08"}',
                 "error": "DegradedRun",
-                "cause": "EOD pipeline skipped EODReconcile (data gap).",
+                "cause": "EOD pipeline degraded (data gap).",
             },
             marker_present=True,
-            csv_body=b"date,nav\n2026-08-08,100000\n",
         )
         event = _event("FAILED", sm_arn=EOD_ARN)
         result = index.handler(event, None)
@@ -674,7 +670,7 @@ class TestDegradedRunMapping:
         assert "Post-close Trading SF — DEGRADED" in text
         assert "Post-close Trading SF — FAILED" not in text
         assert "\U0001f7e0" in text  # 🟠
-        assert "Cause: DegradedRun: EOD pipeline skipped EODReconcile" in text
+        assert "Cause: DegradedRun: EOD pipeline degraded" in text
         assert kwargs["disable_notification"] is False
         # The RAW AWS status is unchanged in the return contract — only the
         # rendered text distinguishes DEGRADED.
@@ -696,27 +692,22 @@ class TestDegradedRunMapping:
         assert "DEGRADED" not in text
         assert "🟠" not in text
 
-    def test_degraded_with_missing_pnl_row_renders_loud_artifact_block(self, monkeypatch):
-        """The realistic combo: DegradedRun means EODReconcile (which writes
-        eod_pnl.csv) was skipped — the artifact check must say so. EODReconcile
-        lives in ne-postclose-reconcile-pipeline since the 2026-09-30 split."""
+    def test_degraded_with_missing_marker_renders_loud_artifact_block(self, monkeypatch):
         _sf, _s3 = _eod_client_stubs(
             monkeypatch,
             describe_return={
                 "input": '{"run_date": "2026-08-08"}',
                 "error": "DegradedRun",
-                "cause": "EOD pipeline skipped EODReconcile (data gap).",
+                "cause": "EOD pipeline degraded (data gap).",
             },
-            marker_present=True,
-            csv_body=b"date,nav\n2026-08-07,100000\n",  # no 2026-08-08 row
+            marker_present=False,
         )
         event = _event("FAILED", sm_arn=RECONCILE_ARN)
         index.handler(event, None)
         text = _telegram_mod.send_message.call_args.args[0]
         assert "Post-close Reconcile SF — DEGRADED" in text
         assert "⚠️ *ARTIFACT(S) MISSING*" in text
-        assert "eod_pnl.csv row for 2026-08-08" in text
-        assert "_sf_completion marker" not in text  # marker WAS written
+        assert "_sf_completion marker for 2026-08-08" in text
 
 
 class TestRunDateRendering:
@@ -727,7 +718,6 @@ class TestRunDateRendering:
         _sf, _s3 = _eod_client_stubs(
             monkeypatch,
             describe_return={"input": '{"run_date": "2026-08-08"}', "error": "", "cause": ""},
-            csv_body=b"date,nav\n2026-08-08,100000\n",
         )
         event = _event("SUCCEEDED", sm_arn=EOD_ARN)
         index.handler(event, None)
@@ -738,7 +728,6 @@ class TestRunDateRendering:
         _sf, _s3 = _eod_client_stubs(
             monkeypatch,
             describe_return={"input": "{}", "error": "", "cause": ""},
-            csv_body=b"date,nav\n2026-08-08,100000\n",
         )
         event = _event(
             "SUCCEEDED", sm_arn=EOD_ARN, name="eod-2026-08-08-1754678901"
@@ -759,49 +748,25 @@ class TestRunDateRendering:
 
 
 class TestEodArtifactVerification:
-    """alpha-engine-config#5289 scope item 4: post-close RECONCILE
-    SUCCEEDED/DEGRADED terminals get the day's artifacts verified against S3.
-    Only the machine that writes the eod_pnl row triggers this — since the
-    2026-09-30 split that is ne-postclose-reconcile-pipeline, not
-    ne-postclose-trading-pipeline; preopen/weekly are unaffected."""
+    """Verify the reconcile marker on SUCCEEDED and DEGRADED terminals."""
 
-    def test_succeeded_with_both_artifacts_present_stays_one_extra_line(self, monkeypatch):
+    def test_succeeded_with_marker_present_stays_one_extra_line(self, monkeypatch):
         _sf, _s3 = _eod_client_stubs(
             monkeypatch,
             describe_return={"input": '{"run_date": "2026-08-08"}', "error": "", "cause": ""},
             marker_present=True,
-            csv_body=b"date,nav\n2026-08-08,100000\n",
         )
         event = _event("SUCCEEDED", sm_arn=RECONCILE_ARN)
         index.handler(event, None)
         text = _telegram_mod.send_message.call_args.args[0]
-        assert "Artifacts: ✓ completion marker + eod_pnl row (2026-08-08)" in text
+        assert "Artifacts: ✓ completion marker (2026-08-08)" in text
         assert "MISSING" not in text
-
-    def test_succeeded_with_missing_pnl_row_renders_loud(self, monkeypatch):
-        """The issue's core failure mode: a SUCCEEDED terminal whose eod_pnl
-        row was never written must not read clean."""
-        _sf, _s3 = _eod_client_stubs(
-            monkeypatch,
-            describe_return={"input": '{"run_date": "2026-08-08"}', "error": "", "cause": ""},
-            marker_present=True,
-            csv_body=b"date,nav\n2026-08-07,100000\n",  # no row for run_date
-        )
-        event = _event("SUCCEEDED", sm_arn=RECONCILE_ARN)
-        result = index.handler(event, None)
-        text = _telegram_mod.send_message.call_args.args[0]
-        assert "Post-close Reconcile SF — SUCCEEDED" in text
-        assert "⚠️ *ARTIFACT(S) MISSING*" in text
-        assert "eod_pnl.csv row for 2026-08-08" in text
-        assert "_sf_completion marker" not in text
-        assert result["recorded"] is True
 
     def test_succeeded_with_missing_completion_marker_renders_loud(self, monkeypatch):
         _sf, _s3 = _eod_client_stubs(
             monkeypatch,
             describe_return={"input": '{"run_date": "2026-08-08"}', "error": "", "cause": ""},
             marker_present=False,
-            csv_body=b"date,nav\n2026-08-08,100000\n",
         )
         event = _event("SUCCEEDED", sm_arn=RECONCILE_ARN)
         index.handler(event, None)
@@ -809,19 +774,6 @@ class TestEodArtifactVerification:
         assert "⚠️ *ARTIFACT(S) MISSING*" in text
         assert "_sf_completion marker for 2026-08-08" in text
         assert "eod_pnl.csv row" not in text
-
-    def test_succeeded_with_both_artifacts_missing_names_both(self, monkeypatch):
-        _sf, _s3 = _eod_client_stubs(
-            monkeypatch,
-            describe_return={"input": '{"run_date": "2026-08-08"}', "error": "", "cause": ""},
-            marker_present=False,
-            csv_body=b"date,nav\n2026-08-07,100000\n",
-        )
-        event = _event("SUCCEEDED", sm_arn=RECONCILE_ARN)
-        index.handler(event, None)
-        text = _telegram_mod.send_message.call_args.args[0]
-        assert "_sf_completion marker for 2026-08-08" in text
-        assert "eod_pnl.csv row for 2026-08-08" in text
 
     def test_succeeded_with_unresolvable_run_date_reports_unverified(self, monkeypatch):
         _sf, _s3 = _eod_client_stubs(
@@ -834,9 +786,7 @@ class TestEodArtifactVerification:
         assert "⚠️ *ARTIFACTS UNVERIFIED*" in text
 
     def test_postclose_trading_succeeded_skips_artifact_check(self, monkeypatch):
-        """The post-close machine finishes at ~16:20 ET, before the row can
-        exist (EODReconcile runs after the 18:15 ET collection). Checking it
-        there would render every normal day as MISSING."""
+        """The trading pipeline finishes before the reconcile pipeline starts."""
         _sf, _s3 = _eod_client_stubs(
             monkeypatch,
             describe_return={"input": '{"run_date": "2026-08-08"}', "error": "", "cause": ""},
