@@ -125,10 +125,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install cost gate (nousergon-lib v0.124.229, isolated from repo requirements.txt pin)
+      - name: Install cost gate (nousergon-lib v0.124.614, isolated from repo requirements.txt pin)
         run: |
           set -euo pipefail
-          pip install --quiet --no-deps "git+https://github.com/nousergon/nousergon-lib@v0.124.229"
+          pip install --quiet --no-deps "git+https://github.com/nousergon/nousergon-lib@v0.124.614"
           pip install --quiet pyyaml
 
       - name: Run cost gate
