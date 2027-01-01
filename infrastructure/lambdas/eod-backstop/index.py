@@ -532,7 +532,7 @@ def _handle_reconcile_backstop(now_utc: datetime) -> dict:
         return {"action": "noop", "reason": "collection_still_running", "trading_day": trading_day}
     if _eod_did_its_job(trading_day):
         logger.info("completion marker present for %s — no-op.", trading_day)
-        return dict(action="noop", reason="completion_marker_present", trading_day=trading_day)
+        return {"action": "noop", "reason": "completion_marker_present", "trading_day": trading_day}
     if _reconcile_backstop_already_fired(trading_day):
         logger.error(
             "EOD-RECONCILE-BACKSTOP EXHAUSTED: already started a reconcile for "
@@ -555,7 +555,7 @@ def _handle_reconcile_backstop(now_utc: datetime) -> dict:
     except Exception as exc:  # noqa: BLE001 — a concurrent start may already have finished
         if not _execution_already_exists(exc):
             raise
-        return dict(action="noop", reason="backstop_already_fired", trading_day=trading_day)
+        return {"action": "noop", "reason": "backstop_already_fired", "trading_day": trading_day}
     return {"action": "started_reconcile", "trading_day": trading_day, "execution_arn": execution_arn}
 
 
