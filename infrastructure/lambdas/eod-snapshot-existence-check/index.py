@@ -64,6 +64,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import boto3
@@ -95,7 +96,7 @@ def _snapshot_key(trading_day: str) -> str:
     return f"trades/snapshots/{trading_day}.json"
 
 
-def _snapshot_exists(s3client, bucket: str, key: str) -> bool:
+def _snapshot_exists(s3client: Any, bucket: str, key: str) -> bool:  # pyright: ignore[reportExplicitAny]  # boto3 client, no stubs here
     """True iff `key` exists in `bucket`. False only on a genuine
     NoSuchKey/404 — the legitimate "not captured yet" state. ANY OTHER S3
     failure RAISES (fail-loud) — see module docstring point 4."""
@@ -148,7 +149,7 @@ def _page_absent_snapshot(trading_day: str, key: str) -> None:
     )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict[str, object], context: object) -> dict[str, str]:  # noqa: ARG001 — Lambda contract
     now_et = datetime.now(_ET)
     today = now_et.date()
 

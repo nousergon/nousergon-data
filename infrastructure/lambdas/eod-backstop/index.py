@@ -110,7 +110,7 @@ import os
 import time
 from datetime import date, datetime, timezone
 from datetime import time as dtime
-from typing import Optional
+from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import boto3
@@ -566,7 +566,7 @@ def _is_collection_status_event(event: dict) -> bool:
     )
 
 
-def handler(event: dict, context) -> dict:  # noqa: ARG001 — Lambda contract
+def handler(event: dict[str, Any], context: object) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]  # raw Lambda event  # noqa: ARG001 — Lambda contract
     event = event if isinstance(event, dict) else {}
     if _is_collection_status_event(event):
         return _handle_collection_terminal(event)
