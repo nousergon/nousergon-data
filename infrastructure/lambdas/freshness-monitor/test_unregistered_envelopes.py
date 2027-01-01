@@ -331,7 +331,7 @@ def test_an_unreadable_registry_fails_toward_paging_not_declared_off():
 
             class _P:
                 def paginate(self, *, Bucket=None, Prefix="", **kw):  # noqa: N803
-                    if Prefix == ue.OBSERVABILITY_PREFIX:
+                    if Prefix == "ops/registry/observability.d/":
                         raise RuntimeError("AccessDenied")
                     return inner.paginate(Bucket=Bucket, Prefix=Prefix, **kw)
 
@@ -345,6 +345,65 @@ def test_an_unreadable_registry_fails_toward_paging_not_declared_off():
     assert report["grades"][0]["state"] == ue.STATE_STALE
     assert result.state == "stale"
     assert any("declared_off" in n for n in report["notes"])
+
+
+# ── both registries: observability.d/ (frozen) and components/ (system-ops) ──
+#
+# observability.d/ stops being written when the old ops repository is archived
+# (2027-01-01) and rows already exist only in components/. Reading one copy
+# paged a component retired in system-ops and gave a laptop job 12h, not 72h.
+
+
+class _ComponentsDown(_FakeS3):
+    """The components/ listing fails; everything else reads."""
+
+    def get_paginator(self, name):
+        inner = super().get_paginator(name)
+
+        class _P:
+            def paginate(self, *, Bucket=None, Prefix="", **kw):  # noqa: N803
+                if Prefix == "ops/registry/components/":
+                    raise RuntimeError("AccessDenied")
+                return inner.paginate(Bucket=Bucket, Prefix=Prefix, **kw)
+
+        return _P()
+
+
+def test_a_component_retired_only_in_the_components_registry_is_not_graded_stale():
+    s3 = _FakeS3({
+        "ops/checks/tombstoned/latest.json": _envelope_obj(24 * 42),
+        "ops/registry/observability.d/tombstoned.yaml": (
+            NOW, b"component_id: tombstoned\nsubstrate: github-actions\nlifecycle: in-service\n"),
+        "ops/registry/components/tombstoned.yaml": (NOW, _RETIRED_ROW),
+    })
+    _, result, report = ue.run_sweep(s3, BUCKET, [], NOW)
+    assert report["grades"][0]["state"] == ue.STATE_DECLARED_OFF
+    assert result.state == "fresh"
+
+
+def test_a_laptop_component_declared_only_in_the_components_registry_gets_72h():
+    s3 = _FakeS3({
+        "ops/checks/laptop/latest.json": _envelope_obj(13),
+        "ops/registry/components/laptop.yaml": (
+            NOW, b"component_id: laptop\nsubstrate: laptop-launchd\nlifecycle: in-service\n"),
+    })
+    _, result, report = ue.run_sweep(s3, BUCKET, [], NOW)
+    assert report["grades"][0]["threshold_minutes"] == 4320
+    assert result.state == "fresh"
+
+
+def test_a_failed_components_registry_read_falls_back_to_grading_by_the_clock():
+    """Half a registry is not read as the whole: a retired row in the readable
+    copy does not silence its envelope, and the report says why."""
+    s3 = _ComponentsDown({
+        "ops/checks/tombstoned/latest.json": _envelope_obj(24 * 42),
+        "ops/registry/observability.d/tombstoned.yaml": (NOW, _RETIRED_ROW),
+    })
+    _, result, report = ue.run_sweep(s3, BUCKET, [], NOW)
+    assert report["grades"][0]["state"] == ue.STATE_STALE
+    assert report["grades"][0]["threshold_minutes"] == ue.DEFAULT_FLOOR_MINUTES
+    assert result.state == "stale"
+    assert any("registry unreadable" in n for n in report["notes"])
 
 
 # ── through the handler (the I11840 closes-when) ─────────────────────────────
