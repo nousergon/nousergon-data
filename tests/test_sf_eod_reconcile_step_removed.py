@@ -25,13 +25,15 @@ def _load_lambda(name):
 def _probe_route(met):
     probe = STATES["ProbeEODReconcilePrecondition"]
     gate = STATES[probe["Next"]]
-    override, gap = gate["Choices"]
+    override, gap, unknown = gate["Choices"]
     assert {"Variable": "$.pipeline_role", "StringEquals": "operator-replay"} in override["And"]
     path = probe["ResultPath"] + ".Payload.precondition_met"
     assert gap["And"] == [
         {"Variable": path, "IsPresent": True},
         {"Variable": path, "BooleanEquals": False},
     ]
+    if met is None:
+        return unknown["Next"]
     return gap["Next"] if met is gap["And"][1]["BooleanEquals"] else gate["Default"]
 
 
@@ -118,6 +120,8 @@ def test_missing_snapshot_is_retried_and_still_pages_if_absent():
 def test_missing_closes_still_alert_and_retry_collection():
     gap = _probe_route(False)
     assert gap == "SkipEODReconcileDataGap"
+    # A probe error or an unreadable verdict is not a good close either.
+    assert _probe_route(None) == gap
     assert STATES[gap]["Resource"].endswith(":sns:publish")
     name = gap
     for edge in ("Next", "Next", "Default", "Next", "Default"):

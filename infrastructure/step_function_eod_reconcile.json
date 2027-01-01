@@ -1027,8 +1027,8 @@
           "ErrorEquals": [
             "States.ALL"
           ],
-          "Comment": "SWALLOW (feedback_no_silent_fails): (a) failure mode swallowed = the precondition-probe Lambda itself errored (IAM drift, S3 outage, malformed sentinel JSON) \u2014 NOT a data-gap signal; (c) recording surface = $.precondition_probe is left ABSENT on this path, so CheckSkipEODReconcile's BooleanEquals-false test does not match and control falls through to its Default (EODReconcile) rather than silently skipping a possibly-fine reconcile. This is deliberately fail-SAFE-toward-reconcile, not fail-open: eod_reconcile.py's own _spy_close hard-fail (no fallback, by design) remains the authoritative backstop if the data is genuinely absent \u2014 a probe-infra failure can at worst cause one more HandleFailure page, never a silent false-green.",
-          "ResultPath": null,
+          "Comment": "A probe that errors (IAM drift, S3 outage, malformed sentinel JSON, timeout) has not confirmed the close, and the retired reconcile no longer checks it either. The error is recorded at $.precondition_probe and CheckSkipEODReconcile sends it into the data-gap heal loop: it re-runs collection, re-probes, and pages (HealNonConvergent) if the close is still unconfirmed.",
+          "ResultPath": "$.precondition_probe",
           "Next": "CheckSkipEODReconcile"
         }
       ],
@@ -1037,7 +1037,7 @@
     },
     "CheckSkipEODReconcile": {
       "Type": "Choice",
-      "Comment": "Per-task rerun gate (L4607). Input {\"skip_eod_reconcile\": true} (operator-replay only) routes past EODReconcile to StopTradingInstance; missing flag = run as normal. REPLACED 2026-07-15 (config-I2702 deliverable #1): gates on $.precondition_probe.Payload.precondition_met \u2014 a FRESH S3 read of the readback-verified macro-freshness sentinel, taken immediately before this Choice by ProbeEODReconcilePrecondition. IsPresent+BooleanEquals(false) (not merely absent) \u2014 a probe that never ran (its own Catch swallow) falls through to Default (EODReconcile), deliberately fail-safe-toward-reconcile; see ProbeEODReconcilePrecondition's Catch comment.",
+      "Comment": "Per-task rerun gate. Input {\"skip_eod_reconcile\": true} with pipeline_role operator-replay routes past EODReconcile. Otherwise only an explicit precondition_met == true from the fresh probe just before reaches Default (EODReconcile, then the normal completion marker). false, a probe error, or a missing or malformed verdict go to SkipEODReconcileDataGap and its bounded heal loop, which pages if the close stays unconfirmed. Since the v1 reconcile retired, this probe is the only check of the close on this path.",
       "Choices": [
         {
           "And": [
@@ -1072,6 +1072,32 @@
             }
           ],
           "Next": "SkipEODReconcileDataGap"
+        },
+        {
+          "Or": [
+            {
+              "Not": {
+                "Variable": "$.precondition_probe.Payload.precondition_met",
+                "IsPresent": true
+              }
+            },
+            {
+              "And": [
+                {
+                  "Variable": "$.precondition_probe.Payload.precondition_met",
+                  "IsPresent": true
+                },
+                {
+                  "Not": {
+                    "Variable": "$.precondition_probe.Payload.precondition_met",
+                    "IsBoolean": true
+                  }
+                }
+              ]
+            }
+          ],
+          "Comment": "No explicit boolean verdict (probe error, missing or malformed field): the close is unconfirmed, so it takes the data-gap route, never the normal one.",
+          "Next": "SkipEODReconcileDataGap"
         }
       ],
       "Default": "EODReconcile"
@@ -1082,8 +1108,8 @@
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
         "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
-        "Subject": "Alpha Engine EOD Reconcile SKIPPED (data gap, self-healing)",
-        "Message.$": "States.Format('EOD reconcile SKIPPED for {}: the precondition probe found run_date\\'s SPY close not yet verified-present in ArcticDB. Entering the closed-loop self-heal (dispatch missing workload(s) -> re-probe -> auto-replay) \u2014 no operator action required unless a follow-up DID-NOT-CONVERGE alert fires. Probe detail: {}', $.run_date, States.JsonToString($.precondition_probe))"
+        "Subject": "Alpha Engine EOD Reconcile SKIPPED (close unconfirmed, self-healing)",
+        "Message.$": "States.Format('EOD reconcile SKIPPED for {}: the precondition probe did not confirm that run_date\\'s SPY close is present in ArcticDB (it found it missing, errored, or returned no verdict). Entering the closed-loop self-heal (dispatch missing workload(s) -> re-probe -> auto-replay); no operator action required unless a follow-up DID-NOT-CONVERGE alert fires. Probe detail: {}', $.run_date, States.JsonToString($.precondition_probe))"
       },
       "ResultPath": "$.eod_skip_notify",
       "TimeoutSeconds": 60,
