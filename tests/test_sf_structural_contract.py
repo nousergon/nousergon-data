@@ -861,16 +861,10 @@ _DEGRADED_FLAG_EXEMPT: dict[str, dict[str, str]] = {
             "$.degraded_summary (alpha-engine-config-I11264)."
         ),
         "ProbeEODReconcilePrecondition": (
-            "Deliberate documented SWALLOW — this state's own Comment "
-            "names the failure mode swallowed (the probe Lambda itself "
-            "erroring, not a data-gap signal) and the recording surface "
-            "($.precondition_probe left absent), per feedback_no_silent_"
-            "fails. A probe-Lambda infra failure falls through to "
-            "CheckSkipEODReconcile's Default (EODReconcile) — fail-SAFE-"
-            "toward-attempting-the-real-reconcile, not fail-open-to-"
-            "silent-success. EODReconcile's own Catch is the "
-            "failure-family route if the real reconcile then cannot "
-            "complete."
+            "Its Catch is not a swallow: a probe-Lambda error goes to "
+            "SetPreconditionUnconfirmedDegraded, which sets "
+            "$.degraded_summary, then PublishPreconditionUnconfirmed "
+            "alerts and the DEGRADED completion marker is written."
         ),
         "HealStartCollection": (
             "Heal-loop state, only reachable after SkipEODReconcileDataGap "

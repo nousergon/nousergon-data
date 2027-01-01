@@ -376,8 +376,9 @@ class TestBoxOwnership:
 
     def test_the_work_paths_all_enter_the_guard(self, rec):
         feeders = {n for n, st in rec.items() if "CheckBoxOwnedBeforeStop" in _targets(st)}
-        assert feeders == {"CheckEODStatus", "CheckSkipEODReconcile",
-                           "HealReplayDispatchFailed", "HealNonConvergent"}
+        assert feeders == {"EODReconcile", "CheckSkipEODReconcile",
+                           "HealReplayDispatchFailed", "HealNonConvergent",
+                           "PublishPreconditionUnconfirmed"}
         assert {n for n, st in rec.items() if "CheckBoxOwnedBeforeForceStop" in _targets(st)} == {
             "HandleFailure"}
 

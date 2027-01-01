@@ -699,8 +699,6 @@ class TestEODSFTopLevelFieldsClosed:
             "drift_result",
             "deploy_drift_degraded_notify",
             "ec2_instance_id",
-            "eod_poll",
-            "eod_result",
             "error",
             "failure_notify",
             "failure_notify_error",
@@ -783,6 +781,10 @@ class TestEODSFTopLevelFieldsClosed:
             # $.data_spot_error flag test at CheckSkipEODReconcile. Re-emitted
             # (overwritten) by HealReProbe inside the heal loop below.
             "precondition_probe",
+            # An unconfirmed close (probe error or no usable verdict) ends the
+            # run degraded: the caught error and its one alert's result.
+            "precondition_probe_error", "precondition_unconfirmed_notify",
+            "precondition_unconfirmed_notify_error",
             # SetDegradedFlag (deliverable #4): persistent flag read by
             # CheckDegradedOutcome (after the StopTradingInstance cost-guard
             # tail) to route to the distinct DegradedSucceeded terminal instead
@@ -872,8 +874,10 @@ class TestEODSFTopLevelFieldsClosed:
         "collection_readiness", "collection_readiness_error", "collection_readiness_poll",
         "data_spot_error", "data_spot_failure_notify",
         # EODReconcile, its precondition probe and the heal loop.
-        "eod_result", "eod_poll", "eod_skip_notify", "skip_eod_reconcile",
+        "eod_skip_notify", "skip_eod_reconcile",
         "skip_post_market_data", "precondition_probe", "ec2_instance_id",
+        "precondition_probe_error", "precondition_unconfirmed_notify",
+        "precondition_unconfirmed_notify_error",
         "heal_loop", "heal_collection", "heal_error", "heal_replay_dispatch",
         "heal_replay_dispatch_error", "heal_replay_dispatch_failed_notify",
         "heal_converged_notify", "heal_nonconvergent_notify",

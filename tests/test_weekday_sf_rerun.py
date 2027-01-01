@@ -185,6 +185,26 @@ class TestDerivePlan:
         assert "skip_eod_reconcile" not in plan.rerun_input()
         assert plan.emitted_role == "operator-replay"
 
+    def test_unconfirmed_close_is_rerun_not_skipped(self, mod):
+        """A probe error after a good refresh and collection check ends the run
+        degraded through SetPreconditionUnconfirmedDegraded. The replay must
+        re-run the reconcile stage with a fresh probe, not skip all three."""
+        events = _synthetic_events(
+            {"run_date": "2027-01-04", "pipeline_role": "eod"},
+            ["CheckMutexRole", "AcquireMutex", "StartTradingInstance",
+             "CheckSkipRefreshExecutorDeploy", "RefreshExecutorDeploy", "CaptureSnapshot",
+             "CheckSkipPostMarketData", "WaitForCollectionManifests",
+             "ProbeEODReconcilePrecondition", "SetPreconditionUnconfirmedDegraded",
+             "CheckBoxOwnedBeforeStop", "DrainTraderReconcile", "StopTradingInstance",
+             "CheckDegradedOutcome", "WriteCompletionMarkerDegraded", "DegradedRun"],
+        )
+        plan = mod.derive_plan(mod.EOD_RECONCILE, events)
+        assert plan.completed == ["refresh_executor_deploy", "post_market_data"]
+        assert plan.degraded == ["eod_reconcile"]
+        assert plan.failed == []
+        assert "skip_eod_reconcile" not in plan.rerun_input()
+        assert set(plan.skip_flags) == {"skip_refresh_executor_deploy", "skip_post_market_data"}
+
     def test_postclose_capture_snapshot_failure(self, mod):
         """The post-close machine's own failure shape since the split:
         RefreshExecutorDeploy completed, CaptureSnapshot exhausted its retry
@@ -426,6 +446,7 @@ class TestStageTableLockstep:
                 mapped[d] = stage.name
         assert mapped == {
             "SkipEODReconcileDataGap": "eod_reconcile",
+            "SetPreconditionUnconfirmedDegraded": "eod_reconcile",
             "ExtractCollectionNotReadyError": "post_market_data",
         }
         for d in mapped:
