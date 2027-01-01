@@ -207,7 +207,9 @@ class TestTradingInstanceReadinessGate:
     # alpha-engine-config-I11269: the EOD run is two machines since the
     # post-close split; each boots the box and each gets the meta-test.
     ("step_function_eod.json", "CheckSkipRefreshExecutorDeploy", "CaptureSnapshot"),
-    ("step_function_eod_reconcile.json", "CheckSkipPostMarketData", "EODReconcile"),
+    # The v1 reconcile is retired (EODReconcile runs nothing), so the
+    # snapshot self-heal is the reconcile machine's first sendCommand.
+    ("step_function_eod_reconcile.json", "CheckSkipRefreshExecutorDeploy", "CaptureSnapshot"),
 ])
 def test_guard_would_have_caught_the_pre_576_topology(sf_docs, sf_file, first_work_gate, work_state):
     """Meta-test: prove the guard is load-bearing, not vacuously green. Rewire

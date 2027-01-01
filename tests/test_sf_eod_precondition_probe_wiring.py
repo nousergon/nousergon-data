@@ -130,17 +130,30 @@ class TestPreconditionProbe:
         assert st["ResultPath"] == "$.precondition_probe"
         assert st["Next"] == "CheckSkipEODReconcile"
 
-    def test_probe_infra_failure_falls_through_to_reconcile_not_skip(self, states):
-        # Deliberately fail-SAFE-toward-reconcile: a probe-infra failure must
-        # NOT set $.precondition_probe at all, so CheckSkipEODReconcile's
-        # IsPresent+BooleanEquals(false) test cannot match and falls through
-        # to Default (EODReconcile) — the proven _spy_close hard-fail remains
-        # the backstop if data is genuinely absent.
+    def test_unconfirmed_close_ends_degraded_without_recollecting(self, states):
+        # The retired reconcile no longer checks the close, so a probe error
+        # or an unusable verdict must not reach the normal marker, and must
+        # not start paid collection runs that cannot repair a probe.
         st = states["ProbeEODReconcilePrecondition"]
         catches = [c for c in st["Catch"] if c["ErrorEquals"] == ["States.ALL"]]
         assert len(catches) == 1
-        assert catches[0]["Next"] == "CheckSkipEODReconcile"
-        assert catches[0]["ResultPath"] is None
+        assert catches[0]["Next"] == "SetPreconditionUnconfirmedDegraded"
+        gate = states["CheckSkipEODReconcile"]
+        path = "$.precondition_probe.Payload.precondition_met"
+        unknown = gate["Choices"][-1]
+        assert unknown["Next"] == "SetPreconditionUnconfirmedDegraded"
+        flag = states["SetPreconditionUnconfirmedDegraded"]
+        assert flag["ResultPath"] == "$.degraded_summary"
+        assert flag["Parameters"]["degraded"] is True
+        alert = states[flag["Next"]]
+        # Fixed text: no probe error cause or raw output reaches subscribers.
+        assert "precondition_probe" not in alert["Parameters"]["Message.$"]
+        assert alert["Next"] == alert["Catch"][0]["Next"] == "CheckBoxOwnedBeforeStop"
+        assert unknown["Or"] == [
+            {"Not": {"Variable": path, "IsPresent": True}},
+            {"And": [{"Variable": path, "IsPresent": True},
+                     {"Not": {"Variable": path, "IsBoolean": True}}]},
+        ]
 
     def test_reconcile_gate_reads_the_probe_not_the_old_flag(self, states):
         cser = states["CheckSkipEODReconcile"]
