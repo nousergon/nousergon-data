@@ -307,7 +307,11 @@ _COST_GATE_FLOOR = (0, 124, 142)
 #: re-measured. Root was v0.124.150 (8 ahead) when this was set.
 _COST_GATE_MAX_LAG = 25
 #: Past this date the isolation must be re-examined, even if the lag is small.
-_COST_GATE_RE_EXAM = "2026-12-14"
+# 2027-01-01: the gate moved AHEAD of root, to v0.124.614, because v0.124.229 read
+# a Python {"action": "noop"} return value as an IAM grant across all services.
+# Re-measured at v0.124.614: 0 findings on each of the last 40 first-parent
+# commits on main. Root stays at v0.124.229 (cross-repo lockstep).
+_COST_GATE_RE_EXAM = "2027-04-01"
 
 
 def _cost_gate_pins() -> list[str]:

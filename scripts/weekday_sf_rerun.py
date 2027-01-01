@@ -270,7 +270,9 @@ EOD_RECONCILE_STAGES: tuple[Stage, ...] = (
         # history cannot prove that replay succeeded, so per the same
         # never-skip-a-degraded-stage rule I6055 established, the rerun
         # re-runs EODReconcile rather than gambling on an unverified sibling.
-        degraded_witness=frozenset({"SkipEODReconcileDataGap"}),
+        # An unconfirmed close (probe error or no usable verdict) also ends
+        # the stage bypassed; only a fresh probe can say whether it is done.
+        degraded_witness=frozenset({"SkipEODReconcileDataGap", "SetPreconditionUnconfirmedDegraded"}),
     ),
 )
 

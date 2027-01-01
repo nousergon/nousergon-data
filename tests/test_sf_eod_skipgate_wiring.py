@@ -317,9 +317,9 @@ class TestEntryEdgesRouteThroughGates:
         # used to feed CheckSkipDailySubstrateHealthCheck; that gate + chain
         # are removed, so it now routes directly to the cost-guard tail
         # (through the trader-reconcile drain, alpha-engine-config-I12020).
-        succ = [c["Next"] for c in reconcile["CheckEODStatus"]["Choices"]
-                if c.get("StringEquals") == "Success"]
-        assert succ == [_RECONCILE_STOP_ENTRY]
+        # The v1 reconcile is retired (EODReconcile is a Pass), so the step
+        # itself now leads to the stop entry.
+        assert reconcile["EODReconcile"]["Next"] == _RECONCILE_STOP_ENTRY
 
 
 def _walk(states, chain, skip_flags, pipeline_role="operator-replay"):
@@ -549,10 +549,8 @@ class TestSubstrateHealthCheckChainRemoved:
             f"substrate-check spin-out) — found it still in {path.name}."
         )
 
-    def test_check_eod_status_success_rewired_to_stop_trading_instance(self, states):
-        succ = [c["Next"] for c in states["CheckEODStatus"]["Choices"]
-                if c.get("StringEquals") == "Success"]
-        assert succ == [_RECONCILE_STOP_ENTRY]
+    def test_eod_reconcile_leads_to_stop_trading_instance(self, states):
+        assert states["EODReconcile"]["Next"] == _RECONCILE_STOP_ENTRY
 
     def test_check_skip_eod_reconcile_skip_edge_rewired(self, states):
         skip_choice = states["CheckSkipEODReconcile"]["Choices"][0]

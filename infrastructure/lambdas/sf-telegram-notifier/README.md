@@ -35,20 +35,10 @@ the first ISO-8601 date substring in the execution name.
 
 ### EOD artifact verification (alpha-engine-config#5289)
 
-A `ne-postclose-reconcile-pipeline` terminal rendering as SUCCEEDED or DEGRADED
-(the machine that writes the eod_pnl row since the 2026-09-30 split; it was
-`ne-postclose-trading-pipeline` before)
-additionally verifies, via two read-only S3 checks against
-`alpha-engine-research`:
-
-1. the SF-envelope completion marker
-   (`_sf_completion/ne-postclose-reconcile-pipeline/{run_date}.json`), and
-2. a `trades/eod_pnl.csv` row for `run_date`.
-
-Both present → one terse line (`Artifacts: ✓ …`). Either missing → an
-expanded, loud block naming what's missing — deliberately NOT one line, since
-a "SUCCESS" that did not write its ledger row reading as clean is the failure
-mode this check exists to catch. See `eod_artifact_verification.py`.
+For a SUCCEEDED or DEGRADED `ne-postclose-reconcile-pipeline` run,
+`eod_artifact_verification.py` checks the S3 completion marker alone.
+A present marker gets one line (`Artifacts: ✓ …`). A missing marker gets
+a warning with the run date. An unresolved date or failed S3 read leaves the run unverified.
 
 ### Weekly issue report and Director summary (Brian, 2026-10-24)
 
@@ -143,5 +133,4 @@ via `.github/workflows/deploy-sf-telegram-notifier.yml` on merge to `main`
 - `s3:GetObject` (a HeadObject call is authorized by GetObject — there is no `s3:HeadObject` action; alpha-engine-config-I7571) on
   `alpha-engine-research/_sf_completion/ne-postclose-trading-pipeline/*` +
   `alpha-engine-research/_sf_completion/ne-postclose-reconcile-pipeline/*` +
-  `alpha-engine-research/trades/eod_pnl.csv` (EOD artifact verification,
-  alpha-engine-config#5289)
+  `alpha-engine-research/trades/eod_pnl.csv` (legacy permission)
