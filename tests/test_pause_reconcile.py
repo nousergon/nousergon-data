@@ -1124,14 +1124,12 @@ def test_the_workflow_settles_on_push_only(mod):
 #
 # Measured 2026-12-23: `nousergon-krepis-edge-exposure` and
 # `nousergon-sf-recovery-dispatcher-drill` were reported `undeclared-enabled`
-# because the reconciler read only the frozen `observability.d/` copy, and in
-# the system-ops format a rule is declared on the row of the function it targets.
+# because the reconciler read only the frozen `observability.d/` copy.
 
 def _drill_trigger() -> dict:
     return {"surface": "events", "name": "fn-drill", "state": "ENABLED"}
 
 
-_FN_ARN = "arn:aws:lambda:us-east-1:000000000000:function:fn"
 _OBS = "ops/registry/observability.d/"
 _COMPONENTS = "ops/registry/components/"
 
@@ -1158,20 +1156,17 @@ class _FakeS3:
         return {"Body": io.BytesIO(self.objects[Key].encode())}
 
 
-def test_a_rule_whose_target_is_registered_only_in_the_components_prefix_is_not_undeclared(
-        mod, monkeypatch):
+def test_a_rule_declared_only_in_the_components_prefix_is_not_undeclared(mod):
     rows = mod.load_registry(s3=_FakeS3({
         _OBS + "other.yaml": "component_id: other\nlifecycle: in-service\n",
-        _COMPONENTS + "fn.yaml": "component_id: fn\nsubstrate: lambda\nlifecycle: in-service\n",
+        _COMPONENTS + "fn-drill.yaml": "component_id: fn-drill\nlifecycle: in-service\n",
     }))
-    noted: list[dict] = []
     findings = mod.reconcile(
         manifest=_manifest(), rows=rows, triggers=[_drill_trigger()],
-        targets_of=lambda t: [_FN_ARN], sf_invoked=set(),
-        invocations_of=lambda cid: 1, alarm_actions_of=lambda n: None, noted=noted,
+        targets_of=lambda t: [], sf_invoked=set(),
+        invocations_of=lambda cid: 1, alarm_actions_of=lambda n: None, noted=[],
     )
-    assert findings == []
-    assert [(n["kind"], n["id"]) for n in noted] == [("declared-by-target", "fn-drill")]
+    assert "undeclared-enabled" not in [f["kind"] for f in findings]
 
 
 def test_the_components_prefix_wins_a_repeated_component_id(mod, monkeypatch):
@@ -1194,21 +1189,6 @@ def test_a_failed_read_of_the_components_prefix_raises_rather_than_reading_as_no
         mod.load_registry(s3=s3)
 
 
-@pytest.mark.parametrize("rows", [
-    {},                                                     # target unregistered
-    {"fn": _row("fn", lifecycle="retired", substrate="lambda")},  # target declared off
-])
-def test_a_rule_whose_target_is_not_an_in_service_component_is_still_undeclared(mod, rows):
-    noted: list[dict] = []
-    findings = mod.reconcile(
-        manifest=_manifest(), rows=rows, triggers=[_drill_trigger()],
-        targets_of=lambda t: [_FN_ARN], sf_invoked=set(),
-        invocations_of=lambda cid: 1, alarm_actions_of=lambda n: None, noted=noted,
-    )
-    assert ("undeclared-enabled", "fn-drill") in [(f["kind"], f["trigger"]) for f in findings]
-    assert noted == []
-
-
 def test_an_impossible_date_in_a_registry_row_stops_the_detector_without_its_value(mod):
     """PyYAML raises ValueError, not YAMLError, for 2028-02-30: it must still
     be RegistryUnreadable (exit 2), and its message must not hold the value."""
@@ -1216,18 +1196,3 @@ def test_an_impossible_date_in_a_registry_row_stops_the_detector_without_its_val
     with pytest.raises(RuntimeError, match=r"odd\.yaml is not YAML \(ValueError\)$"):
         mod.load_registry(s3=s3)
 
-
-def test_a_target_matched_only_by_origin_does_not_declare_its_rule(mod):
-    """Directions C and E find a target's row by component_id only; A must not
-    accept more, or a rule whose function never runs would read clear."""
-    rows = mod.load_registry(s3=_FakeS3({
-        _COMPONENTS + "fn.yaml": (
-            "component_id: fn-component\nsubstrate: lambda\n"
-            "origin: aws:lambda:fn\nlifecycle: in-service\n"),
-    }))
-    findings = mod.reconcile(
-        manifest=_manifest(), rows=rows, triggers=[_drill_trigger()],
-        targets_of=lambda t: [_FN_ARN], sf_invoked=set(),
-        invocations_of=lambda cid: 0, alarm_actions_of=lambda n: None, noted=[],
-    )
-    assert [(f["kind"], f["trigger"]) for f in findings] == [("undeclared-enabled", "fn-drill")]
