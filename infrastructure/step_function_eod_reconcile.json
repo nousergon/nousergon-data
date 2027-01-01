@@ -2223,7 +2223,7 @@
       "Comment": "One alert, with a fixed text: neither the probe's error cause nor its raw output is sent.",
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
-        "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
+        "TopicArn.$": "States.Format('arn:aws:sns:{}:{}:alpha-engine-alerts', States.ArrayGetItem(States.StringSplit($$.StateMachine.Id, ':'), 3), States.ArrayGetItem(States.StringSplit($$.StateMachine.Id, ':'), 4))",
         "Subject": "Alpha Engine EOD close UNCONFIRMED (run ended degraded)",
         "Message.$": "States.Format('The EOD precondition probe could not confirm the SPY close for {}: it errored or returned no true/false verdict. The run ended DEGRADED without re-running collection. Check the alpha-engine-eod-precondition-probe log for this date, then run an operator-replay of ne-postclose-reconcile-pipeline if the close is missing.', $.run_date)"
       },
