@@ -210,8 +210,8 @@ class _Row:
 def _d39_run(monkeypatch, s3: FakeS3, n_rows: int = 850):
     from data.derived import inst_ownership as module
 
-    monkeypatch.setattr(sys, "argv", ["inst_ownership", "--from-membership"])
-    monkeypatch.setattr(module, "load_universe_from_membership", lambda **kw: ["AAPL", "MSFT"])  # noqa: ARG005
+    monkeypatch.setattr(sys, "argv", ["inst_ownership", "--from-constituents"])
+    monkeypatch.setattr(module, "load_universe_from_constituents", lambda **kw: (["AAPL", "MSFT"], "2026-12-24"))  # noqa: ARG005
     monkeypatch.setitem(sys.modules, "boto3", type("_B", (), {"client": staticmethod(lambda *a, **kw: s3)}))
     rows = [_Row() for _ in range(n_rows)]
     monkeypatch.setattr(module, "compute_and_write_inst_ownership", lambda *a, **kw: rows)  # noqa: ARG005

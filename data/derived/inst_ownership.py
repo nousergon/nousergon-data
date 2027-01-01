@@ -88,6 +88,7 @@ import pandas as pd
 import requests
 
 import run_units
+from builders._constituents_loader import load_constituents_for_run_date  # pyright: ignore[reportUnknownVariableType] - the shared loader takes an untyped boto3 client
 from dates import default_run_date
 
 if TYPE_CHECKING:
@@ -101,12 +102,14 @@ SCHEMA_VERSION = 1
 DEFAULT_S3_BUCKET = "alpha-engine-research"
 DEFAULT_S3_PREFIX = "data/inst_ownership"
 
-# The Scanner's universe-membership pointer (crucible-research/scoring/
-# universe_membership.py). ``ranks`` carries the FULL scanned universe
-# (~900 names), not the narrower feed cut ``rag/pipelines/_rag_scope.py``
-# resolves for the RAG corpus — this producer covers the whole 13F-eligible
-# universe, matching the module docstring's "our ~900-name universe".
-MEMBERSHIP_LATEST_KEY = "universe_membership/latest.json"
+# The universe is the collector's own index membership: the S&P 500 + 400
+# constituents the weekly run writes (D01), found through the weekly pointer.
+# It replaced the Scanner's ``universe_membership/latest.json``, which stopped
+# being written on 2026-10-24 when the old weekly pipeline was switched off;
+# this producer kept reading the 10-23 list without noticing (strategy#256).
+WEEKLY_POINTER_KEY = "market_data/latest_weekly.json"
+# A universe older than this is refused: two missed Saturdays plus slack.
+MAX_UNIVERSE_AGE_DAYS = 16
 
 SEC_13F_INDEX_URL = (
     "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets"
@@ -261,12 +264,19 @@ class InstOwnershipRow:
 
 
 class UniverseUnavailable(RuntimeError):
-    """The scanned universe could not be resolved from the membership pointer.
+    """The universe could not be resolved, or is too old to use.
 
     Raised rather than falling back to a stale local list — a producer
     running on the wrong week's universe is a silent scope error, not a
     degraded run (PRODUCER-repo fail-loud default, AGENTS.md).
+
+    ``weekly_date`` names the dated constituents file when it was read before
+    the refusal, so the run manifest records every input it actually read.
     """
+
+    def __init__(self, message: str, *, weekly_date: str | None = None) -> None:
+        super().__init__(message)
+        self.weekly_date = weekly_date
 
 
 class InstOwnershipPeriodUnavailable(RuntimeError):
@@ -282,48 +292,38 @@ class InstOwnershipPeriodUnavailable(RuntimeError):
     """
 
 
-def load_universe_from_membership(
+def load_universe_from_constituents(
     *,
     s3_client: Any,
     bucket: str = DEFAULT_S3_BUCKET,
-    key: str = MEMBERSHIP_LATEST_KEY,
-) -> list[str]:
-    """Resolve the full scanned universe from the Scanner's membership
-    pointer (``s3://{bucket}/{key}``, written by
-    ``crucible-research/scoring/universe_membership.py``).
+    today: Date | None = None,
+) -> tuple[list[str], str]:
+    """Resolve the universe from the collector's latest weekly constituents.
 
-    Uses the ``ranks`` map (full scanned universe with a rankable
-    attractiveness score, ~900 names) rather than the narrower
-    ``cuts.<feed_cut>.tickers`` set ``rag/pipelines/_rag_scope.py`` reads for
-    the RAG corpus — this producer's docstring targets "our ~900-name
-    universe", the whole 13F-eligible board, not the top-N feed cut.
-
-    Scheduled entry point for alpha-engine-config-I10529 (the producer had no
-    trigger at all before this): avoids requiring a hand-maintained ticker
-    file that goes stale the week the universe changes.
+    Returns ``(tickers, weekly_date)``. Raises ``UniverseUnavailable`` when the
+    pointer or file can't be read, holds no tickers, or is older than
+    ``MAX_UNIVERSE_AGE_DAYS``: a producer that keeps running on an old list is
+    the silent scope error this replaced.
     """
     try:
-        obj = s3_client.get_object(Bucket=bucket, Key=key)
-        payload = json.loads(obj["Body"].read())
+        tickers, weekly_date = load_constituents_for_run_date(s3_client, bucket)
     except Exception as e:
         raise UniverseUnavailable(
-            f"universe membership artifact s3://{bucket}/{key} is missing or "
-            f"unparseable ({type(e).__name__}: {e}). The Scanner writes it "
-            f"every weekly-SF run; refusing to guess the universe."
+            f"weekly constituents via s3://{bucket}/{WEEKLY_POINTER_KEY} are missing or "
+            f"unreadable ({type(e).__name__}: {e}); refusing to guess the universe."
         ) from e
-
-    ranks = payload.get("ranks") or {}
-    tickers = sorted({str(t).strip().upper() for t in ranks if str(t).strip()})
-    if not tickers:
+    age = ((today or datetime.now(timezone.utc).date()) - Date.fromisoformat(weekly_date)).days
+    if age > MAX_UNIVERSE_AGE_DAYS:
         raise UniverseUnavailable(
-            f"membership artifact s3://{bucket}/{key} carries no non-empty "
-            f"'ranks' map — cannot resolve a universe to process."
+            f"weekly constituents are from {weekly_date}, {age} days old "
+            f"(limit {MAX_UNIVERSE_AGE_DAYS}); the weekly collection has not refreshed them.",
+            weekly_date=weekly_date,
         )
+    resolved = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
     logger.info(
-        "[inst_ownership] resolved %d tickers from s3://%s/%s (generated_at=%s)",
-        len(tickers), bucket, key, payload.get("generated_at"),
+        "[inst_ownership] resolved %d tickers from weekly constituents %s", len(resolved), weekly_date
     )
-    return tickers
+    return resolved, weekly_date
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1889,12 +1889,8 @@ def main() -> None:
         help="Path to a text file with one ticker per line",
     )
     parser.add_argument(
-        "--from-membership", action="store_true",
-        help=(
-            "Resolve the universe from the Scanner's "
-            f"s3://<bucket>/{MEMBERSHIP_LATEST_KEY} pointer instead of a "
-            "static file (scheduled-run entry point, alpha-engine-config-I10529)"
-        ),
+        "--from-constituents", action="store_true",
+        help="Resolve the universe from the latest weekly S&P 500 + 400 constituents (scheduled entry point)",
     )
     parser.add_argument(
         "--bucket", type=str, default=DEFAULT_S3_BUCKET,
@@ -1950,8 +1946,8 @@ def _run_cli(args: argparse.Namespace, run_ctx: UnitRun) -> None:
     """The CLI's actual work, recording its lineage on ``run_ctx``."""
     import sys
 
-    if args.tickers_file and args.from_membership:
-        print("--tickers-file and --from-membership are mutually exclusive", file=sys.stderr)
+    if args.tickers_file and args.from_constituents:
+        print("--tickers-file and --from-constituents are mutually exclusive", file=sys.stderr)
         sys.exit(1)
 
     report_periods: list[Date] = []
@@ -1992,23 +1988,26 @@ def _run_cli(args: argparse.Namespace, run_ctx: UnitRun) -> None:
     if args.tickers_file:
         with open(args.tickers_file) as f:
             tickers = [line.strip().upper() for line in f if line.strip()]
-    elif args.from_membership:
-        run_ctx.record_input(f"s3://{args.bucket}/{MEMBERSHIP_LATEST_KEY}")
+    elif args.from_constituents:
+        run_ctx.record_input(f"s3://{args.bucket}/{WEEKLY_POINTER_KEY}")
         try:
-            tickers = load_universe_from_membership(s3_client=s3, bucket=args.bucket)
+            tickers, weekly_date = load_universe_from_constituents(s3_client=s3, bucket=args.bucket)
         except UniverseUnavailable as e:
+            if e.weekly_date:
+                run_ctx.record_input(f"s3://{args.bucket}/market_data/weekly/{e.weekly_date}/constituents.json")
             print(f"universe resolution failed: {e}", file=sys.stderr)
             sys.exit(1)
+        run_ctx.record_input(f"s3://{args.bucket}/market_data/weekly/{weekly_date}/constituents.json")
     else:
         print(
             "Usage: python -m data.derived.inst_ownership "
-            "(--tickers-file <path> | --from-membership | --dry-run)",
+            "(--tickers-file <path> | --from-constituents | --dry-run)",
             file=sys.stderr,
         )
         sys.exit(1)
 
     openfigi_api_key = os.environ.get(OPENFIGI_API_KEY_ENV_VAR) or None
-    run_ctx.declare_denominator("scanner universe_membership", len(tickers))
+    run_ctx.declare_denominator("weekly constituents", len(tickers))
 
     if report_periods:
         # Historical backfill (I10733): one SEC index-page fetch and one

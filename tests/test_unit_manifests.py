@@ -442,8 +442,8 @@ class _Row:
 def inst_ownership(monkeypatch):
     from data.derived import inst_ownership as module
 
-    monkeypatch.setattr(sys, "argv", ["inst_ownership", "--from-membership"])
-    monkeypatch.setattr(module, "load_universe_from_membership", lambda **kw: ["AAPL", "MSFT"])  # noqa: ARG005
+    monkeypatch.setattr(sys, "argv", ["inst_ownership", "--from-constituents"])
+    monkeypatch.setattr(module, "load_universe_from_constituents", lambda **kw: (["AAPL", "MSFT"], "2026-12-24"))  # noqa: ARG005
     fake_boto3 = type("_B", (), {"client": staticmethod(lambda *a, **kw: object())})
     monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
     return module
@@ -464,7 +464,7 @@ def test_d39_writes_one_manifest_with_the_rows_that_landed(sink, inst_ownership,
         ("data/inst_ownership/latest.json", 137),
     }
     assert manifest["denominator"]["count"] == 2
-    assert any("universe_membership" in i["key"] for i in manifest["inputs"])
+    assert any(i["key"].endswith("market_data/weekly/2026-12-24/constituents.json") for i in manifest["inputs"])
 
 
 def test_d39_empty_result_writes_a_failed_manifest_and_still_exits_1(sink, inst_ownership, monkeypatch):
