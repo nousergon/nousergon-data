@@ -57,11 +57,11 @@ _DEFS = {
 # written. WaitForEOD MOVED, byte-identical, into the reconcile machine, and
 # WaitForRefreshExecutorDeploy is the same state carried by BOTH machines (each
 # boots the box, so each refreshes the checkout) — the uncovered code is the
-# same three pollers, now counted per machine they live in.
+# same three pollers, now counted per machine they live in. WaitForEOD left
+# with the retired v1 reconcile step (2027-01).
 _UNCOVERED_POLLERS = {
     ("eod", "WaitForCaptureSnapshot"),
     ("eod", "WaitForRefreshExecutorDeploy"),
-    ("eod_reconcile", "WaitForEOD"),
     ("eod_reconcile", "WaitForRefreshExecutorDeploy"),
 }
 

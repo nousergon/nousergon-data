@@ -77,7 +77,7 @@ def test_every_route_into_the_stop_comes_through_the_drain():
     into_drain = {n for n, st in STATES.items() if "DrainTraderReconcile" in _targets(st)}
     assert into_drain == {"CheckBoxOwnedBeforeStop"}
     into_guard = {n for n, st in STATES.items() if "CheckBoxOwnedBeforeStop" in _targets(st)}
-    assert {"CheckEODStatus", "CheckSkipEODReconcile",
+    assert {"EODReconcile", "CheckSkipEODReconcile",
             "HealReplayDispatchFailed", "HealNonConvergent"} <= into_guard
     # HealConvergedNotify is deliberately NOT a feeder: after a successful
     # dispatch the replay owns the box and runs its OWN drain before its own

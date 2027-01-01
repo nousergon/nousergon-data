@@ -589,135 +589,9 @@
       "Next": "DescribeInstanceInfo"
     },
     "EODReconcile": {
-      "Type": "Task",
-      "Comment": "Run EOD reconciliation on trading EC2 \u2014 reads closes from ArcticDB + state from the S3 snapshot ne-postclose-trading-pipeline captured at the close (no live IB), computes P&L, writes the day's trades/eod_pnl.csv row, sends email. pipefail surfaces python crashes that tee would otherwise mask. Deploy-freshness is guaranteed UPSTREAM by this pipeline's own RefreshExecutorDeploy chokepoint (config#1549). eod_reconcile.py's ExecutorPreflight deploy-drift guard remains the authoritative fail-loud gate, and a missing snapshot (post-close pipeline failed twice) fails here loudly by design \u2014 there is no live-IB fallback.",
-      "Resource": "arn:aws:states:::aws-sdk:ssm:sendCommand",
-      "Parameters": {
-        "DocumentName": "AWS-RunShellScript",
-        "InstanceIds.$": "$.trading_instance_id",
-        "Parameters": {
-          "commands.$": "States.Array('set -o pipefail', 'cd /home/ec2-user/alpha-engine', 'export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1', 'export ALPHA_ENGINE_DEPLOYED=1', 'export FLOW_DOCTOR_ENABLED=1', 'source .venv/bin/activate', States.Format('python -m krepis.ssm_log_capture run --correlation-id {} --slug eod --log /var/log/eod.log -- python executor/eod_reconcile.py --date {}', $$.Execution.Name, $.run_date))",
-          "executionTimeout": [
-            "600"
-          ]
-        },
-        "TimeoutSeconds": 600
-      },
-      "TimeoutSeconds": 660,
-      "Retry": [
-        {
-          "ErrorEquals": [
-            "States.TaskFailed"
-          ],
-          "MaxAttempts": 1,
-          "IntervalSeconds": 30,
-          "BackoffRate": 1.0
-        }
-      ],
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "Next": "HandleFailure",
-          "ResultPath": "$.error"
-        }
-      ],
-      "ResultPath": "$.eod_result",
-      "Next": "WaitForEOD"
-    },
-    "WaitForEOD": {
-      "Type": "Task",
-      "Resource": "arn:aws:states:::aws-sdk:ssm:getCommandInvocation",
-      "Parameters": {
-        "CommandId.$": "$.eod_result.Command.CommandId",
-        "InstanceId.$": "$.trading_instance_id[0]"
-      },
-      "TimeoutSeconds": 60,
-      "Retry": [
-        {
-          "ErrorEquals": [
-            "Ssm.InvocationDoesNotExistException",
-            "Ssm.InvocationDoesNotExist"
-          ],
-          "MaxAttempts": 10,
-          "IntervalSeconds": 10,
-          "BackoffRate": 1.5
-        },
-        {
-          "ErrorEquals": [
-            "Ssm.SdkClientException",
-            "States.Timeout"
-          ],
-          "MaxAttempts": 2,
-          "IntervalSeconds": 5,
-          "BackoffRate": 1.5
-        }
-      ],
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "Next": "HandleFailure",
-          "ResultPath": "$.error"
-        }
-      ],
-      "ResultSelector": {
-        "Status.$": "$.Status",
-        "ResponseCode.$": "$.ResponseCode",
-        "StatusDetails.$": "$.StatusDetails",
-        "CommandId.$": "$.CommandId",
-        "InstanceId.$": "$.InstanceId"
-      },
-      "ResultPath": "$.eod_poll",
-      "Next": "CheckEODStatus"
-    },
-    "CheckEODStatus": {
-      "Type": "Choice",
-      "Comment": "Default routes to HandleFailure so any unexpected SSM status (Failed, Cancelled, TimedOut, ...) is surfaced, not silently swallowed.",
-      "Choices": [
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Success",
-          "Next": "CheckBoxOwnedBeforeStop"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "InProgress",
-          "Next": "EODWait"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Pending",
-          "Next": "EODWait"
-        },
-        {
-          "Variable": "$.eod_poll.Status",
-          "StringEquals": "Delayed",
-          "Next": "EODWait"
-        }
-      ],
-      "Default": "EODStatusError"
-    },
-    "EODStatusError": {
       "Type": "Pass",
-      "Comment": "Choice Default path \u2014 synthesize $.error from poll result so HandleFailure's JsonToString($.error) has something to stringify.",
-      "Parameters": {
-        "source": "eod_status",
-        "status.$": "$.eod_poll.Status",
-        "status_details.$": "$.eod_poll.StatusDetails",
-        "response_code.$": "$.eod_poll.ResponseCode",
-        "command_id.$": "$.eod_poll.CommandId",
-        "instance_id.$": "$.eod_poll.InstanceId"
-      },
-      "ResultPath": "$.error",
-      "Next": "HandleFailure"
-    },
-    "EODWait": {
-      "Type": "Wait",
-      "Seconds": 10,
-      "Next": "WaitForEOD"
+      "Comment": "Retired 2027-01: the v1 reconcile no longer runs. It compared the old book with an account that the new trader trades, failed every evening, and nothing read its result. The state keeps its name, and the routes into it, until nousergon-lib's pipeline registry no longer names it; then it goes.",
+      "Next": "CheckBoxOwnedBeforeStop"
     },
     "CheckSkipRefreshExecutorDeploy": {
       "Type": "Choice",
@@ -1153,8 +1027,8 @@
           "ErrorEquals": [
             "States.ALL"
           ],
-          "Comment": "SWALLOW (feedback_no_silent_fails): (a) failure mode swallowed = the precondition-probe Lambda itself errored (IAM drift, S3 outage, malformed sentinel JSON) \u2014 NOT a data-gap signal; (c) recording surface = $.precondition_probe is left ABSENT on this path, so CheckSkipEODReconcile's BooleanEquals-false test does not match and control falls through to its Default (EODReconcile) rather than silently skipping a possibly-fine reconcile. This is deliberately fail-SAFE-toward-reconcile, not fail-open: eod_reconcile.py's own _spy_close hard-fail (no fallback, by design) remains the authoritative backstop if the data is genuinely absent \u2014 a probe-infra failure can at worst cause one more HandleFailure page, never a silent false-green.",
-          "ResultPath": null,
+          "Comment": "A probe that errors (IAM drift, S3 outage, malformed sentinel JSON, timeout) has not confirmed the close, and the retired reconcile no longer checks it either. The error is recorded at $.precondition_probe and CheckSkipEODReconcile sends it into the data-gap heal loop: it re-runs collection, re-probes, and pages (HealNonConvergent) if the close is still unconfirmed.",
+          "ResultPath": "$.precondition_probe",
           "Next": "CheckSkipEODReconcile"
         }
       ],
@@ -1163,7 +1037,7 @@
     },
     "CheckSkipEODReconcile": {
       "Type": "Choice",
-      "Comment": "Per-task rerun gate (L4607). Input {\"skip_eod_reconcile\": true} (operator-replay only) routes past EODReconcile to StopTradingInstance; missing flag = run as normal. REPLACED 2026-07-15 (config-I2702 deliverable #1): gates on $.precondition_probe.Payload.precondition_met \u2014 a FRESH S3 read of the readback-verified macro-freshness sentinel, taken immediately before this Choice by ProbeEODReconcilePrecondition. IsPresent+BooleanEquals(false) (not merely absent) \u2014 a probe that never ran (its own Catch swallow) falls through to Default (EODReconcile), deliberately fail-safe-toward-reconcile; see ProbeEODReconcilePrecondition's Catch comment.",
+      "Comment": "Per-task rerun gate. Input {\"skip_eod_reconcile\": true} with pipeline_role operator-replay routes past EODReconcile. Otherwise only an explicit precondition_met == true from the fresh probe just before reaches Default (EODReconcile, then the normal completion marker). false, a probe error, or a missing or malformed verdict go to SkipEODReconcileDataGap and its bounded heal loop, which pages if the close stays unconfirmed. Since the v1 reconcile retired, this probe is the only check of the close on this path.",
       "Choices": [
         {
           "And": [
@@ -1198,6 +1072,32 @@
             }
           ],
           "Next": "SkipEODReconcileDataGap"
+        },
+        {
+          "Or": [
+            {
+              "Not": {
+                "Variable": "$.precondition_probe.Payload.precondition_met",
+                "IsPresent": true
+              }
+            },
+            {
+              "And": [
+                {
+                  "Variable": "$.precondition_probe.Payload.precondition_met",
+                  "IsPresent": true
+                },
+                {
+                  "Not": {
+                    "Variable": "$.precondition_probe.Payload.precondition_met",
+                    "IsBoolean": true
+                  }
+                }
+              ]
+            }
+          ],
+          "Comment": "No explicit boolean verdict (probe error, missing or malformed field): the close is unconfirmed, so it takes the data-gap route, never the normal one.",
+          "Next": "SkipEODReconcileDataGap"
         }
       ],
       "Default": "EODReconcile"
@@ -1208,8 +1108,8 @@
       "Resource": "arn:aws:states:::sns:publish",
       "Parameters": {
         "TopicArn": "arn:aws:sns:us-east-1:711398986525:alpha-engine-alerts",
-        "Subject": "Alpha Engine EOD Reconcile SKIPPED (data gap, self-healing)",
-        "Message.$": "States.Format('EOD reconcile SKIPPED for {}: the precondition probe found run_date\\'s SPY close not yet verified-present in ArcticDB. Entering the closed-loop self-heal (dispatch missing workload(s) -> re-probe -> auto-replay) \u2014 no operator action required unless a follow-up DID-NOT-CONVERGE alert fires. Probe detail: {}', $.run_date, States.JsonToString($.precondition_probe))"
+        "Subject": "Alpha Engine EOD Reconcile SKIPPED (close unconfirmed, self-healing)",
+        "Message.$": "States.Format('EOD reconcile SKIPPED for {}: the precondition probe did not confirm that run_date\\'s SPY close is present in ArcticDB (it found it missing, errored, or returned no verdict). Entering the closed-loop self-heal (dispatch missing workload(s) -> re-probe -> auto-replay); no operator action required unless a follow-up DID-NOT-CONVERGE alert fires. Probe detail: {}', $.run_date, States.JsonToString($.precondition_probe))"
       },
       "ResultPath": "$.eod_skip_notify",
       "TimeoutSeconds": 60,
