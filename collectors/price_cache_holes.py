@@ -165,7 +165,13 @@ def _session_dates(start: date, end: date) -> list[date]:
 
 def _s3_error_code(exc: Exception) -> str | None:
     response = getattr(exc, "response", None)
-    return response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+    if not isinstance(response, dict):
+        return None
+    error = cast("dict[str, object]", response).get("Error")
+    if not isinstance(error, dict):
+        return None
+    code = cast("dict[str, object]", error).get("Code")
+    return code if isinstance(code, str) else None
 
 
 def _is_missing(exc: Exception) -> bool:
