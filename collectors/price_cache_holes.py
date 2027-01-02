@@ -163,11 +163,14 @@ def _session_dates(start: date, end: date) -> list[date]:
     return [d for d in days if is_trading_day(d)]
 
 
+def _s3_error_code(exc: Exception) -> str | None:
+    response = getattr(exc, "response", None)
+    return response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+
+
 def _is_missing(exc: Exception) -> bool:
     """True when ``exc`` means "no such S3 object" and nothing else."""
-    response = getattr(exc, "response", None)
-    code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
-    return code in {"NoSuchKey", "404"} or type(exc).__name__.lstrip("_") == "NoSuchKey"
+    return _s3_error_code(exc) in {"NoSuchKey", "404"} or type(exc).__name__.lstrip("_") == "NoSuchKey"
 
 
 def _index_dates(index: pd.Index) -> list[date]:
@@ -399,10 +402,12 @@ class SessionHoleFiller:
                         found.add((str(e.get("ticker")).replace(".", "-"), date.fromisoformat(str(e.get(date_field)))))
                 actions = frozenset(found)
             except Exception as exc:  # noqa: BLE001 - no usable scan: the hole stays refused, recorded by report()
-                (logger.info if _is_missing(exc) else logger.warning)(
-                    "price_cache hole fill: corporate-action scan s3://%s/%s unusable (%s)",
-                    self._bucket, key, type(exc).__name__,
-                )
+                if _s3_error_code(exc) == "AccessDenied":
+                    log = logger.error
+                else:
+                    log = logger.info if _is_missing(exc) else logger.warning
+                    key = f"s3://{self._bucket}/{key}"
+                log("price_cache hole fill: corporate-action scan %s unusable (%s)", key, type(exc).__name__)
             self._scans[session] = actions
         return self._scans[session]
 

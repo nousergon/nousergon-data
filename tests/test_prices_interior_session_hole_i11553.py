@@ -20,9 +20,10 @@ import logging
 import numpy as np
 import pandas as pd
 import pytest
+from botocore.exceptions import ClientError
 
 import collectors.prices as _prices
-from collectors.price_cache_holes import HOLE_FILL_FACTOR_AGREEMENT, SessionHoleFiller
+from collectors.price_cache_holes import CORPORATE_ACTION_SCAN_KEY, HOLE_FILL_FACTOR_AGREEMENT, SessionHoleFiller
 
 _BUCKET = "alpha-engine-research"
 _CACHE_KEY = "reference/price_cache/A.parquet"
@@ -214,15 +215,20 @@ def _scan(events: dict) -> bytes:
     return json.dumps({"complete": True, "splits": [], "dividends_ex": [], **events}).encode()
 
 
+def _staging_with_disagreeing_factors(fetched: pd.DataFrame) -> dict[str, bytes]:
+    objects = _staging_for(fetched, hole_close=100.0)
+    objects["staging/daily_closes/2026-09-21.parquet"] = _daily_closes(
+        "2026-09-21", _close_on(fetched, "2026-09-21") / 1.05,
+    )
+    return objects
+
+
 def test_a_missing_scan_between_the_neighbours_keeps_the_hole_refused(monkeypatch):
     """Codex r2 on #2654: a split on the hole's own session, a dividend the next,
     and only the next session's scan readable (its rolling window lists both).
     Missing evidence for one session must refuse, never pick a side."""
     fetched = _fetched()
-    objects = _staging_for(fetched, hole_close=100.0)
-    objects["staging/daily_closes/2026-09-21.parquet"] = _daily_closes(
-        "2026-09-21", _close_on(fetched, "2026-09-21") / 1.05,
-    )
+    objects = _staging_with_disagreeing_factors(fetched)
     objects["corporate_actions/scans/2026-09-23.json"] = _scan({
         "splits": [{"ticker": "A", "execution_date": _HOLE}],
         "dividends_ex": [{"ticker": "A", "ex_dividend_date": "2026-09-23"}],
@@ -232,6 +238,34 @@ def test_a_missing_scan_between_the_neighbours_keeps_the_hole_refused(monkeypatc
     _refresh(monkeypatch, s3, fetched)
 
     assert pd.Timestamp(_HOLE) not in s3.uploaded[_CACHE_KEY].index
+
+
+def test_access_denied_scan_logs_one_error_and_keeps_the_hole_refused(caplog):
+    key = CORPORATE_ACTION_SCAN_KEY.format(day=_HOLE)
+
+    class DeniedScanS3(_FakeS3):
+        def get_object(self, Bucket, Key):
+            if Key == key:
+                self.gets.append(Key)
+                raise ClientError({"Error": {"Code": "AccessDenied", "Message": "private detail"}}, "GetObject")
+            return super().get_object(Bucket, Key)
+
+    fetched = _fetched()
+    objects = _staging_with_disagreeing_factors(fetched)
+    s3 = DeniedScanS3(objects)
+    filler = SessionHoleFiller(
+        s3, _BUCKET, window_start=pd.Timestamp("2026-09-21").date(), expected_last=pd.Timestamp("2026-09-24").date(),
+    )
+    hole = pd.Timestamp(_HOLE)
+    with caplog.at_level(logging.INFO):
+        for _ in range(2):
+            assert hole not in filler.fill("A", fetched).index
+    assert hole.date() in filler.unfilled["A"]
+    assert s3.gets.count(key) == 1
+    records = [r for r in caplog.records if key in r.getMessage()]
+    assert len(records) == 1 and records[0].levelno == logging.ERROR
+    assert "ClientError" in records[0].getMessage()
+    assert "private detail" not in caplog.text
 
 
 def test_a_long_standing_gap_is_recorded_below_error(monkeypatch, caplog):
