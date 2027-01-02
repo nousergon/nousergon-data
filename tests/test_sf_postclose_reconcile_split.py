@@ -401,12 +401,15 @@ def test_the_reconcile_machine_is_deployed_validated_and_registered():
 
 
 def test_the_reconcile_starter_can_start_it_and_nothing_else_new():
+    """the 02:15 backstop now starts the EOD collection itself, so
+    the role may list AND start that one machine, and nothing else new."""
     policy = json.loads((BACKSTOP_DIR / "iam-policy.json").read_text(encoding="utf-8"))
     blob = json.dumps(policy)
     assert f"stateMachine:{RECONCILE_NAME}" in blob
-    assert f"stateMachine:{COLLECTION_NAME}" in blob  # ListExecutions only
+    assert f"stateMachine:{COLLECTION_NAME}" in blob
     for st in policy["Statement"]:
         if any(COLLECTION_NAME in r for r in (st["Resource"] if isinstance(st["Resource"], list)
                                               else [st["Resource"]])):
             actions = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
-            assert actions == ["states:ListExecutions"], st
+            assert actions == ["states:ListExecutions", "states:StartExecution"], st
+            assert st["Resource"] == st["Resource"].rsplit(":", 1)[0] + f":{COLLECTION_NAME}", st
